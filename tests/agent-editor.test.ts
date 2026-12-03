@@ -167,6 +167,30 @@ describe('the agent editor (core)', () => {
     assert.equal(raw['description'], 'Now described.');
   });
 
+  test('agents it may message: read, checked, saved as "N-name.json", and loaded as grants', () => {
+    const { dir, tree } = project([baseAgent('main', { agents: ['2-helper.json', '10-Other.json'] }), baseAgent('helper'), baseAgent('Other')]);
+    assert.deepEqual(readAgentForm(tree(), 'main').agents, [{ agent: 'helper', max: 2 }, { agent: 'Other', max: 10 }]);
+    assert.deepEqual(agentFormChoices(tree(), LIMITS).agents.sort(), ['helper', 'main', 'Other'].sort());
+
+    const f = readAgentForm(tree(), 'main');
+    saveAgentForm(tree(), { ...f, agents: [{ agent: 'helper', max: 3 }] }, LIMITS, 'main');
+    assert.deepEqual(agentFile(dir, 'main')['agents'], ['3-helper.json']);
+    assert.deepEqual([...tree().byId.get('main')!.grants], [['helper', 3]]);
+
+    saveAgentForm(tree(), { ...readAgentForm(tree(), 'main'), agents: [] }, LIMITS, 'main');
+    assert.equal('agents' in agentFile(dir, 'main'), false, 'no grants leaves the field out');
+  });
+
+  test('agent grants are checked: no repeats, 1 to 999 threads, no paths', () => {
+    const { tree } = project([baseAgent('helper')]);
+    const check = (agents: AgentForm['agents']) => validateAgentForm(tree(), form({ agents }), LIMITS).agents;
+    assert.equal(check([{ agent: 'helper', max: 2 }]), undefined);
+    assert.match(check([{ agent: 'helper', max: 1 }, { agent: 'Helper', max: 2 }])!, /twice/);
+    assert.match(check([{ agent: 'helper', max: 0 }])!, /1 to 999/);
+    assert.match(check([{ agent: 'helper', max: 1000 }])!, /1 to 999/);
+    assert.match(check([{ agent: '../x', max: 1 }])!, /agents folder/);
+  });
+
   test('renaming moves the file, and other agents\' grants follow', () => {
     const { dir, tree } = project([baseAgent('main', { agents: ['2-helper.json'] }), baseAgent('helper', { name: 'Helper Label' })]);
     saveAgentForm(tree(), { ...readAgentForm(tree(), 'helper'), name: 'researcher' }, LIMITS, 'helper');
