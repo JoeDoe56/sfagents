@@ -24,6 +24,12 @@ export function loadAgentEditor(project: string): AgentEditorContext {
   return { agentsDir: path.join(dir, 'agents'), promptsDir: path.join(dir, 'prompts'), mcp: loadMcpConfig(path.join(dir, 'mcp.json')) };
 }
 
+/** One "N-name.json" grant: the agent that may be messaged and its thread limit. */
+export interface AgentAccess {
+  agent: string;
+  max: number;
+}
+
 /** What the agent editor shows. */
 export interface AgentForm {
   /** The agent's name: its file name without ".json". */
@@ -42,6 +48,8 @@ export interface AgentForm {
   network: NetworkLevel | null;
   folders: string[];
   mcpServers: string[];
+  /** Other agents this one may message, and how many threads with each may run at once. */
+  agents: AgentAccess[];
   memoryMb: number;
   cpus: number;
   /** Enable manual reading and a custom voice. */
@@ -132,6 +140,7 @@ export function newAgentForm(limits?: AgentFormLimits): AgentForm {
     network: null,
     folders: [],
     mcpServers: [],
+    agents: [],
     memoryMb: Math.min(CONTAINER_LIMITS.memoryMb.default, limits?.maxMemoryMb ?? Infinity),
     cpus: Math.min(CONTAINER_LIMITS.cpus.default, limits?.maxCpus ?? Infinity),
     speak: false,
@@ -164,10 +173,22 @@ export function readAgentForm(tree: AgentEditorContext, name: string): AgentForm
     network: isNetworkLevel(raw['network']) ? raw['network'] : null,
     folders: Array.isArray(raw['folders']) ? raw['folders'].filter((f): f is string => typeof f === 'string') : [],
     mcpServers: Array.isArray(tools['mcpServers']) ? (tools['mcpServers'] as unknown[]).map((g) => (typeof g === 'string' ? g : str((g as Record<string, unknown>)?.['server']))).filter(Boolean) : [],
+    agents: agentGrantsOf(raw),
     memoryMb: typeof container['memoryMb'] === 'number' ? container['memoryMb'] : CONTAINER_LIMITS.memoryMb.default,
     cpus: typeof container['cpus'] === 'number' ? container['cpus'] : CONTAINER_LIMITS.cpus.default,
     speak: voice['speak'] === true,
   };
+}
+
+/** The "N-name.json" entries of an agent file, as the form shows them (entries that are not grants are skipped). */
+function agentGrantsOf(raw: Record<string, unknown>): AgentAccess[] {
+  if (!Array.isArray(raw['agents'])) return [];
+  const out: AgentAccess[] = [];
+  for (const entry of raw['agents'] as unknown[]) {
+    const m = typeof entry === 'string' ? AGENT_GRANT_PATTERN.exec(entry) : null;
+    if (m) out.push({ agent: m[2]!.replace(/\.json$/i, ''), max: Number(m[1]) });
+  }
+  return out;
 }
 
 /** The instructions' length with the prompt files filled in (the live count). */
@@ -215,6 +236,15 @@ export function validateAgentForm(tree: AgentEditorContext, form: AgentForm, lim
   catch (error) { errors.folders = error instanceof Error ? error.message.replace(/^agent \[.*?\]: /, '') : String(error); }
   const unknown = form.mcpServers.filter((s) => !tree.mcp.servers[s]);
   if (unknown.length) errors.mcpServers = `Not in mcp.json: ${unknown.join(', ')}.`;
+  const seenAgents = new Set<string>();
+  for (const g of form.agents) {
+    const key = g.agent.toLowerCase();
+    if (!g.agent || /[\\/]/.test(g.agent)) errors.agents = 'Name an agent from the agents folder.';
+    else if (seenAgents.has(key)) errors.agents = `"${g.agent}" is listed twice.`;
+    else if (!Number.isInteger(g.max) || g.max < 1 || g.max > 999) errors.agents = `Threads with "${g.agent}": a whole number from 1 to 999.`;
+    seenAgents.add(key);
+    if (errors.agents) break;
+  }
   const m = CONTAINER_LIMITS.memoryMb;
   if (!Number.isInteger(form.memoryMb) || form.memoryMb < m.min || form.memoryMb > limits.maxMemoryMb) errors.memoryMb = `Between ${m.min} MB and ${limits.maxMemoryMb} MB.`;
   const c = CONTAINER_LIMITS.cpus;
@@ -276,6 +306,7 @@ function rawFor(form: AgentForm, before: Record<string, unknown>, renamed: boole
     else delete tools['autoApprove'];
   }
   set('tools', Object.keys(tools).length ? tools : undefined);
+  set('agents', form.agents.length ? form.agents.map((g) => `${g.max}-${g.agent}.json`) : undefined);
   const container: Record<string, number> = {};
   if (form.memoryMb !== CONTAINER_LIMITS.memoryMb.default) container['memoryMb'] = form.memoryMb;
   if (form.cpus !== CONTAINER_LIMITS.cpus.default) container['cpus'] = form.cpus;
@@ -308,6 +339,7 @@ function formField(field: string | undefined): keyof AgentForm | undefined {
     network: 'network',
     folders: 'folders',
     tools: 'mcpServers',
+    agents: 'agents',
     container: field.includes('cpus') ? 'cpus' : 'memoryMb',
     voice: 'speak',
   };

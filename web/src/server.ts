@@ -2138,6 +2138,7 @@ export class WebServer {
           network: (form.network ?? null) as AgentForm['network'],
           folders: form.folders ?? [],
           mcpServers: Array.isArray(form.mcpServers) ? form.mcpServers.map(String) : [],
+          agents: Array.isArray(form.agents) ? form.agents.map((g) => ({ agent: String(g?.agent ?? ''), max: Number(g?.max) })) : [],
           memoryMb: Number(form.memoryMb),
           cpus: Number(form.cpus),
           speak: form.speak === true,

@@ -262,6 +262,10 @@ export async function openAgentEditor(o = {}) {
         errorNode('mcpServers'),
       );
 
+      // Other agents it may message.
+      parts.agents = agentsSection();
+      body.append(parts.agents.el, errorNode('agents'));
+
       // The container.
       const m = choices.memoryMb;
       const c = choices.cpus;
@@ -303,6 +307,67 @@ export async function openAgentEditor(o = {}) {
     const models = modelsFor(form.provider);
     parts.models.el.hidden = !models.length;
     if (parts.model.input) parts.model.input.placeholder = form.provider ? 'model id' : 'the provider’s default';
+  }
+
+  // Other agents this one may message: the "N-name.json" entries of its file.
+  const THREAD_STOPS = [1, 2, 3, 4, 5, 8, 10];
+
+  function agentsSection() {
+    const known = new Set(choices.agents.map((a) => a.toLowerCase()));
+    const rows = form.agents.map((g) => createRow({
+      title: g.agent,
+      subtitle: known.has(g.agent.toLowerCase()) ? undefined : 'No such agent',
+      destructive: !known.has(g.agent.toLowerCase()),
+      value: g.max === 1 ? '1 thread' : `${g.max} threads`,
+      accessory: 'menu',
+      onTap: (anchor) => showMenu({
+        anchor,
+        align: 'end',
+        groups: [
+          (THREAD_STOPS.includes(g.max) ? THREAD_STOPS : [...THREAD_STOPS, g.max].sort((a, b) => a - b)).map((n) => ({
+            label: n === 1 ? '1 thread at once' : `${n} threads at once`,
+            checked: n === g.max,
+            action: () => {
+              set('agents', form.agents.map((x) => (x === g ? { ...x, max: n } : x)));
+              refreshAgents();
+            },
+          })),
+          [{ label: 'Remove', symbol: 'minus.circle', destructive: true, action: () => {
+            set('agents', form.agents.filter((x) => x !== g));
+            refreshAgents();
+          } }],
+        ],
+      }),
+    }));
+    const self = (original || form.name).trim().toLowerCase();
+    const taken = new Set(form.agents.map((g) => g.agent.toLowerCase()));
+    const available = choices.agents.filter((a) => a.toLowerCase() !== self && !taken.has(a.toLowerCase()));
+    rows.push(createRow({
+      title: 'Add Agent',
+      icon: 'plus.circle.fill',
+      tintTitle: true,
+      disabled: !available.length,
+      subtitle: available.length ? undefined : choices.agents.length > 1 ? 'Every other agent is already listed' : 'There are no other agents',
+      onTap: (anchor) => showMenu({
+        anchor,
+        align: 'start',
+        groups: [available.map((a) => ({
+          label: a,
+          action: () => {
+            set('agents', [...form.agents, { agent: a, max: 1 }]);
+            refreshAgents();
+          },
+        }))],
+      }),
+    }));
+    return createSection({ title: 'Agents It May Message', rows, note: 'This agent can message only the agents listed here, using the message tool. The number is how many threads with that agent may run at once. Permission goes one way: listing an agent doesn’t let it message this one back.' });
+  }
+
+  function refreshAgents() {
+    const next = agentsSection();
+    parts.agents.el.replaceWith(next.el);
+    parts.agents = next;
+    ctx.refresh?.();
   }
 
   function folderSection() {
