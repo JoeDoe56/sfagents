@@ -107,8 +107,8 @@ export function createChatDock(o) {
   function report() {
     const count = covered ? 0 : repos.length;
     const pillsHeight = count ? count * DOCK_ROW + (count - 1) * 8 : 0;
-    // The circle needs room above the bar too, but only lifts the rail (it shows over scrolled-up content).
-    const height = covered ? 0 : Math.max(pillsHeight, downShown ? DOCK_ROW : 0);
+    // The rails always keep room for the circle, so they never move when it shows or hides.
+    const height = covered ? 0 : Math.max(pillsHeight, DOCK_ROW);
     const key = `${height}|${pillsHeight}`;
     if (key === lastReport) return;
     lastReport = key;

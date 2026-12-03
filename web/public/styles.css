@@ -375,7 +375,9 @@ body:has(#gitRail:not([hidden])) .thread > .msg.in > .typing { margin-left: 12px
 
 .rail-list {
   position: absolute;
-  top: 0;
+  /* Anchored at the bottom; rail.js sizes it to a whole number of rows so none is cut off. */
+  top: auto;
+  max-height: 100%;
   bottom: 0;
   right: 0;
   /* As wide as the chat, so long titles show in full instead of being cut. */
@@ -415,7 +417,7 @@ body:has(#gitRail:not([hidden])) .thread > .msg.in > .typing { margin-left: 12px
   justify-content: flex-end;
   align-items: flex-end;
   /* Room on the leading side for the highlighted title, which grows by 8% toward it. */
-  padding: 10px 2px 10px 9%;
+  padding: 0 2px 0 9%;
 }
 .rail-row { flex: none; height: 34px; max-width: 100%; display: flex; align-items: center; justify-content: flex-end; }
 .rail-row span {
@@ -1174,7 +1176,7 @@ button.tree-card:active { transform: scale(0.97); background: #3a3a3c; }
  * One dot per repository any agent can reach (gitedge.js uses rail.js). */
 .rail.left { right: auto; left: max(2px, env(safe-area-inset-left, 0px)); }
 .rail.left .rail-list { right: auto; left: 0; }
-.rail.left .rail-inner { align-items: flex-start; padding: 10px 9% 10px 2px; }
+.rail.left .rail-inner { align-items: flex-start; padding: 0 9% 0 2px; }
 .rail.left .rail-row { justify-content: flex-start; }
 .rail.left .rail-row span { transform-origin: left center; }
 .rail.left::before { right: auto; left: 0; background: linear-gradient(to right, rgba(0, 0, 0, 0.88), rgba(0, 0, 0, 0.6) 50%, transparent 88%); transform-origin: left center; }
