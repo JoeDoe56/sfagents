@@ -9,7 +9,7 @@ export const FORMAT_VERSION = 1;
 /** A thread is the persistent conversation between two agents (see agents/threads.ts). */
 export type ConversationKind = 'main' | 'transcript' | 'thread';
 export type MessageRole = 'user' | 'assistant' | 'tool';
-export type MessageEvent = 'reaction' | 'agent';
+export type MessageEvent = 'reaction' | 'agent' | 'resume';
 export type ToolMessageStatus = 'ok' | 'error' | 'denied' | 'cancelled' | 'not_started';
 export type RunStatus = 'GOAL' | 'ERROR' | 'MAX_TURNS' | 'TIMEOUT' | 'CANCELLED';
 
@@ -78,7 +78,8 @@ export interface MessageRecord extends RecordBase {
   /**
    * User messages SF Agents wrote, not typed by the person: "reaction" (they
    * reacted to a message), "agent" (another agent's message that reached the
-   * agent while it worked; `agent` is the one it is from).
+   * agent while it worked; `agent` is the one it is from), "resume" (the
+   * harness restarted the agent after its time limit).
    */
   event?: MessageEvent;
   /**

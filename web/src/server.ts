@@ -258,13 +258,16 @@ interface LiveRun {
 }
 
 /** A message waiting for the agent (sent while it worked), or a note for it (a reaction). */
+/** Time-limit restarts in a row before the harness stops and waits for the person. */
+const MAX_AUTO_RESUMES = 10;
+
 interface PendingInput {
   id: string;
   time: string;
   text: string;
   attachments: AttachmentRef[];
   replyTo?: string;
-  event?: 'reaction';
+  event?: 'reaction' | 'resume';
   /** A reaction's message. */
   target?: string;
   /** Sent from a GenUI view by one of its buttons. */
@@ -414,6 +417,8 @@ export class WebServer {
   /** The public origins, by the Host header a proxy passes for each. */
   private readonly publicOrigins = new Map<string, string>();
   private runPromise: Promise<void> | undefined;
+  /** Runs restarted in a row after a time limit, without the person writing in between. */
+  private resumes = 0;
   private readonly system: SystemMonitor;
   private readonly files: FileService;
   private readonly performance: PerformanceMonitor;
@@ -2656,6 +2661,8 @@ export class WebServer {
   }
 
   private deliver(p: PendingInput): string {
+    // Anything but the harness's own restart is the person acting: the restart allowance starts over.
+    if (p.event !== 'resume') this.resumes = 0;
     if (!this.live) return this.startRun(p);
     // Writing answers the questions the agent asked so far.
     for (const seg of this.live.segments) if (seg.questions) seg.answered = true;
@@ -2835,6 +2842,17 @@ export class WebServer {
       if (next && !this.closing) {
         this.publishPending();
         this.startRun(next);
+        await this.runPromise;
+      } else if (!next && !this.closing && !failure && result?.status === AgentTerminateMode.TIMEOUT && this.resumes < MAX_AUTO_RESUMES) {
+        // The run hit its time limit: start it again so the person does not have to.
+        this.resumes++;
+        this.startRun({
+          id: `q${randomBytes(6).toString('hex')}`,
+          time: new Date().toISOString(),
+          text: '[SF Agents] Your run reached its time limit and was stopped. Continue the person\'s request from where you left off. Check what is already done first, and do not repeat finished work.',
+          attachments: [],
+          event: 'resume',
+        });
         await this.runPromise;
       }
     })();
