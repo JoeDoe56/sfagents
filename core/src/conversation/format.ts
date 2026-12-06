@@ -316,7 +316,7 @@ function buildRecord(kind: string, meta: Record<string, unknown>, content: strin
         viewState: str(meta, 'viewState', false, p),
         note: str(meta, 'note', false, p),
         mode: str(meta, 'mode', false, p),
-        event: ((e) => (e === 'reaction' || e === 'agent' || e === 'resume' ? e : undefined))(str(meta, 'event', false, p)),
+        event: ((e) => (e === 'reaction' || e === 'agent' ? e : undefined))(str(meta, 'event', false, p)),
       };
       if (record.role === 'tool' && (!record.callId || !record.tool)) p.push('tool messages need "callId" and "tool"');
       break;

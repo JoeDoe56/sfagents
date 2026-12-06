@@ -553,34 +553,6 @@ describe('web server', () => {
     }
   });
 
-  test('a run that reaches its time limit is restarted without the person writing', async () => {
-    const seen: string[] = [];
-    const s = await startServer(
-      (req, call) => {
-        seen.push(JSON.stringify(req));
-        return call === 0 ? { text: 'slow', delayMs: 5000 } : { text: 'finished the work' };
-      },
-      { limits: { timeoutSeconds: 1 } },
-    );
-    const ev = events(s.base);
-    try {
-      await ev.wait((e) => e.event === 'state');
-      await postJson(s.base, '/api/messages', { text: 'do the long job' });
-      const first = await ev.wait((e) => e.event === 'run_end' && e.data['status'] === 'TIMEOUT');
-      assert.ok(first);
-      const second = await ev.wait((e) => e.event === 'run_end' && e.data['status'] === 'GOAL');
-      assert.match(JSON.stringify(second.data['items']), /finished the work/);
-      // The model was told why it started again; the chat shows no message from the person for it.
-      assert.ok(seen.some((r) => r.includes('reached its time limit')));
-      const items = second.data['items'] as Array<{ kind: string; text?: string }>;
-      assert.equal(items.filter((i) => i.kind === 'user').length, 1);
-      assert.equal(ev.received.filter((x) => x.event === 'run_start').length, 2);
-    } finally {
-      ev.close();
-      await s.stop();
-    }
-  });
-
   test('approvals are asked in the browser; denial and cancellation work', { skip: NO_CONTAINER_TESTS }, async () => {
     const s = await startServer(
       (req, call) => {

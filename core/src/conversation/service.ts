@@ -725,7 +725,7 @@ class StoreRunRecorder implements RunRecorder {
     }) as MessageRecord;
   }
 
-  user(content: string, attachments?: AttachmentRef[], replyTo?: string, event?: 'reaction' | 'resume', from?: ViewSource, note?: string): string {
+  user(content: string, attachments?: AttachmentRef[], replyTo?: string, event?: 'reaction', from?: ViewSource, note?: string): string {
     return this.message({
       role: 'user',
       content,

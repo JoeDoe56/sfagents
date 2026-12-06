@@ -1019,7 +1019,7 @@ export interface InboxItem {
   content: string;
   attachments?: AttachmentRef[];
   replyTo?: string;
-  event?: 'reaction' | 'resume';
+  event?: 'reaction';
   /** Sent from a GenUI view. */
   from?: ViewSource;
 }
@@ -1029,7 +1029,7 @@ export interface SendOptions {
   attachments?: AttachmentRef[];
   replyTo?: string;
   /** The input is a note SF Agents wrote (a reaction), not the person's typing. */
-  event?: 'reaction' | 'resume';
+  event?: 'reaction';
   /** The input was sent from a GenUI view. */
   from?: ViewSource;
   /** Messages that arrived since; the model takes them between its steps. */
