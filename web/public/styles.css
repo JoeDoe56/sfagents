@@ -1182,6 +1182,31 @@ button.tree-card:active { transform: scale(0.97); background: #3a3a3c; }
 .rail.left::before { right: auto; left: 0; background: linear-gradient(to right, rgba(0, 0, 0, 0.88), rgba(0, 0, 0, 0.6) 50%, transparent 88%); transform-origin: left center; }
 .rail-detail { margin-left: 8px; font-size: 0.86em; font-weight: 500; opacity: 0.62; }
 .rail-row.highlighted .rail-detail { opacity: 0.7; }
+/* Temporary modes: the top fifth of the left edge; the repositories start below it. */
+:root { --mode-aside: 255, 159, 10; --mode-fresh: 191, 90, 242; }
+.rail.modes { bottom: auto; height: calc(20% - 14px); }
+#gitRail { top: calc(var(--safe-top) + 14px + 20%); }
+.rail.modes .rail-dots { justify-content: flex-start; }
+.rail.modes .rail-list { top: 0; bottom: auto; }
+.rail.modes .rail-inner { justify-content: flex-start; }
+.rail-dot.aside { background: rgba(var(--mode-aside), 0.55); }
+.rail-dot.fresh { background: rgba(var(--mode-fresh), 0.55); }
+.mode-pill {
+  position: absolute; z-index: 7; left: 50%; transform: translateX(-50%);
+  top: calc(var(--safe-top) + 6px); padding: 3px 12px; border: 0; border-radius: 999px;
+  font: inherit; font-size: 12px; line-height: 16px; cursor: pointer; color: #fff;
+  background: rgba(var(--mode-aside), 0.78);
+}
+.mode-pill[data-mode="fresh"] { background: rgba(var(--mode-fresh), 0.78); }
+.mode-pill[hidden] { display: none; }
+.mode-line { align-self: stretch; display: flex; align-items: center; gap: 8px; margin: 14px 8px 6px; font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; }
+.mode-line.aside { color: rgb(var(--mode-aside)); }
+.mode-line.fresh { color: rgb(var(--mode-fresh)); }
+.mode-line::before, .mode-line::after { content: ""; flex: 1; height: 0; border-top: 1px solid currentColor; opacity: 0.35; }
+.mode-line.fresh::before, .mode-line.fresh::after { border-top-style: dashed; }
+/* What was said in a mode: a rule down the left edge and a faint tint (Aside); a dashed frame and an inset column (Fresh). */
+.in-mode.mode-aside { box-shadow: inset 2px 0 0 rgba(var(--mode-aside), 0.55); background: linear-gradient(90deg, rgba(var(--mode-aside), 0.07), transparent 70%); }
+.in-mode.mode-fresh { margin-inline: 12px; box-shadow: inset 1px 0 0 rgba(var(--mode-fresh), 0.5), inset -1px 0 0 rgba(var(--mode-fresh), 0.5); background: rgba(var(--mode-fresh), 0.05); border-radius: 10px; }
 .rail-dot.busy { background: #0a84ff; }
 .rail-dot.conflict { background: #ff453a; }
 .rail-dot.off { background: transparent; box-shadow: inset 0 0 0 1px var(--rail-dot); }

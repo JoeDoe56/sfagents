@@ -40,6 +40,13 @@
     <div class="rail-list" id="gitRailList"></div>
   </nav>
 
+  <!-- Two dots at the top of the left edge: the temporary modes (Aside, Fresh). -->
+  <nav class="rail left modes" id="modeRail" tabindex="0" role="listbox" aria-label="Temporary modes: hover to browse and click to start one; touch and hold or press Enter">
+    <div class="rail-dots" id="modeRailDots" aria-hidden="true"></div>
+    <div class="rail-list" id="modeRailList"></div>
+  </nav>
+  <button type="button" class="mode-pill" id="modePill" hidden aria-label="End the temporary mode"></button>
+
   <!-- The bar's sheet content; the main bar (sfgl createSheet) takes it in when it starts. -->
   <div class="sheet-scroll" id="sheetScroll" hidden>
     <div class="tools-row">

@@ -1212,6 +1212,10 @@ export class WebServer {
         }
         if (parts[1]) throw new HttpError(404, 'Not found.');
         return sendJson(res, 200, this.agentInfo());
+      case 'POST mode': {
+        const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
+        return sendJson(res, 200, this.setMode(body));
+      }
       case 'POST agent': {
         const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
         if (body.action === 'reset-context') return sendJson(res, 200, await this.resetContext());
@@ -1827,6 +1831,7 @@ export class WebServer {
       workspaces: this.workspaces,
       fullControl: this.runtime.fullControl.status(),
       sections: displaySections(this.conversation.state),
+      mode: this.modeInfo(),
       live: this.live ? { id: this.live.id, segments: this.live.segments, ...(this.live.replyTo ? { replyTo: this.live.replyTo } : {}) } : null,
       reactions: this.reactions.all(),
       read: this.read,
@@ -2267,6 +2272,35 @@ export class WebServer {
     } catch (error) {
       this.broadcast('notice', { text: `The WSL memory cap could not be written to .wslconfig: ${getErrorMessage(error)}`, level: 'error' });
     }
+  }
+
+  /** The temporary mode that is on ("aside" or "fresh"), as the pages show it. */
+  private modeInfo() {
+    const m = this.conversation.state.activeMode;
+    return m ? { id: m.id, mode: m.mode } : null;
+  }
+
+  /** Starts or ends a temporary mode (see ConversationService.startMode). */
+  setMode(body: Record<string, unknown>) {
+    if (this.session.running || this.live || this.pending.length) throw new HttpError(409, 'Wait for the current reply to finish.');
+    try {
+      if (body.action === 'start') {
+        if (body.mode !== 'aside' && body.mode !== 'fresh') throw new HttpError(400, '"mode" must be "aside" or "fresh".');
+        this.session.startMode(body.mode);
+      } else if (body.action === 'end') {
+        const resolution = body.resolution;
+        if (resolution !== 'keep' && resolution !== 'discard' && resolution !== 'merge' && resolution !== 'summary') throw new HttpError(400, '"resolution" must be "keep", "discard", "merge" or "summary".');
+        this.session.endMode(resolution, typeof body.summary === 'string' ? body.summary : undefined);
+      } else throw new HttpError(400, '"action" must be "start" or "end".');
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(409, getErrorMessage(error));
+    }
+    const { items, more } = displayItems(this.conversation.state);
+    const result = { mode: this.modeInfo(), items, more, sections: displaySections(this.conversation.state) };
+    this.broadcast('mode', result);
+    void this.contextInfo().then((info) => this.broadcast('context', info)).catch(() => {});
+    return result;
   }
 
   /** Later requests start from a fresh working context; the history stays stored. */

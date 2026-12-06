@@ -168,10 +168,13 @@ export function buildWorkingContext(
   const window = policy.recentExchanges ?? DEFAULT_RECENT_EXCHANGES;
   const fixed = estimateTokens(fixedText);
   const usable = Math.floor(budget * (1 - TURN_RESERVE)) - fixed;
-  const index = buildIndex(state, Math.floor((budget * (policy.sectionsPercent ?? DEFAULT_SECTIONS_PERCENT)) / 100), options.retrievable);
+  // A "fresh" mode is a blank slate: no section index, no pointers back into the conversation.
+  const fresh = state.activeMode?.mode === 'fresh';
+  if (fresh) options = { ...options, retrievable: false };
+  const index: { text?: string; shown: number; total: number } = fresh ? { shown: 0, total: 0 } : buildIndex(state, Math.floor((budget * (policy.sectionsPercent ?? DEFAULT_SECTIONS_PERCENT)) / 100), options.retrievable);
   const indexTokens = index.text ? estimateTokens(index.text) : 0;
 
-  const groups = exchanges(state.messages.filter((m) => m.seq > state.lastResetSeq));
+  const groups = exchanges(state.contextMessages(fresh ? 0 : state.lastResetSeq));
   // Long tool output from earlier replies is stubbed (the message tool's
   // "output" action gets it back). Where the stubs start changes only when
   // the context starts again anyway (an older batch dropped, or the system
@@ -236,7 +239,7 @@ export function buildWorkingContext(
   const floorSeq = groups[groups.length - included.length]?.[0]?.seq;
 
   const notes: string[] = [];
-  if (omitted > 0 || state.lastResetSeq > 0) {
+  if (!fresh && (omitted > 0 || state.lastResetSeq > 0)) {
     const parts = [
       omitted > 0 ? `${omitted} earlier exchange(s) since the last context reset are not shown` : '',
       state.lastResetSeq > 0 ? 'messages before the last context reset are not shown' : '',
@@ -352,7 +355,7 @@ export function contextBreakdown(
     { id: 'messages', label: 'Messages', tokens: messagesTokens },
   ];
   const used = sum(categories);
-  const sinceReset = exchanges(state.messages.filter((m) => m.seq > state.lastResetSeq)).length;
+  const sinceReset = exchanges(state.contextMessages(state.activeMode?.mode === 'fresh' ? 0 : state.lastResetSeq)).length;
   return {
     budget,
     reserve,

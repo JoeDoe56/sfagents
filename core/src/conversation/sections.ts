@@ -46,7 +46,7 @@ export const SUMMARY_ON_LEAVING_EXCHANGES = 2;
 
 /** Messages that carry meaning for sections (tool results follow their call). */
 function semantic(state: ConversationState): MessageRecord[] {
-  return state.messages.filter((m) => m.role !== 'tool');
+  return state.messages.filter((m) => m.role !== 'tool' && state.countsAsMain(m));
 }
 
 /** Sections in depth-first order with membership statistics. */

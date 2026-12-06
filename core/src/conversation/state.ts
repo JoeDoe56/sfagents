@@ -10,6 +10,8 @@ import type {
   ConversationRecord,
   InterruptedRecord,
   MessageRecord,
+  ModeKind,
+  ModeResolution,
   RunEndRecord,
   RunStartRecord,
   SectionRecord,
@@ -23,6 +25,18 @@ export interface SectionState {
   createdSeq: number;
   summary?: string;
   summarizedSeq?: number;
+}
+
+/** A temporary mode (see ModeRecord). */
+export interface ModeState {
+  id: string;
+  mode: ModeKind;
+  startSeq: number;
+  endSeq?: number;
+  endTime?: string;
+  resolution?: ModeResolution;
+  summary?: string;
+  startTime: string;
 }
 
 export interface RunState {
@@ -84,6 +98,9 @@ export class ConversationState {
   readonly artifactViews = new Map<string, ArtifactView>();
   /** seq of the last context_reset (0 when none). */
   lastResetSeq = 0;
+  /** Temporary modes, by id, and the one that is on now. */
+  readonly modes = new Map<string, ModeState>();
+  activeMode: ModeState | null = null;
 
   get nextSeq(): number {
     return this.records.length + 1;
@@ -100,6 +117,40 @@ export class ConversationState {
     let cur = id;
     for (let i = 0; i < 10_000 && this.merged.has(cur); i++) cur = this.merged.get(cur)!;
     return cur;
+  }
+
+  /** True for messages that are part of the main thread: not written in a mode, or in one that was merged. */
+  countsAsMain(m: MessageRecord): boolean {
+    if (!m.mode) return true;
+    const mode = this.modes.get(m.mode);
+    return mode?.resolution === 'merge';
+  }
+
+  /**
+   * The messages after `fromSeq` that the agent sees. Normally the main thread; in "aside" that and
+   * what was said in the aside; in "fresh" only what was said in it. A mode ended with a summary
+   * leaves a short note where it was.
+   */
+  contextMessages(fromSeq: number): MessageRecord[] {
+    const active = this.activeMode;
+    if (active?.mode === 'fresh') return this.messages.filter((m) => m.seq > fromSeq && m.mode === active.id);
+    const out = this.messages.filter((m) => m.seq > fromSeq && (this.countsAsMain(m) || (active !== null && m.mode === active.id)));
+    const notes: MessageRecord[] = [];
+    for (const mode of this.modes.values()) {
+      if (mode.resolution !== 'summary' || !mode.summary || (mode.endSeq ?? 0) <= fromSeq) continue;
+      notes.push({
+        kind: 'message',
+        seq: mode.endSeq!,
+        time: mode.endTime ?? mode.startTime,
+        id: `mode-${mode.id}`,
+        run: '',
+        role: 'user',
+        agent: 'sfagents',
+        event: 'agent',
+        content: `[A side conversation (${mode.mode}) was held and ended. It was not added to the thread; this is its summary: ${mode.summary}]`,
+      });
+    }
+    return notes.length ? [...out, ...notes].sort((a, b) => a.seq - b.seq) : out;
   }
 
   nextSectionId(): string {
@@ -184,6 +235,16 @@ export class ConversationState {
       }
       case 'artifact_pin':
         if (!this.artifactViews.has(record.artifact)) fail(`artifact_pin for unknown artifact ${record.artifact}`);
+        return;
+      case 'mode':
+        if (record.op === 'start') {
+          if (this.activeMode) fail(`mode ${record.id} started while ${this.activeMode.id} is on`);
+          if (this.modes.has(record.id)) fail(`duplicate mode id ${record.id}`);
+          if (record.mode !== 'aside' && record.mode !== 'fresh') fail(`mode ${record.id} needs a mode of "aside" or "fresh"`);
+        } else {
+          if (this.activeMode?.id !== record.id) fail(`mode ${record.id} ended but it is not on`);
+          if (!record.resolution) fail(`mode ${record.id} ended without a resolution`);
+        }
         return;
       case 'section':
         this.checkSection(record);
@@ -345,6 +406,20 @@ export class ConversationState {
       }
       case 'context_reset':
         this.lastResetSeq = record.seq;
+        break;
+      case 'mode':
+        if (record.op === 'start') {
+          const mode: ModeState = { id: record.id, mode: record.mode!, startSeq: record.seq, startTime: record.time };
+          this.modes.set(record.id, mode);
+          this.activeMode = mode;
+        } else {
+          const mode = this.modes.get(record.id)!;
+          mode.endSeq = record.seq;
+          mode.endTime = record.time;
+          mode.resolution = record.resolution;
+          if (record.summary) mode.summary = record.summary;
+          this.activeMode = null;
+        }
         break;
       default:
         break;

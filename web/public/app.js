@@ -36,6 +36,7 @@ import { installBubbleMenus } from './bubblemenu.js';
 import { springAnimate, springyScroll } from './springs.js';
 import { createChatDock } from './chatdock.js';
 import { createGitEdge } from './gitedge.js';
+import { createModes } from './modes.js';
 import { openGitWindow } from './gitwindow.js';
 import { configure as configureUi, createSheet, createButton, installPress, lensFor } from './vendor/sfgl/src/ui/index.js';
 
@@ -99,6 +100,7 @@ const state = {
   agentReactions: {}, // message id → the agent's 👍 or 👎
   reply: null, // the reply view: { root, to } (the thread's first message, the message replied to)
   read: null, // { id, time }: when the agent picked up the last message
+  mode: null, // { id, mode }: the temporary mode that is on
 
   limits: { maxUploadBytes: Infinity, maxAttachments: 20, maxMessageChars: 400000 },
   connected: false,
@@ -186,6 +188,7 @@ function layoutAboveBar(next = clearance) {
   railEl.classList.toggle('covered', covered);
   gitRailEl.style.bottom = railEl.style.bottom;
   gitRailEl.classList.toggle('covered', covered);
+  modeRailEl.classList.toggle('covered', covered);
   const pad = Math.round(next + 18 + (covered ? 0 : dockSpace.pills));
   if (thread.style.getPropertyValue('--chat-bottom') !== `${pad}px`) {
     const atBottom = nearBottom();
@@ -195,6 +198,7 @@ function layoutAboveBar(next = clearance) {
 }
 const railEl = $('rail');
 const gitRailEl = $('gitRail');
+const modeRailEl = $('modeRail');
 sheetScroll.hidden = false;
 
 // The buttons beside the monitor: the same circles as everywhere.
@@ -291,6 +295,28 @@ function refreshGitEdge() {
 refreshGitEdge();
 setInterval(refreshGitEdge, 30000);
 addEventListener('git-repos-changed', refreshGitEdge);
+
+// Temporary modes (Aside, Fresh): the two dots above the repositories.
+const modes = createModes({ root: modeRailEl, dots: $('modeRailDots'), list: $('modeRailList'), pill: $('modePill'), onResult: (d) => applyMode(d) });
+const modePlaceholder = () => (state.mode ? (state.mode.mode === 'fresh' ? 'Fresh' : 'Aside') : 'Message');
+function showModePlaceholder() {
+  if (replyView) return;
+  input.placeholder = modePlaceholder();
+  input.setAttribute('aria-label', modePlaceholder());
+}
+/** A mode started or ended: the chat shows (or no longer shows) what was said in it. */
+function applyMode(d) {
+  state.mode = d.mode ?? null;
+  if (d.items) {
+    state.items = d.items;
+    state.more = d.more;
+  }
+  if (d.sections) setSections(d.sections);
+  modes.set(state.mode);
+  showModePlaceholder();
+  render();
+  updateComposer();
+}
 
 
 /** One step of the agent's: the command (or call) in full and its output, in a window over the chat. */
@@ -417,6 +443,7 @@ function entries() {
     else if (it.kind === 'assistant') push(msgEntry(it, 'in'));
     else if (it.kind === 'activity') pushActivity(push, it.id, it);
     else if (it.kind === 'questions') push({ key: it.id, type: 'questions', questions: it.questions, answered: it.answered });
+    else if (it.kind === 'mode') push({ key: it.id, type: 'modeline', op: it.op, mode: it.modeKind, resolution: it.resolution, text: modeLineText(it) });
     else push({ key: it.id, type: 'notice', text: it.text, level: /^Error/.test(it.text) ? 'error' : '' });
   }
   // Sent but not yet taken by the agent (Delivered): at the very end, under the
@@ -439,7 +466,17 @@ function entries() {
   } else pushWaiting();
   for (const a of state.approvals) push({ key: `approval:${a.id}`, type: 'approval', approval: a, decision: answered.get(a.id) });
   for (const n of state.notices) push({ key: `notice:${n.id}`, type: 'notice', text: n.text, level: n.level });
-  return decorate(threaded(withReceipt(liveViews(out))));
+  const done = decorate(threaded(withReceipt(liveViews(out))));
+  // Everything between a mode's dividers (and after one that is still on) is drawn as part of it; a merged one is part of the thread.
+  let inMode = null;
+  for (const e of done) {
+    if (e.type === 'modeline') {
+      inMode = e.op === 'start' && e.resolution !== 'merge' ? e.mode : null;
+      continue;
+    }
+    if (inMode) e.mode = inMode;
+  }
+  return done;
 }
 
 /** A message sent from a view: it hangs off a small copy of the view's title, like an inline reply. */
@@ -720,6 +757,11 @@ function buildEntry(e) {
       el.addEventListener('click', () => showView(e.view));
       break;
     }
+    case 'modeline':
+      el = document.createElement('div');
+      el.className = `mode-line ${e.mode}`;
+      el.textContent = e.text;
+      break;
     case 'notice':
       el = document.createElement('div');
       el.className = `notice ${e.level || ''}`;
@@ -737,7 +779,17 @@ function buildEntry(e) {
   return el;
 }
 
+const RESOLVED = { keep: 'kept out of context', merge: 'merged into the thread', summary: 'summarized into the thread', discard: 'discarded' };
+function modeLineText(it) {
+  const name = it.modeKind === 'fresh' ? 'Fresh' : 'Aside';
+  return it.op === 'start' ? `${name} · ${it.modeKind === 'fresh' ? 'blank slate' : 'not kept in the thread'}` : `${name} ended · ${RESOLVED[it.resolution] ?? ''}`;
+}
+
 function signature(e) {
+  return `${baseSignature(e)}${e.mode ? `|${e.mode}` : ''}`;
+}
+
+function baseSignature(e) {
   switch (e.type) {
     case 'msg':
       return `msg|${e.side}|${e.view || ''}|${e.first}|${e.tail}|${hashText(e.text || '')}|${(e.attachments || []).length}|${e.reaction || ''}|${e.threaded ? 't' : ''}${e.threadEnd ? 'e' : ''}`;
@@ -799,6 +851,7 @@ function renderList(list, wanted) {
       const reactionBefore = el?.querySelector('.reaction')?.textContent;
       el?.remove();
       el = buildEntry(e);
+      if (e.mode) el.classList.add('in-mode', `mode-${e.mode}`);
       el.dataset.key = e.key;
       el.dataset.sig = sig;
       if (e.reaction && reactionBefore !== e.reaction && animateArrivals) el.querySelector('.reaction')?.classList.add('pop');
@@ -926,8 +979,8 @@ function closeReplies() {
   replyView = null;
   state.reply = null;
   chatEl.inert = false;
-  input.placeholder = 'Message';
-  input.setAttribute('aria-label', 'Message');
+  input.placeholder = modePlaceholder();
+  input.setAttribute('aria-label', modePlaceholder());
   view.el.classList.add('leaving');
   setTimeout(() => view.el.remove(), 240);
 }
@@ -1256,6 +1309,9 @@ function applySnapshot(s) {
   setGradientSeed(s.agent?.model);
   state.items = s.items;
   state.more = s.more;
+  state.mode = s.mode ?? null;
+  modes.set(state.mode);
+  showModePlaceholder();
   state.live = s.live;
   state.approvals = s.approvals;
   if (s.read !== undefined) state.read = s.read;
@@ -1512,6 +1568,7 @@ function listen() {
   // An agent's voice clip was transcribed (the agent editor shows the transcript).
   stream.addEventListener('agent-voice', (e) => window.dispatchEvent(new CustomEvent('sfa-agent-voice', { detail: JSON.parse(e.data) })));
   stream.addEventListener('sections', (e) => setSections(JSON.parse(e.data).sections));
+  stream.addEventListener('mode', (e) => applyMode(JSON.parse(e.data)));
   stream.addEventListener('run_end', (e) => {
     const data = JSON.parse(e.data);
     state.live = null;

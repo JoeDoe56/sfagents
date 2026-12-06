@@ -1187,6 +1187,35 @@ export class AgentSession {
     };
   }
 
+  /** The main thread's context bookkeeping, set aside while a "fresh" mode is on. */
+  private modeSaved: { floor: number | undefined; stub: { seq: number | undefined; fixed: string } | undefined; epoch: { key: string; prompt: string } | undefined } | undefined;
+
+  /** Starts a temporary mode (see ConversationService.startMode). Returns its id. */
+  startMode(mode: 'aside' | 'fresh'): string {
+    if (this.busy) throw new Error('Cannot change modes while a turn is running');
+    const id = this.conversation.startMode(mode);
+    // An aside builds on the thread's context as it is (the provider's cache keeps serving it); a fresh one starts empty.
+    if (mode === 'fresh') {
+      this.modeSaved = { floor: this.contextFloor, stub: this.contextStub, epoch: this.systemEpoch };
+      this.contextFloor = undefined;
+      this.contextStub = undefined;
+      this.systemEpoch = undefined;
+    }
+    return id;
+  }
+
+  /** Ends the temporary mode; the thread's context is as it was before it. */
+  endMode(resolution: 'keep' | 'discard' | 'merge' | 'summary', summary?: string): void {
+    if (this.busy) throw new Error('Cannot change modes while a turn is running');
+    this.conversation.endMode(resolution, summary);
+    if (this.modeSaved) {
+      this.contextFloor = this.modeSaved.floor;
+      this.contextStub = this.modeSaved.stub;
+      this.systemEpoch = this.modeSaved.epoch;
+      this.modeSaved = undefined;
+    }
+  }
+
   /** /clear: later turns start from a fresh working context; history is kept. */
   resetContext(): void {
     if (this.busy) throw new Error('Cannot reset the context while a turn is running');
@@ -1213,8 +1242,8 @@ export class AgentSession {
       // so later replies show that message exactly as the model first saw it.
       const st = this.conversation.state;
       // A summary that is due is asked for here, so the agent writes it with its reply rather than after a refusal.
-      const due = st.currentSection && conversationAccess(node.definition, 0) === 'organize' && summaryDue(st, false) ? `\nThe summary of ${st.currentSection} is due: include "section_summary" in your next message to the person.` : '';
-      const note = [options.note?.(), st.currentSection ? `<current_section>${st.currentSection}${due}</current_section>` : ''].filter(Boolean).join('\n') || undefined;
+      const due = st.currentSection && !st.activeMode && conversationAccess(node.definition, 0) === 'organize' && summaryDue(st, false) ? `\nThe summary of ${st.currentSection} is due: include "section_summary" in your next message to the person.` : '';
+      const note = [options.note?.(), st.currentSection && !st.activeMode ? `<current_section>${st.currentSection}${due}</current_section>` : ''].filter(Boolean).join('\n') || undefined;
       recorder.user(input, options.attachments, options.replyTo, options.event, options.from, note);
       const messages: ChatMessage[] = [];
       this.lastMessages = messages;

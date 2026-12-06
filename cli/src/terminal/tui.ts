@@ -63,6 +63,7 @@ type Item =
   | { kind: 'assistant'; id: string; seq?: number; time: string; text: string; agent: string; replyTo?: string }
   | { kind: 'activity'; id: string; seq?: number; time: string; text: string; status?: string; thread?: string; agent?: string; artifact?: string }
   | { kind: 'notice'; id: string; seq?: number; time: string; text: string }
+  | { kind: 'mode'; id: string; seq?: number; time: string; op: 'start' | 'end'; modeId: string; modeKind: string; resolution?: string }
   | { kind: 'questions'; id: string; seq?: number; time: string; agent: string; questions: Question[]; answered: boolean };
 
 interface Segment {
@@ -146,6 +147,8 @@ const HELP = [
   '  /agent [name]      which agent replies, or hand the conversation to another',
   '  /effort [level]    the reasoning effort (low, medium, high, xhigh, max, or default)',
   '  /clear             reset the working context (the history is kept)',
+  '  /aside, /fresh     a temporary mode: Aside sees the thread but is not kept in it; Fresh is a blank slate',
+  '  /end [how]         end the mode: keep (default), merge, discard, or summary <text>',
   '  /tree              the agents and what each may use',
   '  /attach <path>     attach a file to your next message (/detach drops them)',
   '  /answer            answer the agent’s questions option by option',
@@ -198,6 +201,8 @@ export class Tui {
   private viewDocs = new Map<string, ViewCache>();
   private diffs: RepoInfo[] = [];
   private sections: SectionInfo[] = [];
+  /** The temporary mode that is on ("aside" or "fresh"). */
+  private mode: { id: string; mode: string } | null = null;
 
   /** Sheets over the chat (threads, artifacts, settings…), the top one last. */
   private panes: Pane[] = [];
@@ -346,6 +351,7 @@ export class Tui {
         this.approvals = s.approvals;
         this.reactions = s.reactions ?? {};
         this.read = s.read ?? null;
+        this.mode = (s as { mode?: Tui['mode'] }).mode ?? null;
         this.pending = (s as { pending?: Tui['pending'] }).pending ?? [];
         this.agentReactions = (s as { agentReactions?: Record<string, string> }).agentReactions ?? {};
         this.setViews((s as { artifacts?: unknown }).artifacts);
@@ -450,6 +456,13 @@ export class Tui {
         break;
       case 'notice':
         this.notice(String(data.text), String(data.level ?? ''));
+        break;
+      case 'mode':
+        this.mode = (data.mode as Tui['mode']) ?? null;
+        if (data.items) {
+          this.items = data.items as Item[];
+          this.more = data.more === true;
+        }
         break;
       case 'reactions':
         this.reactions = (data.reactions as Record<string, string>) ?? {};
@@ -1127,6 +1140,29 @@ export class Tui {
         }
         return;
       }
+      case '/aside':
+      case '/fresh':
+      case '/end': {
+        try {
+          if (cmd === '/end') {
+            const [how = 'keep', ...rest] = arg.split(/\s+/).filter(Boolean);
+            const result = server.setMode({ action: 'end', resolution: how, ...(how === 'summary' ? { summary: rest.join(' ') } : {}) });
+            this.mode = result.mode;
+            this.items = result.items as Item[];
+            this.more = result.more;
+            this.info([`Ended. Resolution: ${how}.`]);
+          } else {
+            if (this.mode) return this.notice(`${this.mode.mode === 'fresh' ? 'Fresh' : 'Aside'} is already on. /end finishes it.`);
+            const result = server.setMode({ action: 'start', mode: cmd.slice(1) });
+            this.mode = result.mode;
+            this.items = result.items as Item[];
+            this.info([cmd === '/aside' ? 'Aside: the agent sees the thread; nothing said here is kept in it. /end to finish.' : 'Fresh: a blank slate. /end to finish.']);
+          }
+        } catch (error) {
+          fail(error);
+        }
+        return;
+      }
       case '/clear':
         server.resetContext().then(
           () => this.info(['Working context reset. Earlier messages stay in the conversation and can still be retrieved.']),
@@ -1414,7 +1450,8 @@ export class Tui {
         out.push(...questionLines(it.agent, it.questions, it.answered, w));
         mark({ id: it.id, kind: 'questions', text: it.questions.map((q) => q.question).join('\n'), questions: it.answered ? undefined : it.questions, agent: it.agent }, from);
       } else {
-        out.push(...indent(wrap(clean(it.text), w).map((l) => (/^Error/.test(it.text) ? color.red(l) : color.yellow(l)))));
+        if (it.kind === 'mode') out.push('', color.dim(it.op === 'start' ? `── ${it.modeKind === 'fresh' ? 'Fresh' : 'Aside'} ──` : `── ${it.modeKind === 'fresh' ? 'Fresh' : 'Aside'} ended: ${it.resolution ?? ''} ──`));
+        else out.push(...indent(wrap(clean(it.text), w).map((l) => (/^Error/.test(it.text) ? color.red(l) : color.yellow(l)))));
       }
     }
     for (const p of this.pending) {

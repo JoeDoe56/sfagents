@@ -57,6 +57,8 @@ export interface MessageRecord extends RecordBase {
   role: MessageRole;
   agent: string;
   section?: string;
+  /** Written while a temporary mode was on (see ModeRecord): the mode's id. */
+  mode?: string;
   content: string;
   toolCalls?: StoredToolCall[];
   reasoning?: string;
@@ -188,6 +190,24 @@ export interface ContextResetRecord extends RecordBase {
   kind: 'context_reset';
 }
 
+/** "aside": the agent sees the thread but nothing said in the mode is kept in it. "fresh": a blank slate (the agent's own instructions and tools only). */
+export type ModeKind = 'aside' | 'fresh';
+/** What became of a mode's messages: kept in the chat but out of the agent's context, merged into it in full or as a summary, or removed from the chat. */
+export type ModeResolution = 'keep' | 'discard' | 'merge' | 'summary';
+
+/** A temporary mode started or ended. Messages written in between carry its id (MessageRecord.mode). */
+export interface ModeRecord extends RecordBase {
+  kind: 'mode';
+  op: 'start' | 'end';
+  id: string;
+  /** start: which mode. */
+  mode?: ModeKind;
+  /** end: what became of the messages. */
+  resolution?: ModeResolution;
+  /** end, "summary": the text the agent sees in place of the messages. */
+  summary?: string;
+}
+
 export interface InterruptedRecord extends RecordBase {
   kind: 'interrupted';
   run: string;
@@ -213,6 +233,7 @@ export type ConversationRecord =
   | ArtifactUpdateRecord
   | ArtifactPinRecord
   | ContextResetRecord
+  | ModeRecord
   | InterruptedRecord
   | RecoveryRecord;
 

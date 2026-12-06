@@ -29,6 +29,7 @@ const KINDS: ReadonlySet<string> = new Set([
   'artifact_update',
   'artifact_pin',
   'context_reset',
+  'mode',
   'interrupted',
   'recovery',
 ]);
@@ -36,7 +37,7 @@ const KINDS: ReadonlySet<string> = new Set([
 /** Fields each kind maps explicitly; anything else round-trips via `extra`. */
 const KNOWN_FIELDS: Record<string, readonly string[]> = {
   conversation: ['seq', 'time', 'v', 'id', 'kind', 'run', 'parentRun', 'agent'],
-  message: ['seq', 'time', 'id', 'run', 'role', 'agent', 'section', 'toolCalls', 'reasoning', 'reasoningDetails', 'finish', 'callId', 'tool', 'status', 'attachments', 'replyTo', 'view', 'viewState', 'event', 'note', 'b', 'fence'],
+  message: ['seq', 'time', 'id', 'run', 'role', 'agent', 'section', 'toolCalls', 'reasoning', 'reasoningDetails', 'finish', 'callId', 'tool', 'status', 'attachments', 'replyTo', 'view', 'viewState', 'event', 'note', 'mode', 'b', 'fence'],
   run_start: ['seq', 'time', 'run', 'agent', 'parentRun', 'callId', 'provider', 'model', 'reasoning', 'config', 'configHash'],
   tool_start: ['seq', 'time', 'run', 'callId', 'tool'],
   run_end: ['seq', 'time', 'run', 'status', 'error', 'turns', 'usage'],
@@ -45,6 +46,7 @@ const KNOWN_FIELDS: Record<string, readonly string[]> = {
   artifact_update: ['seq', 'time', 'artifact', 'rev', 'path', 'title', 'mime', 'run', 'callId', 'file', 'url'],
   artifact_pin: ['seq', 'time', 'artifact', 'pinned', 'saved'],
   context_reset: ['seq', 'time'],
+  mode: ['seq', 'time', 'op', 'id', 'mode', 'resolution', 'summary'],
   interrupted: ['seq', 'time', 'run', 'notStarted', 'unknown'],
   recovery: ['seq', 'time', 'reason', 'savedTo', 'bytes'],
 };
@@ -109,6 +111,8 @@ export function decorationFor(record: ConversationRecord): string {
       return `<sub>Artifact ${escapeHtml(record.artifact)} ${record.pinned ? 'pinned' : 'unpinned'}</sub>`;
     case 'context_reset':
       return '<sub>Context reset</sub>';
+    case 'mode':
+      return record.op === 'start' ? `<sub>Temporary mode started: <b>${escapeHtml(record.mode ?? '')}</b></sub>` : `<sub>Temporary mode ended: ${escapeHtml(record.resolution ?? '')}</sub>`;
     case 'run_end':
       return record.status === 'GOAL' ? '' : `<sub>Run ended: ${record.status}${record.error ? ` (${escapeHtml(record.error.slice(0, 200))})` : ''}</sub>`;
     case 'interrupted':
@@ -311,6 +315,7 @@ function buildRecord(kind: string, meta: Record<string, unknown>, content: strin
         view: str(meta, 'view', false, p),
         viewState: str(meta, 'viewState', false, p),
         note: str(meta, 'note', false, p),
+        mode: str(meta, 'mode', false, p),
         event: ((e) => (e === 'reaction' || e === 'agent' ? e : undefined))(str(meta, 'event', false, p)),
       };
       if (record.role === 'tool' && (!record.callId || !record.tool)) p.push('tool messages need "callId" and "tool"');
@@ -417,6 +422,24 @@ function buildRecord(kind: string, meta: Record<string, unknown>, content: strin
     case 'context_reset':
       record = { kind: 'context_reset', ...base };
       break;
+    case 'mode': {
+      const op = str(meta, 'op', true, p);
+      if (op !== undefined && op !== 'start' && op !== 'end') p.push('"op" must be "start" or "end"');
+      const mode = str(meta, 'mode', false, p);
+      if (mode !== undefined && mode !== 'aside' && mode !== 'fresh') p.push('"mode" must be "aside" or "fresh"');
+      const resolution = str(meta, 'resolution', false, p);
+      if (resolution !== undefined && !['keep', 'discard', 'merge', 'summary'].includes(resolution)) p.push('"resolution" must be "keep", "discard", "merge" or "summary"');
+      record = {
+        kind: 'mode',
+        ...base,
+        op: (op as 'start') ?? 'start',
+        id: str(meta, 'id', true, p) ?? '',
+        mode: mode as 'aside' | undefined,
+        resolution: resolution as 'keep' | undefined,
+        summary: str(meta, 'summary', false, p),
+      };
+      break;
+    }
     case 'interrupted':
       record = {
         kind: 'interrupted',
