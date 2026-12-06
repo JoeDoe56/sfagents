@@ -195,6 +195,20 @@ describe('single agent loop', () => {
     assert.ok(Date.now() - started < 4000);
   });
 
+  test('a command that hits the shell cap or the tool cap does not end the run', { skip: NO_CONTAINER_TESTS }, async () => {
+    for (const limits of [{ shellTimeoutSeconds: 1 }, { shellTimeoutSeconds: 30, toolTimeoutSeconds: 1 }]) {
+      const { runtime } = runtimeWith({ limits }, (req, n) =>
+        n === 0 ? { toolCalls: [{ name: 'shell', args: { command: 'sleep 20' } }] } : { text: `carried on: ${lastToolContent(req) ?? ''}` },
+      );
+      const started = Date.now();
+      const result = await runtime.createSession().run('go');
+      assert.equal(result.status, AgentTerminateMode.GOAL, JSON.stringify(limits));
+      assert.match(result.text, /carried on/);
+      assert.equal(result.toolCalls[0]!.errorType, ToolErrorType.EXECUTION_TIMEOUT);
+      assert.ok(Date.now() - started < 10_000);
+    }
+  });
+
   test('cancellation mid-stream and mid-tool keeps the conversation valid', { skip: NO_CONTAINER_TESTS }, async () => {
     const { runtime } = runtimeWith({}, (_req, n) =>
       n === 0 ? { toolCalls: [{ name: 'shell', args: { command: process.platform === 'win32' ? 'ping -n 30 127.0.0.1' : 'sleep 30' } }, { name: 'shell', args: { command: 'echo never' } }] } : { text: 'after' },
