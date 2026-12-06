@@ -187,12 +187,11 @@ describe('single agent loop', () => {
     assert.match(result.text, /disk on fire/);
   });
 
-  test('agent timeout', async () => {
-    const { runtime } = runtimeWith({ limits: { timeoutSeconds: 1 } }, () => ({ text: 'late', delayMs: 5000 }));
-    const started = Date.now();
+  test('a run has no time limit, even an old timeoutSeconds in the agent file', async () => {
+    const { runtime } = runtimeWith({ limits: { timeoutSeconds: 1 } }, () => ({ text: 'late', delayMs: 1500 }));
     const result = await runtime.createSession().run('hi');
-    assert.equal(result.status, AgentTerminateMode.TIMEOUT);
-    assert.ok(Date.now() - started < 4000);
+    assert.equal(result.status, AgentTerminateMode.GOAL);
+    assert.equal(result.text, 'late');
   });
 
   test('a command that hits the shell cap or the tool cap does not end the run', { skip: NO_CONTAINER_TESTS }, async () => {

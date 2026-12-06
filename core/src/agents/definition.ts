@@ -118,7 +118,6 @@ export interface AgentDefinition {
     sectionsPercent?: number;
   };
   limits?: {
-    timeoutSeconds?: number;
     toolTimeoutSeconds?: number;
     shellTimeoutSeconds?: number;
     maxToolOutputChars?: number;
@@ -487,9 +486,9 @@ export function parseAgentDefinition(raw: unknown, file: string, agentName?: str
       'webRequests',
       'viewImages',
     ]);
-    // "maxTurns" is still accepted in older agent files, and ignored: there is no turn limit.
+    // "maxTurns" and "timeoutSeconds" are still accepted in older agent files, and ignored:
+    // a run has no turn limit and no time limit.
     limits = {
-      timeoutSeconds: c.integer(l['timeoutSeconds'], 'limits.timeoutSeconds', 1, 24 * 3600),
       toolTimeoutSeconds: c.integer(l['toolTimeoutSeconds'], 'limits.toolTimeoutSeconds', 1, 24 * 3600),
       shellTimeoutSeconds: c.integer(l['shellTimeoutSeconds'], 'limits.shellTimeoutSeconds', 1, 24 * 3600),
       maxToolOutputChars: c.integer(l['maxToolOutputChars'], 'limits.maxToolOutputChars', 1000, 2_000_000),

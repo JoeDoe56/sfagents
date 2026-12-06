@@ -72,7 +72,6 @@ import { ConversationService, STATE_DIR_NAME, type ReplayTarget } from '../conve
 import { buildWorkingContext, contextBreakdown, type ContextBreakdown, type ContextReport, type ContextTool } from '../conversation/context.js';
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 
-export const DEFAULT_AGENT_TIMEOUT_MS = 30 * 60 * 1000;
 export const DEFAULT_TOOL_TIMEOUT_MS = 10 * 60 * 1000;
 /** Asked when an agent is about to stop by itself; only "yes" or "no" is accepted as the answer. */
 export const COMPLETION_QUESTION = 'Before you stop: has the request been fully carried out? Answer with only "yes" or "no".';
@@ -535,16 +534,11 @@ export class AgentRuntime implements AgentMessenger {
     let turns = 0;
     let lastText = '';
 
-    const timeoutMs = (d.limits?.timeoutSeconds ?? DEFAULT_AGENT_TIMEOUT_MS / 1000) * 1000;
+    // There is no time limit on a run: it ends when the agent is done or the person stops it.
     const controller = new AbortController();
-    let timedOut = false;
     const onParentAbort = () => controller.abort(params.signal.reason);
     params.signal.addEventListener('abort', onParentAbort, { once: true });
     if (params.signal.aborted) controller.abort(params.signal.reason);
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort(new Error('agent timeout'));
-    }, timeoutMs);
     const signal = controller.signal;
     // Agents this run starts without waiting stop when it does.
     const children = new AbortController();
@@ -555,7 +549,6 @@ export class AgentRuntime implements AgentMessenger {
     if (params.waitForPerson) link.waitForPerson = params.waitForPerson;
 
     const finish = (status: AgentTerminateMode, error?: string): AgentRunResult => {
-      clearTimeout(timer);
       this.log(`model: ${agentPath.join(' > ')} run ended (${status}${error ? `: ${error}` : ''}) after ${turns} turn(s), ${Math.round((Date.now() - started) / 1000)} s; ${usageText(usage)}`);
       this.fullControl.endRun(link);
       params.signal.removeEventListener('abort', onParentAbort);
@@ -584,10 +577,7 @@ export class AgentRuntime implements AgentMessenger {
     let startRecorded = false;
     const storageStop = (e: PersistenceFailure) =>
       finish(AgentTerminateMode.ERROR, `Conversation storage failed: ${e.message}. Stopped before any further action.`);
-    const stopReason = (): [AgentTerminateMode, string] =>
-      timedOut
-        ? [AgentTerminateMode.TIMEOUT, `Agent "${node.id}" exceeded its ${Math.round(timeoutMs / 1000)}s time limit.`]
-        : [AgentTerminateMode.CANCELLED, 'Cancelled.'];
+    const stopReason = (): [AgentTerminateMode, string] => [AgentTerminateMode.CANCELLED, 'Cancelled.'];
 
     emit({ type: 'agent_start', agentPath, task: params.task });
 
