@@ -18,7 +18,7 @@ import path from 'node:path';
 import type { AgentDefinition } from '../agents/definition.js';
 import { artifactAccess, conversationAccess, mcpGrants } from '../agents/definition.js';
 import { ORGANIZE_GUIDANCE } from '../conversation/tools.js';
-import { ARTIFACT_COMMAND, ARTIFACT_GUIDANCE, artifactCommand, artifactIndex } from '../conversation/artifacts.js';
+import { ARTIFACT_COMMAND, ARTIFACT_GUIDANCE, artifactCommand, artifactIndex, describeArtifact } from '../conversation/artifacts.js';
 import { hostCommandSchema, type HostCommands } from '../tools/host-commands.js';
 import type { GitWorkspaces } from '../git/workspaces.js';
 import { DEFAULT_VIEW_IMAGES } from '../tools/sfa-view.js';
@@ -72,8 +72,10 @@ import { ConversationService, STATE_DIR_NAME, type ReplayTarget } from '../conve
 import { buildWorkingContext, contextBreakdown, type ContextBreakdown, type ContextReport, type ContextTool } from '../conversation/context.js';
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 
-export const DEFAULT_AGENT_TIMEOUT_MS = 30 * 60 * 1000;
 export const DEFAULT_TOOL_TIMEOUT_MS = 10 * 60 * 1000;
+/** Asked when an agent is about to stop by itself; only "yes" or "no" is accepted as the answer. */
+export const COMPLETION_QUESTION = 'Before you stop: has the request been fully carried out? Answer with only "yes" or "no".';
+export const COMPLETION_CONTINUE = 'Then it is not finished. Keep working until the request is fully carried out, and do not stop to report progress.';
 
 /**
  * What a model request adds to the stored messages. The system prompt gets
@@ -119,6 +121,12 @@ export interface RuntimeOptions {
   web?: WebAccess;
   /** Git workspaces for sfa-git and sfa-ci, and the checkpoint after each run. */
   git?: GitWorkspaces;
+  /**
+   * Before an agent stops on its own (it answers without a tool call, or its
+   * output is cut off), it is asked whether the request is fully carried out.
+   * "No" sends it back to work. On unless set to false.
+   */
+  confirmCompletion?: boolean;
 }
 
 interface RunParams {
@@ -251,6 +259,7 @@ export class AgentRuntime implements AgentMessenger {
   tree: AgentTree;
   mcp: McpManager;
   private readonly providerFactory: ProviderFactory;
+  private readonly confirmCompletion: boolean;
   private readonly confirm?: ConfirmationHandler;
   private readonly approveAll: boolean;
   private readonly transcribe?: (wav: Buffer, signal: AbortSignal) => Promise<string>;
@@ -295,6 +304,7 @@ export class AgentRuntime implements AgentMessenger {
     this.ownsMcp = !options.mcpManager;
     this.mcp = options.mcpManager ?? new McpManager(this.tree.mcp, { secretEnvNames: this.secretEnvNames, env });
     this.providerFactory = options.providerFactory ?? createDefaultProviderFactory(env);
+    this.confirmCompletion = options.confirmCompletion !== false;
     this.confirm = options.confirm;
     this.approveAll = options.approveAll ?? false;
     this.transcribe = options.transcribe;
@@ -524,16 +534,11 @@ export class AgentRuntime implements AgentMessenger {
     let turns = 0;
     let lastText = '';
 
-    const timeoutMs = (d.limits?.timeoutSeconds ?? DEFAULT_AGENT_TIMEOUT_MS / 1000) * 1000;
+    // There is no time limit on a run: it ends when the agent is done or the person stops it.
     const controller = new AbortController();
-    let timedOut = false;
     const onParentAbort = () => controller.abort(params.signal.reason);
     params.signal.addEventListener('abort', onParentAbort, { once: true });
     if (params.signal.aborted) controller.abort(params.signal.reason);
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort(new Error('agent timeout'));
-    }, timeoutMs);
     const signal = controller.signal;
     // Agents this run starts without waiting stop when it does.
     const children = new AbortController();
@@ -544,7 +549,6 @@ export class AgentRuntime implements AgentMessenger {
     if (params.waitForPerson) link.waitForPerson = params.waitForPerson;
 
     const finish = (status: AgentTerminateMode, error?: string): AgentRunResult => {
-      clearTimeout(timer);
       this.log(`model: ${agentPath.join(' > ')} run ended (${status}${error ? `: ${error}` : ''}) after ${turns} turn(s), ${Math.round((Date.now() - started) / 1000)} s; ${usageText(usage)}`);
       this.fullControl.endRun(link);
       params.signal.removeEventListener('abort', onParentAbort);
@@ -573,10 +577,7 @@ export class AgentRuntime implements AgentMessenger {
     let startRecorded = false;
     const storageStop = (e: PersistenceFailure) =>
       finish(AgentTerminateMode.ERROR, `Conversation storage failed: ${e.message}. Stopped before any further action.`);
-    const stopReason = (): [AgentTerminateMode, string] =>
-      timedOut
-        ? [AgentTerminateMode.TIMEOUT, `Agent "${node.id}" exceeded its ${Math.round(timeoutMs / 1000)}s time limit.`]
-        : [AgentTerminateMode.CANCELLED, 'Cancelled.'];
+    const stopReason = (): [AgentTerminateMode, string] => [AgentTerminateMode.CANCELLED, 'Cancelled.'];
 
     emit({ type: 'agent_start', agentPath, task: params.task });
 
@@ -641,6 +642,57 @@ export class AgentRuntime implements AgentMessenger {
       messages.push(...arrived);
       return true;
     };
+    // Added to the system prompt of every request of the run (turns and completion checks alike).
+    const networkNote = () => `Network level now: ${this.tree.byId.get(node.id)?.definition.network ?? 'off'} (the current editor setting overrides earlier network descriptions).`;
+    // Asked whenever the agent is about to stop by itself: is the request fully carried out?
+    // Only "yes" lets the run end; "no" (or a tool call instead of an answer) sends it back to work.
+    // The question and the "no" stay in this run's working messages, not in the recorded conversation.
+    const confirmComplete = async (): Promise<boolean> => {
+      if (!this.confirmCompletion || signal.aborted) return true;
+      const who = agentPath.join(' > ');
+      const question: ChatMessage = { role: 'user', content: COMPLETION_QUESTION };
+      // The same system prompt as the turns: any difference there and the
+      // provider's prompt cache rereads (and rewrites) the whole context.
+      const requestMessages = [...withStepContext(messages, networkNote()), question];
+      const requestTools = declarations();
+      const estimate = estimateRequestTokens(requestMessages, requestTools);
+      const requestStarted = Date.now();
+      let done: Extract<ModelStreamEvent, { type: 'done' }> | undefined;
+      let text = '';
+      try {
+        for await (const event of provider.stream({
+          model: d.model,
+          messages: requestMessages,
+          tools: requestTools,
+          reasoning: params.reasoning ?? d.reasoning,
+          temperature: d.temperature,
+          maxOutputTokens: d.maxOutputTokens,
+          signal,
+        })) {
+          if (event.type === 'text') text += event.text;
+          else if (event.type === 'done') done = event;
+        }
+      } catch (error) {
+        const spent = error instanceof ProviderError ? error.usage : undefined;
+        if (spent) {
+          addUsage(usage, spent);
+          emit({ type: 'model_usage', agentPath, usage: spent, estimatedTokens: estimate });
+        }
+        // A failed check never traps the agent: the run ends as it would have.
+        this.log(`model: ${who} completion check failed after ${Date.now() - requestStarted} ms: ${getErrorMessage(error)}`);
+        return true;
+      }
+      if (!done) return true;
+      addUsage(usage, done.usage);
+      if (done.usage) emit({ type: 'model_usage', agentPath, usage: done.usage, estimatedTokens: estimate });
+      const answer = (done.message.content || text).trim();
+      const complete = done.toolCalls.length === 0 && !/^\W*(no|not)\b/i.test(answer);
+      this.log(`model: ${who} completion check: ${complete ? 'complete' : 'not complete'} ("${answer.slice(0, 60)}"${done.toolCalls.length ? `, asked for ${done.toolCalls.map((c) => c.name).join(', ')}` : ''}) in ${Date.now() - requestStarted} ms; ${usageText(done.usage)}`);
+      if (complete) return true;
+      messages.push(question, { role: 'assistant', content: 'No.' }, { role: 'user', content: COMPLETION_CONTINUE });
+      emit({ type: 'warning', agentPath, message: 'The agent said the request is not fully carried out yet, so it keeps working.' });
+      return false;
+    };
     // No turn limit: a run ends when the agent finishes, is stopped, or hits its time limit.
     for (;;) {
       if (signal.aborted) return finish(...stopReason());
@@ -650,7 +702,7 @@ export class AgentRuntime implements AgentMessenger {
       let turnText = '';
       const who = agentPath.join(' > ');
       const step = this.fullControl.holds(link) ? this.fullControl.context(link) : undefined;
-      const requestMessages = withStepContext(messages, `Network level now: ${this.tree.byId.get(node.id)?.definition.network ?? 'off'} (the current editor setting overrides earlier network descriptions).`, step);
+      const requestMessages = withStepContext(messages, networkNote(), step);
       // The step note stays in the run's history as sent: a message that
       // changed after it was sent would break the provider's prompt cache
       // from that message on, for every later request of the run.
@@ -714,6 +766,7 @@ export class AgentRuntime implements AgentMessenger {
         // A message that arrived while the model answered gets its own answer in this run.
         if (done.finishReason !== 'length' && takeInbox()) continue;
         if (done.finishReason === 'length') {
+          if (!(await confirmComplete())) continue;
           return finish(AgentTerminateMode.GOAL, 'The model hit its output token limit; the answer may be incomplete.');
         }
         // Agents it started are still working: the turn waits for what they send, then goes on.
@@ -733,6 +786,9 @@ export class AgentRuntime implements AgentMessenger {
           }
           if (arrived || takeInbox()) continue;
         }
+        if (!(await confirmComplete())) continue;
+        // A message that arrived during the check gets its answer in this run too.
+        if (takeInbox()) continue;
         return finish(AgentTerminateMode.GOAL);
       }
 
@@ -997,6 +1053,15 @@ function scaleBreakdown(b: ContextBreakdown, ratio: number): ContextBreakdown {
  * (persistent or in-memory). Each turn's provider context is rebuilt from
  * stored history rather than kept in a growing in-memory array.
  */
+/** A system prompt kept between requests, and what its section and artifact indexes show. */
+interface SystemEpoch {
+  key: string;
+  parts: Record<'base' | 'floor' | 'stub' | 'reset', string>;
+  prompt: string;
+  sections: Map<string, string>;
+  artifacts: Set<string>;
+}
+
 export class AgentSession {
   private busy = false;
   private lastMessages: ChatMessage[] = [];
@@ -1014,8 +1079,12 @@ export class AgentSession {
   private contextFloor: number | undefined;
   /** Where stubbed tool output ends, and what came before the messages when it was set. */
   private contextStub: { seq: number | undefined; fixed: string } | undefined;
-  /** The system prompt reused while its parts stay the same (see RunParams.stableSystem). */
-  private systemEpoch: { key: string; prompt: string } | undefined;
+  /**
+   * The system prompt reused while its parts stay the same (see
+   * RunParams.stableSystem), with the sections and artifacts its index shows
+   * (later changes go to the model as notes on new messages instead).
+   */
+  private systemEpoch: SystemEpoch | undefined;
 
   constructor(
     private readonly runtime: AgentRuntime,
@@ -1125,6 +1194,67 @@ export class AgentSession {
     };
   }
 
+  /** The main thread's context bookkeeping, set aside while a "fresh" mode is on. */
+  private modeSaved: { floor: number | undefined; stub: { seq: number | undefined; fixed: string } | undefined; epoch: SystemEpoch | undefined } | undefined;
+
+  /** The sections and artifacts a section/artifact index written now would show. */
+  private structure(): { sections: Map<string, string>; artifacts: Set<string> } {
+    const state = this.conversation.state;
+    return {
+      sections: new Map(sectionEntries(state).map((e) => [e.id, e.title])),
+      artifacts: new Set([...state.artifactViews.values()].filter((v) => v.type !== 'agent_transcript').map((v) => v.id)),
+    };
+  }
+
+  /**
+   * Sections and artifacts added, renamed or removed since the system prompt's
+   * index was written, as a note for the next message. Rewriting the system
+   * prompt for them would make the provider reread the whole context.
+   */
+  private indexUpdate(): string {
+    const epoch = this.systemEpoch;
+    const state = this.conversation.state;
+    if (!epoch || state.activeMode?.mode === 'fresh') return '';
+    const now = this.structure();
+    const changed = [...now.sections].filter(([id, title]) => epoch.sections.get(id) !== title).map(([id, title]) => `[${id}] ${title}`);
+    const removed = [...epoch.sections.keys()].filter((id) => !now.sections.has(id)).map((id) => `[${id}]`);
+    const added = [...now.artifacts].filter((id) => !epoch.artifacts.has(id)).map((id) => describeArtifact(state.artifactViews.get(id)!));
+    epoch.sections = now.sections;
+    epoch.artifacts = now.artifacts;
+    const lines = [
+      changed.length ? `Sections added or renamed: ${changed.join('; ')}` : '',
+      removed.length ? `Sections removed or merged away: ${removed.join(', ')}` : '',
+      added.length ? `Artifacts added: ${added.join('; ')}` : '',
+    ].filter(Boolean);
+    return lines.length ? `<index_update>\nSince the indexes in the system prompt were written:\n${lines.join('\n')}\n</index_update>` : '';
+  }
+
+  /** Starts a temporary mode (see ConversationService.startMode). Returns its id. */
+  startMode(mode: 'aside' | 'fresh'): string {
+    if (this.busy) throw new Error('Cannot change modes while a turn is running');
+    const id = this.conversation.startMode(mode);
+    // An aside builds on the thread's context as it is (the provider's cache keeps serving it); a fresh one starts empty.
+    if (mode === 'fresh') {
+      this.modeSaved = { floor: this.contextFloor, stub: this.contextStub, epoch: this.systemEpoch };
+      this.contextFloor = undefined;
+      this.contextStub = undefined;
+      this.systemEpoch = undefined;
+    }
+    return id;
+  }
+
+  /** Ends the temporary mode; the thread's context is as it was before it. */
+  endMode(resolution: 'keep' | 'discard' | 'merge' | 'summary', summary?: string): void {
+    if (this.busy) throw new Error('Cannot change modes while a turn is running');
+    this.conversation.endMode(resolution, summary);
+    if (this.modeSaved) {
+      this.contextFloor = this.modeSaved.floor;
+      this.contextStub = this.modeSaved.stub;
+      this.systemEpoch = this.modeSaved.epoch;
+      this.modeSaved = undefined;
+    }
+  }
+
   /** /clear: later turns start from a fresh working context; history is kept. */
   resetContext(): void {
     if (this.busy) throw new Error('Cannot reset the context while a turn is running');
@@ -1151,8 +1281,8 @@ export class AgentSession {
       // so later replies show that message exactly as the model first saw it.
       const st = this.conversation.state;
       // A summary that is due is asked for here, so the agent writes it with its reply rather than after a refusal.
-      const due = st.currentSection && conversationAccess(node.definition, 0) === 'organize' && summaryDue(st, false) ? `\nThe summary of ${st.currentSection} is due: include "section_summary" in your next message to the person.` : '';
-      const note = [options.note?.(), st.currentSection ? `<current_section>${st.currentSection}${due}</current_section>` : ''].filter(Boolean).join('\n') || undefined;
+      const due = st.currentSection && !st.activeMode && conversationAccess(node.definition, 0) === 'organize' && summaryDue(st, false) ? `\nThe summary of ${st.currentSection} is due: include "section_summary" in your next message to the person.` : '';
+      const note = [options.note?.(), st.currentSection && !st.activeMode ? `<current_section>${st.currentSection}${due}</current_section>` : '', this.indexUpdate()].filter(Boolean).join('\n') || undefined;
       recorder.user(input, options.attachments, options.replyTo, options.event, options.from, note);
       const messages: ChatMessage[] = [];
       this.lastMessages = messages;
@@ -1162,7 +1292,8 @@ export class AgentSession {
       const prepareContext = (fixedText: string) => {
         const state = conversation.state;
         // Whatever sits before the messages: when it changes, the provider rereads everything anyway.
-        const fixed = [fixedText, state.lastResetSeq, sectionEntries(state).map((e) => `${e.id}:${e.title}`).join('|'), [...state.artifactViews.keys()].join(',')].join('\u0000');
+        // (New sections and artifacts do not count: they reach the model as notes, see indexUpdate.)
+        const fixed = [fixedText, state.lastResetSeq].join('\u0000');
         const prepared = buildWorkingContext(state, replayTarget(definition), definition.context ?? {}, fixedText, {
           retrievable,
           resolveAttachment: (ref) => conversation.readAttachment(ref),
@@ -1176,9 +1307,14 @@ export class AgentSession {
       };
       const stableSystem = ({ base, full }: { base: string; full: string }): string => {
         const state = conversation.state;
-        const key = [base, this.contextFloor ?? '', this.contextStub?.seq ?? '', state.lastResetSeq, sectionEntries(state).map((e) => `${e.id}:${e.title}`).join('|'), [...state.artifactViews.keys()].join(',')].join('\u0000');
-        if (this.systemEpoch?.key === key) return this.systemEpoch.prompt;
-        this.systemEpoch = { key, prompt: full };
+        const parts = { base, floor: String(this.contextFloor ?? ''), stub: String(this.contextStub?.seq ?? ''), reset: String(state.lastResetSeq) };
+        const key = Object.values(parts).join('\u0000');
+        const old = this.systemEpoch;
+        if (old?.key === key) return old.prompt;
+        // Every new system prompt makes the provider reread (and cache) the whole context: say why, for the logs.
+        const why = !old ? 'first request of this session' : (Object.keys(parts) as Array<keyof typeof parts>).filter((k) => old.parts[k] !== parts[k]).map((k) => ({ base: 'base prompt or tools changed', floor: 'older messages dropped', stub: 'old tool output stubbed', reset: 'context reset' })[k]).join(', ');
+        this.runtime.log(`model: ${node.id}: new system prompt (${why}); the provider rereads the whole context once`);
+        this.systemEpoch = { key, parts, prompt: full, ...this.structure() };
         return full;
       };
       // Messages sent while the run works: recorded when the model takes them, then shown to it.

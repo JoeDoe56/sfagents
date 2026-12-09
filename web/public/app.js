@@ -34,15 +34,39 @@ import { createGradientUnderlay } from './vendor/sfgl/src/underlay/gradient.js';
 import { onHold } from './menu.js';
 import { installBubbleMenus } from './bubblemenu.js';
 import { springAnimate, springyScroll } from './springs.js';
-import { createChatDock, renderDiff } from './chatdock.js';
-import { workspacePills, openWorkspace } from './workspaces.js';
+import { createChatDock } from './chatdock.js';
+import { createGitEdge } from './gitedge.js';
+import { createModes } from './modes.js';
+import { openGitWindow } from './gitwindow.js';
 import { configure as configureUi, createSheet, createButton, installPress, lensFor } from './vendor/sfgl/src/ui/index.js';
 
 configureUi({ scheme: 'dark' });
 
 const $ = (id) => document.getElementById(id);
 const stage = $('stage');
-const chat = $('chat');
+// The conversation scrolls the page itself, not a box inside it: Safari
+// (iOS, and browsers built on it) only shrinks its toolbar and draws the
+// page underneath it when the document scrolls. `chat` stands in for the
+// scroller with the same few properties the page code used on the old
+// scrolling element; the controls stay fixed above the bar.
+const chatEl = $('chat');
+const page = document.scrollingElement || document.documentElement;
+const chat = {
+  el: chatEl,
+  get scrollTop() { return page.scrollTop; },
+  set scrollTop(v) { page.scrollTop = v; },
+  get scrollHeight() { return page.scrollHeight; },
+  get clientHeight() { return innerHeight; },
+  get clientWidth() { return page.clientWidth; },
+  getBoundingClientRect() {
+    const w = page.clientWidth;
+    const h = innerHeight;
+    return { top: 0, left: 0, right: w, bottom: h, width: w, height: h, x: 0, y: 0 };
+  },
+  scrollTo(...args) { window.scrollTo(...args); },
+  addEventListener(type, fn, opts) { window.addEventListener(type, fn, opts); },
+  removeEventListener(type, fn, opts) { window.removeEventListener(type, fn, opts); },
+};
 const thread = $('thread');
 // The composer is the main bar's header (see composer.js): sfgl's bar, field and buttons.
 const composer = createComposer();
@@ -76,6 +100,7 @@ const state = {
   agentReactions: {}, // message id → the agent's 👍 or 👎
   reply: null, // the reply view: { root, to } (the thread's first message, the message replied to)
   read: null, // { id, time }: when the agent picked up the last message
+  mode: null, // { id, mode }: the temporary mode that is on
 
   limits: { maxUploadBytes: Infinity, maxAttachments: 20, maxMessageChars: 400000 },
   connected: false,
@@ -103,12 +128,14 @@ chat.addEventListener('scroll', () => {
   }
   stick = nearBottom();
 }, { passive: true });
-// The chat itself resizes when an on-screen keyboard shrinks the stage.
+// The visible area changes with the browser's toolbar and on-screen keyboards.
 const followResize = new ResizeObserver(() => {
   if (stick) scrollToBottom();
 });
 followResize.observe(thread);
-followResize.observe(chat);
+addEventListener('resize', () => {
+  if (stick) scrollToBottom();
+});
 
 // ------------------------------------------------------------------ glass
 
@@ -159,6 +186,9 @@ function layoutAboveBar(next = clearance) {
   aboveBarLayout = key;
   railEl.style.bottom = `${Math.round(next + 12 + (covered ? 0 : dockSpace.height))}px`;
   railEl.classList.toggle('covered', covered);
+  gitRailEl.style.bottom = railEl.style.bottom;
+  gitRailEl.classList.toggle('covered', covered);
+  modeRailEl.classList.toggle('covered', covered);
   const pad = Math.round(next + 18 + (covered ? 0 : dockSpace.pills));
   if (thread.style.getPropertyValue('--chat-bottom') !== `${pad}px`) {
     const atBottom = nearBottom();
@@ -167,6 +197,8 @@ function layoutAboveBar(next = clearance) {
   }
 }
 const railEl = $('rail');
+const gitRailEl = $('gitRail');
+const modeRailEl = $('modeRail');
 sheetScroll.hidden = false;
 
 // The buttons beside the monitor: the same circles as everywhere.
@@ -244,7 +276,8 @@ dock = createChatDock({
   bar: composer.bar.el,
   chat,
   thread,
-  onOpenDiff: (repo, pill) => (repo.workspace ? openWorkspace(repo.workspace, pill) : openDiff(repo, pill)),
+  // The repositories moved to the left edge (gitedge.js): the dock keeps only the scroll-down circle.
+  onOpenDiff: () => {},
   onLayout: (space) => {
     Object.assign(dockSpace, space);
     layoutAboveBar();
@@ -252,38 +285,39 @@ dock = createChatDock({
 });
 dock.setBar({ clearance, covered: false });
 
-/** A repository's uncommitted changes, in a sheet that grows out of its pill. */
-/** The pills above the composer: uncommitted changes in the project folders, and task workspaces with work. */
-const pills = { diffs: [], workspaces: [] };
-function showPills() {
-  dock.setRepos([...pills.diffs, ...workspacePills(pills.workspaces)]);
+// The left edge: every repository any agent can reach, from /api/git.
+const gitEdge = createGitEdge({ root: gitRailEl, dots: $('gitRailDots'), list: $('gitRailList'), onOpen: (repo, from) => openGitWindow(repo, from) });
+let gitEdgeTimer = 0;
+function refreshGitEdge() {
+  clearTimeout(gitEdgeTimer);
+  gitEdgeTimer = setTimeout(() => getJson('/api/git').then((d) => gitEdge.set(d.repos)).catch(() => {}), 150);
+}
+refreshGitEdge();
+setInterval(refreshGitEdge, 30000);
+addEventListener('git-repos-changed', refreshGitEdge);
+
+// Temporary modes (Aside, Fresh): the two dots above the repositories.
+const modes = createModes({ root: modeRailEl, dots: $('modeRailDots'), list: $('modeRailList'), pill: $('modePill'), onResult: (d) => applyMode(d) });
+const modePlaceholder = () => (state.mode ? (state.mode.mode === 'fresh' ? 'Fresh' : 'Aside') : 'Message');
+function showModePlaceholder() {
+  if (replyView) return;
+  input.placeholder = modePlaceholder();
+  input.setAttribute('aria-label', modePlaceholder());
+}
+/** A mode started or ended: the chat shows (or no longer shows) what was said in it. */
+function applyMode(d) {
+  state.mode = d.mode ?? null;
+  if (d.items) {
+    state.items = d.items;
+    state.more = d.more;
+  }
+  if (d.sections) setSections(d.sections);
+  modes.set(state.mode);
+  showModePlaceholder();
+  render();
+  updateComposer();
 }
 
-function openDiff(repo, pill) {
-  openSheet({
-    title: repo.name,
-    from: pill,
-    className: 'diff-sheet',
-    detents: ['large'],
-    build: (ctx) => {
-      const sub = document.createElement('p');
-      sub.className = 'diff-summary';
-      sub.textContent = `${repo.branch && repo.branch !== 'HEAD' ? `${repo.branch} · ` : ''}${repo.files} file${repo.files === 1 ? '' : 's'} changed · ${repo.path}`;
-      const list = document.createElement('div');
-      list.className = 'diff-list';
-      list.textContent = 'Loading…';
-      ctx.body.append(sub, list);
-      getJson(`/api/diffs/${encodeURIComponent(repo.id)}`)
-        .then((data) => {
-          renderDiff(list, data);
-          ctx.refresh();
-        })
-        .catch((error) => {
-          list.textContent = error.message;
-        });
-    },
-  });
-}
 
 /** One step of the agent's: the command (or call) in full and its output, in a window over the chat. */
 function openStep(id, from) {
@@ -376,6 +410,9 @@ function liveTexts() {
   return segs.filter((seg, i) => seg.kind === 'text' && !seg.plain && !seg.hidden && i < segs.length - 1 && seg.text.trim());
 }
 
+/** A live message bubble's history id (the server sends it), so its menu and reactions work before the run ends. */
+const liveMsgId = (seg) => (seg.msgId ? { id: seg.msgId, agent: state.live?.agent, reaction: state.reactions[seg.msgId] ?? state.agentReactions[seg.msgId] } : {});
+
 const msgEntry = (it, side) => ({
   key: it.id,
   id: it.id,
@@ -406,24 +443,40 @@ function entries() {
     else if (it.kind === 'assistant') push(msgEntry(it, 'in'));
     else if (it.kind === 'activity') pushActivity(push, it.id, it);
     else if (it.kind === 'questions') push({ key: it.id, type: 'questions', questions: it.questions, answered: it.answered });
+    else if (it.kind === 'mode') push({ key: it.id, type: 'modeline', op: it.op, mode: it.modeKind, resolution: it.resolution, text: modeLineText(it) });
     else push({ key: it.id, type: 'notice', text: it.text, level: /^Error/.test(it.text) ? 'error' : '' });
   }
-  for (const p of state.pending) pushUser(push, { ...msgEntry(p, 'out'), key: p.id });
-  for (const o of state.outbox) pushUser(push, { key: o.key, type: 'msg', side: 'out', text: o.text, root: o.root, view: o.view, pending: true });
+  // Sent but not yet taken by the agent (Delivered): at the very end, under the
+  // live run's steps so far, where they stay once the agent reads them.
+  const pushWaiting = () => {
+    for (const p of state.pending) pushUser(push, { ...msgEntry(p, 'out'), key: p.id });
+    for (const o of state.outbox) pushUser(push, { key: o.key, type: 'msg', side: 'out', text: o.text, root: o.root, view: o.view, pending: true });
+  };
   if (state.live) {
     const root = state.live.replyTo;
     const shown = new Set(liveTexts());
     for (const seg of state.live.segments) {
       if (seg.kind === 'user') pushUser(push, msgEntry(seg.item, 'out'));
       else if (seg.kind === 'text') {
-        if (shown.has(seg)) push({ key: `live:${state.live.id}:${seg.id}`, type: 'msg', side: 'in', text: seg.text, rich: true, root: seg.replyTo ?? root });
+        if (shown.has(seg)) push({ key: `live:${state.live.id}:${seg.id}`, ...liveMsgId(seg), type: 'msg', side: 'in', text: seg.text, rich: true, root: seg.replyTo ?? root });
       } else pushActivity(push, `live:${state.live.id}:${seg.id}`, seg);
     }
+    pushWaiting();
     if (!state.approvals.length) push({ key: `typing:${state.live.id}`, type: 'typing', root });
-  }
+  } else pushWaiting();
   for (const a of state.approvals) push({ key: `approval:${a.id}`, type: 'approval', approval: a, decision: answered.get(a.id) });
   for (const n of state.notices) push({ key: `notice:${n.id}`, type: 'notice', text: n.text, level: n.level });
-  return decorate(threaded(withReceipt(liveViews(out))));
+  const done = decorate(threaded(withReceipt(liveViews(out))));
+  // Everything between a mode's dividers (and after one that is still on) is drawn as part of it; a merged one is part of the thread.
+  let inMode = null;
+  for (const e of done) {
+    if (e.type === 'modeline') {
+      inMode = e.op === 'start' && e.resolution !== 'merge' ? e.mode : null;
+      continue;
+    }
+    if (inMode) e.mode = inMode;
+  }
+  return done;
 }
 
 /** A message sent from a view: it hangs off a small copy of the view's title, like an inline reply. */
@@ -461,7 +514,7 @@ function threadEntries(root) {
   for (const o of state.outbox) if (o.root === root) out.push({ key: o.key, type: 'msg', side: 'out', text: o.text, root, pending: true });
   for (const seg of state.live?.segments ?? []) if (seg.kind === 'user' && seg.item.replyTo === root) out.push(msgEntry(seg.item, 'out'));
   // The live run's texts in this thread: all of them when the run answers it, and inline replies to it from any run.
-  for (const seg of liveTexts()) if ((seg.replyTo ?? state.live.replyTo) === root) out.push({ key: `live:${state.live.id}:${seg.id}`, type: 'msg', side: 'in', text: seg.text, rich: true, root });
+  for (const seg of liveTexts()) if ((seg.replyTo ?? state.live.replyTo) === root) out.push({ key: `live:${state.live.id}:${seg.id}`, ...liveMsgId(seg), type: 'msg', side: 'in', text: seg.text, rich: true, root });
   if (state.live?.replyTo === root && !state.approvals.length) out.push({ key: `typing:${state.live.id}`, type: 'typing', root });
   for (const e of out) e.root = undefined; // no thread lines inside the thread itself
   return decorate(withReceipt(out));
@@ -704,6 +757,11 @@ function buildEntry(e) {
       el.addEventListener('click', () => showView(e.view));
       break;
     }
+    case 'modeline':
+      el = document.createElement('div');
+      el.className = `mode-line ${e.mode}`;
+      el.textContent = e.text;
+      break;
     case 'notice':
       el = document.createElement('div');
       el.className = `notice ${e.level || ''}`;
@@ -721,7 +779,17 @@ function buildEntry(e) {
   return el;
 }
 
+const RESOLVED = { keep: 'kept out of context', merge: 'merged into the thread', summary: 'summarized into the thread', discard: 'discarded' };
+function modeLineText(it) {
+  const name = it.modeKind === 'fresh' ? 'Fresh' : 'Aside';
+  return it.op === 'start' ? `${name} · ${it.modeKind === 'fresh' ? 'blank slate' : 'not kept in the thread'}` : `${name} ended · ${RESOLVED[it.resolution] ?? ''}`;
+}
+
 function signature(e) {
+  return `${baseSignature(e)}${e.mode ? `|${e.mode}` : ''}`;
+}
+
+function baseSignature(e) {
   switch (e.type) {
     case 'msg':
       return `msg|${e.side}|${e.view || ''}|${e.first}|${e.tail}|${hashText(e.text || '')}|${(e.attachments || []).length}|${e.reaction || ''}|${e.threaded ? 't' : ''}${e.threadEnd ? 'e' : ''}`;
@@ -783,6 +851,7 @@ function renderList(list, wanted) {
       const reactionBefore = el?.querySelector('.reaction')?.textContent;
       el?.remove();
       el = buildEntry(e);
+      if (e.mode) el.classList.add('in-mode', `mode-${e.mode}`);
       el.dataset.key = e.key;
       el.dataset.sig = sig;
       if (e.reaction && reactionBefore !== e.reaction && animateArrivals) el.querySelector('.reaction')?.classList.add('pop');
@@ -879,12 +948,12 @@ function openReplies(root, { to = null, focus = false } = {}) {
     close.append(x);
     close.addEventListener('click', () => closeReplies());
     el.append(scroller, close);
-    stage.insertBefore(el, chat.nextSibling);
+    stage.prepend(el);
     el.addEventListener('animationend', () => el.classList.remove('entering'), { once: true });
     installBubbleMenus(list, bubbleHooks);
     springyScroll(scroller, list);
     replyView = { el, chat: scroller, list, stopSpring: null };
-    chat.inert = true;
+    chatEl.inert = true;
   }
   replyView.el.dataset.root = root;
   input.placeholder = 'Reply';
@@ -909,9 +978,9 @@ function closeReplies() {
   const view = replyView;
   replyView = null;
   state.reply = null;
-  chat.inert = false;
-  input.placeholder = 'Message';
-  input.setAttribute('aria-label', 'Message');
+  chatEl.inert = false;
+  input.placeholder = modePlaceholder();
+  input.setAttribute('aria-label', modePlaceholder());
   view.el.classList.add('leaving');
   setTimeout(() => view.el.remove(), 240);
 }
@@ -1240,15 +1309,15 @@ function applySnapshot(s) {
   setGradientSeed(s.agent?.model);
   state.items = s.items;
   state.more = s.more;
+  state.mode = s.mode ?? null;
+  modes.set(state.mode);
+  showModePlaceholder();
   state.live = s.live;
   state.approvals = s.approvals;
   if (s.read !== undefined) state.read = s.read;
   if (s.view) fileManager.applyView(s.view.files);
   state.limits = s.limits || state.limits;
   setArtifacts(s.artifacts);
-  pills.diffs = s.diffs ?? [];
-  pills.workspaces = s.workspaces ?? [];
-  showPills();
   setSections(s.sections);
   if (s.agent) document.title = `SF Agents · ${s.agent.id}`;
   for (const n of s.notices || []) typeof n === 'string' ? notice(n) : notice(n.text, n.level);
@@ -1411,12 +1480,12 @@ function listen() {
     updateComposer();
   });
   stream.addEventListener('delta', (e) => {
-    const { run, text, plain } = JSON.parse(e.data);
+    const { run, text, plain, msgId } = JSON.parse(e.data);
     if (!state.live || state.live.id !== run) return;
     const segs = state.live.segments;
     const last = segs[segs.length - 1];
-    if (last && last.kind === 'text' && !!last.plain === !!plain) last.text += text;
-    else segs.push({ kind: 'text', id: `t${segs.length}`, text, ...(plain ? { plain: true } : {}) });
+    if (last && last.kind === 'text' && !!last.plain === !!plain && !msgId) last.text += text;
+    else segs.push({ kind: 'text', id: `t${segs.length}`, text, ...(plain ? { plain: true } : {}), ...(msgId ? { msgId } : {}) });
     // Nothing to draw: a reply is shown once it is finished, not as it streams.
     markRead();
   });
@@ -1484,12 +1553,10 @@ function listen() {
   });
   stream.addEventListener('artifacts', (e) => setArtifacts(JSON.parse(e.data).artifacts));
   stream.addEventListener('diffs', (e) => {
-    pills.diffs = JSON.parse(e.data).repos ?? [];
-    showPills();
+    refreshGitEdge();
   });
   stream.addEventListener('workspaces', (e) => {
-    pills.workspaces = JSON.parse(e.data).workspaces ?? [];
-    showPills();
+    refreshGitEdge();
   });
   stream.addEventListener('reactions', (e) => {
     state.reactions = JSON.parse(e.data).reactions ?? {};
@@ -1501,6 +1568,7 @@ function listen() {
   // An agent's voice clip was transcribed (the agent editor shows the transcript).
   stream.addEventListener('agent-voice', (e) => window.dispatchEvent(new CustomEvent('sfa-agent-voice', { detail: JSON.parse(e.data) })));
   stream.addEventListener('sections', (e) => setSections(JSON.parse(e.data).sections));
+  stream.addEventListener('mode', (e) => applyMode(JSON.parse(e.data)));
   stream.addEventListener('run_end', (e) => {
     const data = JSON.parse(e.data);
     state.live = null;
@@ -2041,17 +2109,28 @@ if (vv) {
   // is, so the glass stays on the bar). Pinch zoom is left alone.
   const fit = () => {
     const zoomed = Math.abs(vv.scale - 1) > 0.01;
-    const follow = !zoomed && (vv.offsetTop > 0.5 || innerHeight - vv.height > 1);
+    // Only an on-screen keyboard: the visual viewport is then much shorter
+    // than the layout viewport. Safari's toolbar growing and shrinking also
+    // makes the two differ for a frame or two (and offsetTop flicker while
+    // the page scrolls); following those moved the stage and the bar's layer
+    // back and forth, which jolted the composer and the glass.
+    const keyboard = !zoomed && innerHeight - vv.height > 120;
+    const follow = keyboard;
     stage.style.top = follow ? `${vv.offsetTop}px` : '';
     stage.style.height = follow ? `${vv.height}px` : '';
     stage.style.bottom = follow ? 'auto' : '';
     // A keyboard (not a toolbar or a small resize) takes the bottom inset's place.
-    // The bar's layer follows the visible part of the page the same way.
+    // The bar's layer follows the visible part of the page the same way. Its
+    // panel is position: fixed, so moving the layer's top would not move it:
+    // a transform makes the layer the panel's containing block, so the bar's
+    // detents (worked out from the visual viewport's height) land in the
+    // visible part even when iOS pans it to reveal the focused field.
     const layer = sheet.layer.el;
-    layer.style.top = follow ? `${vv.offsetTop}px` : '';
+    layer.style.top = follow ? '0px' : '';
     layer.style.height = follow ? `${vv.height}px` : '';
     layer.style.bottom = follow ? 'auto' : '';
-    sheet.setKeyboard(!zoomed && innerHeight - vv.height > 120);
+    layer.style.transform = follow ? `translateY(${vv.offsetTop}px)` : '';
+    sheet.setKeyboard(keyboard);
     barApi()?.invalidate();
     barApi()?.repaint();
   };

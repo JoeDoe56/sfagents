@@ -19,8 +19,5 @@
       "mcp__local-tools__echo",
       "mcp__local-tools__add"
     ]
-  },
-  "limits": {
-    "timeoutSeconds": 1800
   }
 }

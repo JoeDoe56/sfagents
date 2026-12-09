@@ -18,7 +18,7 @@ import type { RunRecorder, ViewSource } from '../runtime/recorder.js';
 import { ConversationLock } from './lock.js';
 import { FileConversationStore, MemoryConversationStore, readConversation, type ConversationStore, type StoreIO } from './store.js';
 import type { ConversationState } from './state.js';
-import type { AttachmentRef, MessageRecord, ToolMessageStatus } from './types.js';
+import type { AttachmentRef, MessageRecord, ModeKind, ModeResolution, ToolMessageStatus } from './types.js';
 import type { ArtifactView } from './state.js';
 import type { ToolImage } from '../tools/tools.js';
 import { toolImagesMessage, userMessageFor, type ShownImage } from './attachments.js';
@@ -258,6 +258,24 @@ export class ConversationService {
   resetContext(): void {
     this.assertOpen();
     this.main.append({ kind: 'context_reset' });
+  }
+
+  /** Starts a temporary mode: what is said until it ends is kept out of the thread (see ModeRecord). Returns its id. */
+  startMode(mode: ModeKind): string {
+    this.assertOpen();
+    if (this.main.state.activeMode) throw new Error('A temporary mode is already on');
+    const id = `x${this.main.state.nextSeq}`;
+    this.main.append({ kind: 'mode', op: 'start', id, mode });
+    return id;
+  }
+
+  /** Ends the temporary mode that is on; `summary` is what the agent keeps of it when `resolution` is "summary". */
+  endMode(resolution: ModeResolution, summary?: string): void {
+    this.assertOpen();
+    const active = this.main.state.activeMode;
+    if (!active) throw new Error('No temporary mode is on');
+    if (resolution === 'summary' && !summary?.trim()) throw new Error('A summary needs text');
+    this.main.append({ kind: 'mode', op: 'end', id: active.id, resolution, ...(resolution === 'summary' ? { summary: summary!.trim() } : {}) });
   }
 
   /** @internal Creates the transcript store for a child run. */
@@ -694,13 +712,15 @@ class StoreRunRecorder implements RunRecorder {
 
   private message(fields: Omit<MessageRecord, 'kind' | 'seq' | 'time' | 'id' | 'run' | 'agent' | 'section'> & { agent?: string }): MessageRecord {
     const state = this.store.state;
-    const section = this.store === this.service.main && fields.role !== 'tool' ? (state.currentSection ?? undefined) : undefined;
+    const mode = this.store === this.service.main ? state.activeMode?.id : undefined;
+    const section = this.store === this.service.main && fields.role !== 'tool' && !mode ? (state.currentSection ?? undefined) : undefined;
     return this.store.append({
       kind: 'message',
       id: `m${state.nextSeq}`,
       run: this.runId,
       agent: this.agent,
       ...(section ? { section } : {}),
+      ...(mode ? { mode } : {}),
       ...fields,
     }) as MessageRecord;
   }

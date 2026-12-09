@@ -11,7 +11,7 @@ import http from 'node:http';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { after } from 'node:test';
-import { containerManager } from '@sfagents/core';
+import { COMPLETION_QUESTION, containerManager } from '@sfagents/core';
 import type {
   AgentDefinition,
   AssistantMessage,
@@ -64,6 +64,8 @@ export type Script = (request: ModelRequest, call: number, agentId: string) => S
 export interface ScriptOptions {
   /** Kept for older call sites: there are no section reminders any more. */
   scriptSectionReminders?: boolean;
+  /** Answers to the harness's "fully carried out?" question, one per check in order (default: "yes" every time). */
+  completionAnswers?: string[];
 }
 
 /** Message ids the main conversation shows the model ("[m12] "), removed so scripts see the text as typed. */
@@ -82,6 +84,10 @@ export class ScriptedProvider implements ModelProvider {
   readonly id = 'scripted';
   readonly requests: Array<{ agentId: string; request: ModelRequest; messages: unknown[] }> = [];
   private calls = new Map<string, number>();
+  /** How many times the harness asked this agent whether the request was fully carried out. */
+  completionChecks = 0;
+  /** The messages each completion check was sent with. */
+  readonly checkMessages: unknown[][] = [];
 
   constructor(
     private readonly script: Script,
@@ -90,6 +96,17 @@ export class ScriptedProvider implements ModelProvider {
   ) {}
 
   async *stream(original: ModelRequest): AsyncIterable<ModelStreamEvent> {
+    // The harness asks "has the request been fully carried out?" before an agent stops.
+    // Scripts answer their own turns only, so this question is answered "yes" here and is not a scripted turn.
+    const lastMessage = original.messages[original.messages.length - 1];
+    if (lastMessage?.role === 'user' && typeof lastMessage.content === 'string' && lastMessage.content === COMPLETION_QUESTION) {
+      const answer = this.options.completionAnswers?.[this.completionChecks] ?? 'yes';
+      this.completionChecks++;
+      this.checkMessages.push(structuredClone(original.messages) as unknown[]);
+      yield { type: 'text', text: answer };
+      yield { type: 'done', message: { role: 'assistant', content: answer }, toolCalls: [], finishReason: 'stop', usage: { totalTokens: 1 } };
+      return;
+    }
     const request: ModelRequest = { ...original, messages: withoutIds(original.messages) };
     const n = this.calls.get(this.agentId) ?? 0;
     this.calls.set(this.agentId, n + 1);
@@ -260,8 +277,11 @@ export async function startMockOpenAI(handler: MockChatHandler): Promise<{ baseU
       }
       const body = JSON.parse(raw);
       body.messages = withoutIds(body.messages);
-      requests.push(body);
-      const step: ScriptStep = handler(body);
+      // The harness's "fully carried out?" question is answered "yes" here: it is not one of the test's own turns.
+      const lastMessage = body.messages[body.messages.length - 1];
+      const isCompletionCheck = lastMessage?.['role'] === 'user' && lastMessage['content'] === COMPLETION_QUESTION;
+      if (!isCompletionCheck) requests.push(body);
+      const step: ScriptStep = isCompletionCheck ? { text: 'yes' } : handler(body);
       if (step.error) {
         res.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message: step.error.message } }));
         return;

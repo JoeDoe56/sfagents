@@ -21,6 +21,8 @@ export type DisplayItem =
   | { kind: 'assistant'; id: string; seq: number; time: string; text: string; agent: string; /** The answer to an inline reply: the first message of its reply thread. */ replyTo?: string }
   | { kind: 'activity'; id: string; seq: number; time: string; text: string; status?: string; /** A message to another agent: the thread it went to. */ thread?: string; agent?: string; /** The artifact a call created or updated. */ artifact?: string }
   | { kind: 'notice'; id: string; seq: number; time: string; text: string }
+  /** A temporary mode started or ended (a divider); messages written in between carry `mode` (its id) and `modeKind`. */
+  | { kind: 'mode'; id: string; seq: number; time: string; op: 'start' | 'end'; modeId: string; modeKind: string; resolution?: string }
   /** Questions an agent asked the person; answered once the person has written since. */
   | { kind: 'questions'; id: string; seq: number; time: string; agent: string; questions: DisplayQuestion[]; answered: boolean };
 
@@ -357,6 +359,8 @@ export function displayItems(
       // The person handed the conversation to another agent.
       if (lastAgent !== undefined && record.agent !== lastAgent) items.push({ kind: 'notice', id: `n${record.seq}`, seq: record.seq, time: record.time, text: `Switched to ${record.agent} (${record.model})` });
       lastAgent = record.agent;
+    } else if (record.kind === 'mode') {
+      items.push({ kind: 'mode', id: `x${record.seq}`, seq: record.seq, time: record.time, op: record.op, modeId: record.id, modeKind: state.modes.get(record.id)?.mode ?? 'aside', ...(state.modes.get(record.id)?.resolution ? { resolution: state.modes.get(record.id)!.resolution as string } : {}) });
     } else if (record.kind === 'context_reset') {
       items.push({ kind: 'notice', id: `n${record.seq}`, seq: record.seq, time: record.time, text: 'Context cleared' });
     } else if (record.kind === 'run_end' && record.status !== 'GOAL' && state.runs.get(record.run)?.start?.parentRun === undefined) {
@@ -365,6 +369,21 @@ export function displayItems(
     } else if (record.kind === 'interrupted') {
       items.push({ kind: 'notice', id: `n${record.seq}`, seq: record.seq, time: record.time, text: 'A previous run was interrupted; nothing was retried' });
     }
+  }
+  // Temporary modes: what was said in one carries its id; a discarded one is gone from the chat; a merged one is part of the thread.
+  if (state.modes.size) {
+    const modeAt = (seq: number) => {
+      for (const m of state.modes.values()) if (seq >= m.startSeq && (m.endSeq === undefined || seq <= m.endSeq)) return m;
+      return undefined;
+    };
+    const kept: DisplayItem[] = [];
+    for (const it of items) {
+      const mode = modeAt(it.seq);
+      if (mode?.resolution === 'discard') continue;
+      if (mode && it.kind !== 'mode' && mode.resolution !== 'merge') Object.assign(it, { mode: mode.id, modeKind: mode.mode });
+      kept.push(it);
+    }
+    items.splice(0, items.length, ...kept);
   }
   // A question card is answered by the person's next message.
   let wroteSince = false;

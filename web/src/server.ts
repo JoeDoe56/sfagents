@@ -109,6 +109,7 @@ import { switchNote, type SwitchSide } from './agent-switch.js';
 import { isEmoji, ReactionStore } from './reactions.js';
 import { LogBook } from './logs.js';
 import { changedRepos, repoDiff, type RepoChanges } from './diffs.js';
+import { GitApi, GitOpError, RepoBusyError } from './gitapi.js';
 import { SharedViewStore } from './shared-view.js';
 
 export const DEFAULT_PORT = 8093;
@@ -233,6 +234,8 @@ interface LiveSegment {
   plain?: boolean;
   /** Text of a message to the person: the call that sent it. */
   call?: string;
+  /** Text of a message to the person: its id in the history (`<message id>:<call id>`), so menus and reactions work while the run goes on. */
+  msgId?: string;
   /** Questions for the person (a card); answered once they write. */
   questions?: DisplayQuestion[];
   answered?: boolean;
@@ -373,6 +376,10 @@ export class WebServer {
   private diffsTimer: NodeJS.Timeout | undefined;
   private diffsPoll: NodeJS.Timeout | undefined;
   private diffsBusy: Promise<void> | undefined;
+  private git = new GitApi({
+    dirs: () => this.diffDirs(),
+    agentFolders: () => Object.fromEntries([...this.runtime.tree.byId.keys()].map((id) => [id, this.runtime.projectFolders(id)])),
+  });
   /** The Git task workspaces (sfa-git), as last listed. */
   private workspaces: WorkspaceInfo[] = [];
   private workspacesTimer: NodeJS.Timeout | undefined;
@@ -1164,6 +1171,20 @@ export class WebServer {
         const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
         return sendJson(res, 200, await this.workspaceAction(parts[1], parts[2], body));
       }
+      case 'GET git':
+      case 'POST git': {
+        this.checkFetchSite(req);
+        const body = req.method === 'POST' ? (((await readJson(req)) ?? {}) as Record<string, unknown>) : {};
+        try {
+          const result = await this.git.handle(req.method ?? 'GET', parts.slice(1), url.searchParams, body);
+          if (req.method === 'POST') this.refreshDiffs(0);
+          return sendJson(res, 200, result);
+        } catch (error) {
+          if (error instanceof RepoBusyError) throw new HttpError(409, error.message);
+          if (error instanceof GitOpError) throw new HttpError(400, error.message);
+          throw error;
+        }
+      }
       case 'GET diffs': {
         this.checkFetchSite(req);
         // Asked for directly, the list is checked now rather than served from the last poll.
@@ -1191,6 +1212,10 @@ export class WebServer {
         }
         if (parts[1]) throw new HttpError(404, 'Not found.');
         return sendJson(res, 200, this.agentInfo());
+      case 'POST mode': {
+        const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
+        return sendJson(res, 200, this.setMode(body));
+      }
       case 'POST agent': {
         const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
         if (body.action === 'reset-context') return sendJson(res, 200, await this.resetContext());
@@ -1806,6 +1831,7 @@ export class WebServer {
       workspaces: this.workspaces,
       fullControl: this.runtime.fullControl.status(),
       sections: displaySections(this.conversation.state),
+      mode: this.modeInfo(),
       live: this.live ? { id: this.live.id, segments: this.live.segments, ...(this.live.replyTo ? { replyTo: this.live.replyTo } : {}) } : null,
       reactions: this.reactions.all(),
       read: this.read,
@@ -2138,6 +2164,7 @@ export class WebServer {
           network: (form.network ?? null) as AgentForm['network'],
           folders: form.folders ?? [],
           mcpServers: Array.isArray(form.mcpServers) ? form.mcpServers.map(String) : [],
+          agents: Array.isArray(form.agents) ? form.agents.map((g) => ({ agent: String(g?.agent ?? ''), max: Number(g?.max) })) : [],
           memoryMb: Number(form.memoryMb),
           cpus: Number(form.cpus),
           speak: form.speak === true,
@@ -2245,6 +2272,35 @@ export class WebServer {
     } catch (error) {
       this.broadcast('notice', { text: `The WSL memory cap could not be written to .wslconfig: ${getErrorMessage(error)}`, level: 'error' });
     }
+  }
+
+  /** The temporary mode that is on ("aside" or "fresh"), as the pages show it. */
+  private modeInfo() {
+    const m = this.conversation.state.activeMode;
+    return m ? { id: m.id, mode: m.mode } : null;
+  }
+
+  /** Starts or ends a temporary mode (see ConversationService.startMode). */
+  setMode(body: Record<string, unknown>) {
+    if (this.session.running || this.live || this.pending.length) throw new HttpError(409, 'Wait for the current reply to finish.');
+    try {
+      if (body.action === 'start') {
+        if (body.mode !== 'aside' && body.mode !== 'fresh') throw new HttpError(400, '"mode" must be "aside" or "fresh".');
+        this.session.startMode(body.mode);
+      } else if (body.action === 'end') {
+        const resolution = body.resolution;
+        if (resolution !== 'keep' && resolution !== 'discard' && resolution !== 'merge' && resolution !== 'summary') throw new HttpError(400, '"resolution" must be "keep", "discard", "merge" or "summary".');
+        this.session.endMode(resolution, typeof body.summary === 'string' ? body.summary : undefined);
+      } else throw new HttpError(400, '"action" must be "start" or "end".');
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(409, getErrorMessage(error));
+    }
+    const { items, more } = displayItems(this.conversation.state);
+    const result = { mode: this.modeInfo(), items, more, sections: displaySections(this.conversation.state) };
+    this.broadcast('mode', result);
+    void this.contextInfo().then((info) => this.broadcast('context', info)).catch(() => {});
+    return result;
   }
 
   /** Later requests start from a fresh working context; the history stays stored. */
@@ -2402,7 +2458,8 @@ export class WebServer {
   /** The threads between agents (the chat links to them; the sheet shows them). */
   /** The folders whose repositories are checked: the project and the project folders agents read. */
   private diffDirs(): string[] {
-    return [...new Set<string>([this.runtime.tree.configDir, ...this.runtime.projectFolders()])];
+    // Accessible repositories come only from folders attached to some agent.
+    return [...new Set<string>(this.runtime.projectFolders())];
   }
 
   /** Lists the task workspaces again (after `delayMs`, coalescing calls) and tells the pages. */
@@ -2756,6 +2813,7 @@ export class WebServer {
         failure = error;
       }
       this.live = undefined;
+      this.git.allDone();
       this.publishArtifacts();
       this.publishThreads();
       const { items, more } = displayItems(this.conversation.state);
@@ -2870,6 +2928,20 @@ export class WebServer {
     return { id, tool, ...(command !== undefined ? { command } : {}), args, output, status };
   }
 
+  /**
+   * The history id of a root agent's tool call (`<message id>:<call id>`): the
+   * agent's message is stored before its calls run. The latest match wins,
+   * since call ids can repeat across runs.
+   */
+  private storedCallId(callId: string): string | undefined {
+    const messages = this.conversation.state.messages;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]!;
+      if (m.role === 'assistant' && m.toolCalls?.some((c) => c.id === callId)) return `${m.id}:${callId}`;
+    }
+    return undefined;
+  }
+
   private onEvent(live: LiveRun, event: RuntimeEvent): void {
     const root = event.agentPath.length === 1;
     if ((event.type === 'text' || event.type === 'tool_request') && !live.read) {
@@ -2896,7 +2968,8 @@ export class WebServer {
           const id = `${event.agentPath.join('/')}:${event.callId}`;
           const replyTo = replyRoots(this.conversation.state).messages.get(effect.reply.target) ?? effect.reply.target;
           const before: LiveSegment = { kind: 'activity', id: `${id}:before`, text: '', status: 'ok', hidden: true };
-          const text: LiveSegment = { kind: 'text', id: `${id}:reply`, text: effect.reply.text, replyTo };
+          const msgId = this.storedCallId(event.callId);
+          const text: LiveSegment = { kind: 'text', id: `${id}:reply`, text: effect.reply.text, replyTo, ...(msgId ? { msgId } : {}) };
           const step: LiveSegment = { kind: 'activity', id, text: 'Replied inline', status: 'running', hidden: true };
           for (const segment of [before, text, step]) {
             live.segments.push(segment);
@@ -2913,8 +2986,9 @@ export class WebServer {
           live.segments.push(before);
           this.broadcast('activity', { run: live.id, segment: before });
           if (said.text) {
-            live.segments.push({ kind: 'text', id: `t${live.segments.length}`, text: said.text, call: id });
-            this.broadcast('delta', { run: live.id, text: said.text });
+            const msgId = this.storedCallId(event.callId);
+            live.segments.push({ kind: 'text', id: `t${live.segments.length}`, text: said.text, call: id, ...(msgId ? { msgId } : {}) });
+            this.broadcast('delta', { run: live.id, text: said.text, ...(msgId ? { msgId } : {}) });
           }
           const step: LiveSegment = { kind: 'activity', id, text: 'Sent a message', status: 'running', hidden: true, ...(said.questions ? { questions: said.questions } : {}) };
           live.segments.push(step);
@@ -2924,6 +2998,7 @@ export class WebServer {
         const prefix = root ? '' : `${event.agentPath.slice(1).join(' › ')}: `;
         this.calls.set(`${event.agentPath.join('/')}:${event.callId}`, { name: event.name, args: event.args, agentPath: event.agentPath, callId: event.callId });
         if (this.calls.size > 400) this.calls.delete(this.calls.keys().next().value!);
+        void this.git.agentTouched(event.agentPath[event.agentPath.length - 1]!, JSON.stringify(event.args)).then(() => this.refreshDiffs(300));
         const seg: LiveSegment = { kind: 'activity', id: `${event.agentPath.join('/')}:${event.callId}`, text: prefix + describeCall(event.name, JSON.stringify(event.args)), status: 'running' };
         const to = event.name === 'message' ? event.args['to'] : event.name === 'message_agent' ? event.args['agent'] : undefined;
         if (typeof to === 'string' && to !== 'user') {

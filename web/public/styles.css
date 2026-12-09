@@ -36,8 +36,6 @@
 * { box-sizing: border-box; }
 html, body {
   margin: 0;
-  height: 100%;
-  overflow: hidden;
   background: var(--bg);
   color: var(--ink);
   font: 17px/22px var(--font);
@@ -49,7 +47,16 @@ button, textarea, input { font: inherit; color: inherit; }
 button { -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
 
-.stage { position: fixed; inset: 0; overflow: hidden; overflow: clip; }
+/* The document scrolls the conversation (Safari collapses its toolbar and
+ * shows the page under it only then). No overscroll-behavior here: on the
+ * root, WebKit then ignores wheel scrolling of the page altogether. */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+}
+/* The fixed layer of controls over the page: only its children take touches. */
+.stage { position: fixed; inset: 0; overflow: hidden; overflow: clip; pointer-events: none; }
+.stage > * { pointer-events: auto; }
 .above { position: relative; z-index: 5; }
 
 .sf-symbol, i[data-symbol] { display: inline-block; flex: none; }
@@ -65,6 +72,8 @@ button { -webkit-tap-highlight-color: transparent; }
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
 }
+/* The page's conversation is in the document's flow (see html above). */
+#chat { position: relative; inset: auto; overflow: visible; min-height: 100%; }
 .thread {
   max-width: 780px;
   margin: 0 auto;
@@ -225,6 +234,8 @@ button { -webkit-tap-highlight-color: transparent; }
   border-radius: 50%;
   background: var(--in);
 }
+/* Its tail reaches further left than a bubble's: keep it clear of the repo dots on the left edge. */
+body:has(#gitRail:not([hidden])) .thread > .msg.in > .typing { margin-left: 12px; }
 .typing::before { width: 12px; height: 12px; left: -1px; bottom: -3px; }
 .typing::after { width: 6px; height: 6px; left: -6px; bottom: -8px; }
 .typing span { width: 8px; height: 8px; border-radius: 50%; background: #8e8e93; animation: typing 1.3s infinite ease-in-out; }
@@ -364,10 +375,13 @@ button { -webkit-tap-highlight-color: transparent; }
 
 .rail-list {
   position: absolute;
-  top: 0;
+  /* Anchored at the bottom; rail.js sizes it to a whole number of rows so none is cut off. */
+  top: auto;
+  max-height: 100%;
   bottom: 0;
   right: 0;
-  width: min(74vw, 340px);
+  /* As wide as the chat, so long titles show in full instead of being cut. */
+  width: min(calc(100vw - 16px), 720px);
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-width: none;
@@ -402,7 +416,8 @@ button { -webkit-tap-highlight-color: transparent; }
   flex-direction: column;
   justify-content: flex-end;
   align-items: flex-end;
-  padding: 10px 2px;
+  /* Room on the leading side for the highlighted title, which grows by 8% toward it. */
+  padding: 0 2px 0 9%;
 }
 .rail-row { flex: none; height: 34px; max-width: 100%; display: flex; align-items: center; justify-content: flex-end; }
 .rail-row span {
@@ -1156,3 +1171,76 @@ button.tree-card:active { transform: scale(0.97); background: #3a3a3c; }
 .full-control-banner { position:fixed; top:8px; left:50%; transform:translateX(-50%); z-index:10000; display:flex; gap:12px; align-items:center; padding:10px 16px; border-radius:16px; background:#8a3900; color:white; box-shadow:0 4px 20px #0005; }
 .full-control-banner[hidden] { display:none; }
 .ws-pr-info { white-space:pre-wrap; overflow-wrap:anywhere; }
+
+/* ------------------------------------------------------------------ left edge: the topic rail, mirrored
+ * One dot per repository any agent can reach (gitedge.js uses rail.js). */
+.rail.left { right: auto; left: max(2px, env(safe-area-inset-left, 0px)); }
+.rail.left .rail-list { right: auto; left: 0; }
+.rail.left .rail-inner { align-items: flex-start; padding: 0 9% 0 2px; }
+.rail.left .rail-row { justify-content: flex-start; }
+.rail.left .rail-row span { transform-origin: left center; }
+.rail.left::before { right: auto; left: 0; background: linear-gradient(to right, rgba(0, 0, 0, 0.88), rgba(0, 0, 0, 0.6) 50%, transparent 88%); transform-origin: left center; }
+.rail-detail { margin-left: 8px; font-size: 0.86em; font-weight: 500; opacity: 0.62; }
+.rail-row.highlighted .rail-detail { opacity: 0.7; }
+/* Temporary modes: the top fifth of the left edge; the repositories start below it. */
+:root { --mode-aside: 255, 159, 10; --mode-fresh: 191, 90, 242; }
+.rail.modes { bottom: auto; height: calc(20% - 14px); }
+#gitRail { top: calc(var(--safe-top) + 14px + 20%); }
+.rail.modes .rail-dots { justify-content: flex-start; }
+.rail.modes .rail-list { top: 0; bottom: auto; }
+.rail.modes .rail-inner { justify-content: flex-start; }
+.rail-dot.aside { background: rgba(var(--mode-aside), 0.55); }
+.rail-dot.fresh { background: rgba(var(--mode-fresh), 0.55); }
+.mode-pill {
+  position: absolute; z-index: 7; left: 50%; transform: translateX(-50%);
+  top: calc(var(--safe-top) + 6px); padding: 3px 12px; border: 0; border-radius: 999px;
+  font: inherit; font-size: 12px; line-height: 16px; cursor: pointer; color: #fff;
+  background: rgba(var(--mode-aside), 0.78);
+}
+.mode-pill[data-mode="fresh"] { background: rgba(var(--mode-fresh), 0.78); }
+.mode-pill[hidden] { display: none; }
+.mode-line { align-self: stretch; display: flex; align-items: center; gap: 8px; margin: 14px 8px 6px; font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; }
+.mode-line.aside { color: rgb(var(--mode-aside)); }
+.mode-line.fresh { color: rgb(var(--mode-fresh)); }
+.mode-line::before, .mode-line::after { content: ""; flex: 1; height: 0; border-top: 1px solid currentColor; opacity: 0.35; }
+.mode-line.fresh::before, .mode-line.fresh::after { border-top-style: dashed; }
+/* What was said in a mode: a rule down the left edge and a faint tint (Aside); a dashed frame and an inset column (Fresh). */
+.in-mode.mode-aside { box-shadow: inset 2px 0 0 rgba(var(--mode-aside), 0.55); background: linear-gradient(90deg, rgba(var(--mode-aside), 0.07), transparent 70%); }
+.in-mode.mode-fresh { margin-inline: 12px; box-shadow: inset 1px 0 0 rgba(var(--mode-fresh), 0.5), inset -1px 0 0 rgba(var(--mode-fresh), 0.5); background: rgba(var(--mode-fresh), 0.05); border-radius: 10px; }
+.rail-dot.busy { background: #0a84ff; }
+.rail-dot.conflict { background: #ff453a; }
+.rail-dot.off { background: transparent; box-shadow: inset 0 0 0 1px var(--rail-dot); }
+
+/* The scroll-to-bottom circle sits at the horizontal center of the chat. */
+.chat-dock .dock-down-wrap { position: absolute; left: calc(50% - 15px); bottom: 0; margin-left: 0; }
+
+/* ------------------------------------------------------------------ Git workspace window
+ * sfgl sections, rows, tabs and buttons; only the layout and a few accents here. */
+.git-window .sf-section { margin-bottom: 14px; }
+.gw-glyph { display: inline-flex; align-items: center; justify-content: center; pointer-events: none; }
+.gw-status { margin: 0 4px 14px; }
+.gw-repo { margin: 0; font: 600 15px/20px var(--font); overflow-wrap: anywhere; }
+.gw-summary { margin: 2px 0 0; font: 500 13px/17px var(--font); color: var(--ink-2); }
+.gw-lock { margin: -4px 4px 12px; font: 500 13px/17px var(--font); color: #ff9f0a; }
+.gw-note, .gw-empty { margin: 0 4px 12px; font: 500 13px/17px var(--font); color: var(--ink-2); overflow-wrap: anywhere; }
+.gw-error { margin: 0 4px; font: 500 13px/17px var(--font); color: #ff453a; }
+.gw-error:empty { display: none; }
+.gw-pane { display: flex; flex-direction: column; padding-bottom: 24px; }
+.gw-side, .gw-diff, .gw-commit { min-width: 0; }
+.gw-diff { overflow-x: auto; margin-bottom: 14px; }
+.gw-diff:empty { display: none; }
+.git-window .sf-row.sel { background: rgba(10, 132, 255, 0.22); }
+.git-window .gw-file .sf-row-title { font-family: var(--mono, ui-monospace, monospace); font-size: 14px; }
+.git-window .gw-file .sf-row-lead { margin-right: 8px; }
+.git-window .gw-unpushed .sf-row-value { color: #ff9f0a; }
+.gw-commit { display: flex; flex-direction: column; gap: 10px; }
+.gw-commit .sf-section { margin-bottom: 0; }
+.gw-commit .gw-go { align-self: stretch; justify-content: center; }
+.gw-body { margin: 0 4px 8px; white-space: pre-wrap; font: 500 13px/17px var(--font); }
+.gw-hist-file { margin: 2px 4px; font: 500 12px/15px var(--font); color: var(--ink-2); overflow-wrap: anywhere; }
+@media (min-width: 900px) {
+  .gw-pane.split { display: grid; grid-template-columns: minmax(300px, 40%) 1fr; grid-template-rows: auto 1fr; grid-template-areas: "side diff" "commit diff"; column-gap: 16px; align-items: start; }
+  .gw-pane.split > .gw-side { grid-area: side; }
+  .gw-pane.split > .gw-diff { grid-area: diff; position: sticky; top: 0; max-height: calc(100vh - 120px); overflow: auto; }
+  .gw-pane.split > .gw-commit { grid-area: commit; }
+}

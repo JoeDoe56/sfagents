@@ -181,7 +181,9 @@ describe('artifacts: model tools and grants', () => {
     assert.deepEqual(firstTools.filter((n) => /shell|artifact/.test(n)), ['shell']);
     assert.match((requests[0]!.request.tools as FunctionDeclaration[]).find((t) => t.name === 'shell')!.description!, /sfa-artifact/);
     assert.match((requests[0]!.messages[0] as { content: string }).content, /<artifacts_guidance>/);
-    assert.match((requests[3]!.messages[0] as { content: string }).content, new RegExp(`<artifacts>[\\s\\S]*\\[${haiku.id}\\] Haiku — .*haiku.md, document`));
+    // The next reply keeps the system prompt (and the provider's cache); the new artifacts come as a note on the person's message.
+    assert.equal((requests[3]!.messages[0] as { content: string }).content, (requests[0]!.messages[0] as { content: string }).content);
+    assert.match(JSON.stringify(requests[3]!.messages.at(-1)), new RegExp(`index_update[\\s\\S]*Artifacts added:[\\s\\S]*\\[${haiku.id}\\] Haiku — .*haiku.md, document`));
     // Outside /workspaces: refused.
     await session.run('Write elsewhere');
     assert.match(JSON.stringify(requests[requests.length - 1]!.messages), /is not a place you can write: write files under \/workspaces/);

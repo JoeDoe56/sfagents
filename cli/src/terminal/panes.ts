@@ -1268,6 +1268,7 @@ interface AgentFormData {
   network: string | null;
   folders: string[];
   mcpServers: string[];
+  agents: Array<{ agent: string; max: number }>;
   memoryMb: number;
   cpus: number;
   speak: boolean;
@@ -1282,6 +1283,7 @@ interface AgentEditorData {
   choices: {
     networkLevels: Array<{ value: string; text: string }>;
     mcpServers: string[];
+    agents: string[];
     promptFiles: Array<{ name: string; chars: number }>;
     memoryMb: { min: number; max: number; step: number };
     cpus: { min: number; max: number; step: number };
@@ -1441,6 +1443,17 @@ export function agentEditorPane(host: PaneHost, agent: string | undefined, chang
         rows.push({ pick: true, value: `mcp:${s}`, lines: [`  ${f.mcpServers.includes(s) ? color.green('[x]') : '[ ]'} ${clean(s)}${c.mcpServers.includes(s) ? '' : color.red(' not in mcp.json')}`] });
       }
       if (errors['mcpServers']) rows.push({ lines: [`    ${color.red(errors['mcpServers'])}`] });
+      rows.push(heading('Agents it may message'));
+      const selfName = (data.original ?? f.name).trim().toLowerCase();
+      const others = c.agents.filter((a) => a.toLowerCase() !== selfName);
+      const listed = f.agents.map((g) => g.agent);
+      if (!others.length && !listed.length) rows.push(note('There are no other agents.', w));
+      for (const a of [...new Set([...others, ...listed])]) {
+        const g = f.agents.find((x) => x.agent.toLowerCase() === a.toLowerCase());
+        const missing = !c.agents.some((x) => x.toLowerCase() === a.toLowerCase());
+        rows.push({ pick: true, value: `agent:${a}`, lines: [`  ${g ? color.green('[x]') : '[ ]'} ${clean(a)}${g ? ` ${color.dim(`${g.max} thread${g.max === 1 ? '' : 's'} at once (←→)`)}` : ''}${missing ? color.red(' no such agent') : ''}`] });
+      }
+      if (errors['agents']) rows.push({ lines: [`    ${color.red(errors['agents'])}`] });
       rows.push(heading('Container'));
       const slider = (v: number, r: { min: number; max: number }) => bar((v - r.min) / Math.max(1e-9, r.max - r.min), 20);
       rows.push(field('memoryMb', 'Memory', `${slider(f.memoryMb, c.memoryMb)} ${memoryText(f.memoryMb)} ${color.dim(`(up to ${memoryText(c.memoryMb.max)}; ←→)`)}`, w));
@@ -1488,6 +1501,15 @@ export function agentEditorPane(host: PaneHost, agent: string | undefined, chang
       if (arrow) return false;
       const s = what.slice(4);
       set('mcpServers', f.mcpServers.includes(s) ? f.mcpServers.filter((x) => x !== s) : [...f.mcpServers, s].sort());
+      return true;
+    }
+    if (what.startsWith('agent:')) {
+      const a = what.slice(6);
+      const at = f.agents.findIndex((x) => x.agent.toLowerCase() === a.toLowerCase());
+      if (arrow) {
+        if (at < 0) return false;
+        set('agents', f.agents.map((x, i) => (i === at ? { ...x, max: Math.max(1, Math.min(999, x.max + step)) } : x)));
+      } else set('agents', at < 0 ? [...f.agents, { agent: a, max: 1 }] : f.agents.filter((_, i) => i !== at));
       return true;
     }
     switch (what) {
