@@ -86,6 +86,8 @@ export class ScriptedProvider implements ModelProvider {
   private calls = new Map<string, number>();
   /** How many times the harness asked this agent whether the request was fully carried out. */
   completionChecks = 0;
+  /** The messages each completion check was sent with. */
+  readonly checkMessages: unknown[][] = [];
 
   constructor(
     private readonly script: Script,
@@ -100,6 +102,7 @@ export class ScriptedProvider implements ModelProvider {
     if (lastMessage?.role === 'user' && typeof lastMessage.content === 'string' && lastMessage.content === COMPLETION_QUESTION) {
       const answer = this.options.completionAnswers?.[this.completionChecks] ?? 'yes';
       this.completionChecks++;
+      this.checkMessages.push(structuredClone(original.messages) as unknown[]);
       yield { type: 'text', text: answer };
       yield { type: 'done', message: { role: 'assistant', content: answer }, toolCalls: [], finishReason: 'stop', usage: { totalTokens: 1 } };
       return;

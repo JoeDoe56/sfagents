@@ -18,7 +18,7 @@ import path from 'node:path';
 import type { AgentDefinition } from '../agents/definition.js';
 import { artifactAccess, conversationAccess, mcpGrants } from '../agents/definition.js';
 import { ORGANIZE_GUIDANCE } from '../conversation/tools.js';
-import { ARTIFACT_COMMAND, ARTIFACT_GUIDANCE, artifactCommand, artifactIndex } from '../conversation/artifacts.js';
+import { ARTIFACT_COMMAND, ARTIFACT_GUIDANCE, artifactCommand, artifactIndex, describeArtifact } from '../conversation/artifacts.js';
 import { hostCommandSchema, type HostCommands } from '../tools/host-commands.js';
 import type { GitWorkspaces } from '../git/workspaces.js';
 import { DEFAULT_VIEW_IMAGES } from '../tools/sfa-view.js';
@@ -642,6 +642,8 @@ export class AgentRuntime implements AgentMessenger {
       messages.push(...arrived);
       return true;
     };
+    // Added to the system prompt of every request of the run (turns and completion checks alike).
+    const networkNote = () => `Network level now: ${this.tree.byId.get(node.id)?.definition.network ?? 'off'} (the current editor setting overrides earlier network descriptions).`;
     // Asked whenever the agent is about to stop by itself: is the request fully carried out?
     // Only "yes" lets the run end; "no" (or a tool call instead of an answer) sends it back to work.
     // The question and the "no" stay in this run's working messages, not in the recorded conversation.
@@ -649,7 +651,9 @@ export class AgentRuntime implements AgentMessenger {
       if (!this.confirmCompletion || signal.aborted) return true;
       const who = agentPath.join(' > ');
       const question: ChatMessage = { role: 'user', content: COMPLETION_QUESTION };
-      const requestMessages = [...messages, question];
+      // The same system prompt as the turns: any difference there and the
+      // provider's prompt cache rereads (and rewrites) the whole context.
+      const requestMessages = [...withStepContext(messages, networkNote()), question];
       const requestTools = declarations();
       const estimate = estimateRequestTokens(requestMessages, requestTools);
       const requestStarted = Date.now();
@@ -698,7 +702,7 @@ export class AgentRuntime implements AgentMessenger {
       let turnText = '';
       const who = agentPath.join(' > ');
       const step = this.fullControl.holds(link) ? this.fullControl.context(link) : undefined;
-      const requestMessages = withStepContext(messages, `Network level now: ${this.tree.byId.get(node.id)?.definition.network ?? 'off'} (the current editor setting overrides earlier network descriptions).`, step);
+      const requestMessages = withStepContext(messages, networkNote(), step);
       // The step note stays in the run's history as sent: a message that
       // changed after it was sent would break the provider's prompt cache
       // from that message on, for every later request of the run.
@@ -1049,6 +1053,15 @@ function scaleBreakdown(b: ContextBreakdown, ratio: number): ContextBreakdown {
  * (persistent or in-memory). Each turn's provider context is rebuilt from
  * stored history rather than kept in a growing in-memory array.
  */
+/** A system prompt kept between requests, and what its section and artifact indexes show. */
+interface SystemEpoch {
+  key: string;
+  parts: Record<'base' | 'floor' | 'stub' | 'reset', string>;
+  prompt: string;
+  sections: Map<string, string>;
+  artifacts: Set<string>;
+}
+
 export class AgentSession {
   private busy = false;
   private lastMessages: ChatMessage[] = [];
@@ -1066,8 +1079,12 @@ export class AgentSession {
   private contextFloor: number | undefined;
   /** Where stubbed tool output ends, and what came before the messages when it was set. */
   private contextStub: { seq: number | undefined; fixed: string } | undefined;
-  /** The system prompt reused while its parts stay the same (see RunParams.stableSystem). */
-  private systemEpoch: { key: string; prompt: string } | undefined;
+  /**
+   * The system prompt reused while its parts stay the same (see
+   * RunParams.stableSystem), with the sections and artifacts its index shows
+   * (later changes go to the model as notes on new messages instead).
+   */
+  private systemEpoch: SystemEpoch | undefined;
 
   constructor(
     private readonly runtime: AgentRuntime,
@@ -1178,7 +1195,39 @@ export class AgentSession {
   }
 
   /** The main thread's context bookkeeping, set aside while a "fresh" mode is on. */
-  private modeSaved: { floor: number | undefined; stub: { seq: number | undefined; fixed: string } | undefined; epoch: { key: string; prompt: string } | undefined } | undefined;
+  private modeSaved: { floor: number | undefined; stub: { seq: number | undefined; fixed: string } | undefined; epoch: SystemEpoch | undefined } | undefined;
+
+  /** The sections and artifacts a section/artifact index written now would show. */
+  private structure(): { sections: Map<string, string>; artifacts: Set<string> } {
+    const state = this.conversation.state;
+    return {
+      sections: new Map(sectionEntries(state).map((e) => [e.id, e.title])),
+      artifacts: new Set([...state.artifactViews.values()].filter((v) => v.type !== 'agent_transcript').map((v) => v.id)),
+    };
+  }
+
+  /**
+   * Sections and artifacts added, renamed or removed since the system prompt's
+   * index was written, as a note for the next message. Rewriting the system
+   * prompt for them would make the provider reread the whole context.
+   */
+  private indexUpdate(): string {
+    const epoch = this.systemEpoch;
+    const state = this.conversation.state;
+    if (!epoch || state.activeMode?.mode === 'fresh') return '';
+    const now = this.structure();
+    const changed = [...now.sections].filter(([id, title]) => epoch.sections.get(id) !== title).map(([id, title]) => `[${id}] ${title}`);
+    const removed = [...epoch.sections.keys()].filter((id) => !now.sections.has(id)).map((id) => `[${id}]`);
+    const added = [...now.artifacts].filter((id) => !epoch.artifacts.has(id)).map((id) => describeArtifact(state.artifactViews.get(id)!));
+    epoch.sections = now.sections;
+    epoch.artifacts = now.artifacts;
+    const lines = [
+      changed.length ? `Sections added or renamed: ${changed.join('; ')}` : '',
+      removed.length ? `Sections removed or merged away: ${removed.join(', ')}` : '',
+      added.length ? `Artifacts added: ${added.join('; ')}` : '',
+    ].filter(Boolean);
+    return lines.length ? `<index_update>\nSince the indexes in the system prompt were written:\n${lines.join('\n')}\n</index_update>` : '';
+  }
 
   /** Starts a temporary mode (see ConversationService.startMode). Returns its id. */
   startMode(mode: 'aside' | 'fresh'): string {
@@ -1233,7 +1282,7 @@ export class AgentSession {
       const st = this.conversation.state;
       // A summary that is due is asked for here, so the agent writes it with its reply rather than after a refusal.
       const due = st.currentSection && !st.activeMode && conversationAccess(node.definition, 0) === 'organize' && summaryDue(st, false) ? `\nThe summary of ${st.currentSection} is due: include "section_summary" in your next message to the person.` : '';
-      const note = [options.note?.(), st.currentSection && !st.activeMode ? `<current_section>${st.currentSection}${due}</current_section>` : ''].filter(Boolean).join('\n') || undefined;
+      const note = [options.note?.(), st.currentSection && !st.activeMode ? `<current_section>${st.currentSection}${due}</current_section>` : '', this.indexUpdate()].filter(Boolean).join('\n') || undefined;
       recorder.user(input, options.attachments, options.replyTo, options.event, options.from, note);
       const messages: ChatMessage[] = [];
       this.lastMessages = messages;
@@ -1243,7 +1292,8 @@ export class AgentSession {
       const prepareContext = (fixedText: string) => {
         const state = conversation.state;
         // Whatever sits before the messages: when it changes, the provider rereads everything anyway.
-        const fixed = [fixedText, state.lastResetSeq, sectionEntries(state).map((e) => `${e.id}:${e.title}`).join('|'), [...state.artifactViews.keys()].join(',')].join('\u0000');
+        // (New sections and artifacts do not count: they reach the model as notes, see indexUpdate.)
+        const fixed = [fixedText, state.lastResetSeq].join('\u0000');
         const prepared = buildWorkingContext(state, replayTarget(definition), definition.context ?? {}, fixedText, {
           retrievable,
           resolveAttachment: (ref) => conversation.readAttachment(ref),
@@ -1257,9 +1307,14 @@ export class AgentSession {
       };
       const stableSystem = ({ base, full }: { base: string; full: string }): string => {
         const state = conversation.state;
-        const key = [base, this.contextFloor ?? '', this.contextStub?.seq ?? '', state.lastResetSeq, sectionEntries(state).map((e) => `${e.id}:${e.title}`).join('|'), [...state.artifactViews.keys()].join(',')].join('\u0000');
-        if (this.systemEpoch?.key === key) return this.systemEpoch.prompt;
-        this.systemEpoch = { key, prompt: full };
+        const parts = { base, floor: String(this.contextFloor ?? ''), stub: String(this.contextStub?.seq ?? ''), reset: String(state.lastResetSeq) };
+        const key = Object.values(parts).join('\u0000');
+        const old = this.systemEpoch;
+        if (old?.key === key) return old.prompt;
+        // Every new system prompt makes the provider reread (and cache) the whole context: say why, for the logs.
+        const why = !old ? 'first request of this session' : (Object.keys(parts) as Array<keyof typeof parts>).filter((k) => old.parts[k] !== parts[k]).map((k) => ({ base: 'base prompt or tools changed', floor: 'older messages dropped', stub: 'old tool output stubbed', reset: 'context reset' })[k]).join(', ');
+        this.runtime.log(`model: ${node.id}: new system prompt (${why}); the provider rereads the whole context once`);
+        this.systemEpoch = { key, parts, prompt: full, ...this.structure() };
         return full;
       };
       // Messages sent while the run works: recorded when the model takes them, then shown to it.

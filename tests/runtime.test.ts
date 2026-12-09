@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  addSection,
   AgentRuntime,
   AgentTerminateMode,
   COMPLETION_CONTINUE,
@@ -255,6 +256,33 @@ describe('single agent loop', () => {
     assert.equal(result.status, AgentTerminateMode.GOAL);
     assert.equal(result.turns, 1);
     assert.equal(providers.get('main')!.completionChecks, 1);
+  });
+
+  test('the completion check sends the same system prompt as the turns, so the prompt cache serves it', async () => {
+    const { runtime, providers } = runtimeWith({}, () => ({ text: 'All done.' }));
+    await runtime.createSession().run('do it');
+    const p = providers.get('main')!;
+    const turnSystem = (p.requests[0]!.messages[0] as { role: string; content: string });
+    const checkSystem = p.checkMessages[0]![0] as { role: string; content: string };
+    assert.equal(turnSystem.role, 'system');
+    assert.match(turnSystem.content, /Network level now:/);
+    assert.equal(checkSystem.content, turnSystem.content);
+  });
+
+  test('a new section or artifact keeps the system prompt; the next message carries it as a note', async () => {
+    const { runtime, providers } = runtimeWith({}, () => ({ text: 'Done.' }));
+    const session = runtime.createSession();
+    await session.run('first');
+    addSection(session.conversation.main, { title: 'Temporary modes' });
+    await session.run('second');
+    await session.run('third');
+    const reqs = providers.get('main')!.requests;
+    const system = (i: number) => (reqs[i]!.messages[0] as { content: string }).content;
+    const last = (i: number) => JSON.stringify(reqs[i]!.messages.at(-1));
+    assert.equal(system(1), system(0), 'the system prompt is reused');
+    assert.match(last(1), /index_update[\s\S]*Temporary modes/);
+    assert.doesNotMatch(last(2), /index_update/, 'the note is sent once');
+    assert.match(JSON.stringify(reqs[2]!.messages), /index_update[\s\S]*Temporary modes/, 'and stays in the history as sent');
   });
 
   test('"no" sends the agent back to work; the question stays out of the conversation', async () => {
