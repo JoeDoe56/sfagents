@@ -124,11 +124,14 @@ export function effortSlider({ levels, value, onInput, onChange, label, onMove }
     anim = requestAnimationFrame(step);
   }
 
+  // Every pick is reported, also one on the level already shown: the shown
+  // level can be a placeholder (the reasoning bar sits on Medium when no effort
+  // is saved, the context bar on the stop nearest an unlisted size), and
+  // picking it must save it.
   function commit(next) {
-    const changed = next !== index;
     index = next;
     animateTo(next);
-    if (changed) onChange?.(levels[next]);
+    onChange?.(levels[next]);
   }
 
   function posAt(clientX) {
