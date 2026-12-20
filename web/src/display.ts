@@ -6,7 +6,7 @@
  */
 
 import path from 'node:path';
-import { ChatToolNames, chatEffectOf, chatEffects, threadKey, type ArtifactView, type AttachmentRef, type ConfirmationRequest, type ConversationState, type MessageRecord } from '@sfagents/core';
+import { ChatToolNames, chatEffectOf, chatEffects, chatMessage, threadKey, type ArtifactView, type AttachmentRef, type ConfirmationRequest, type ConversationState, type MessageRecord } from '@sfagents/core';
 
 export interface DisplayAttachment {
   id: string;
@@ -17,8 +17,8 @@ export interface DisplayAttachment {
 }
 
 export type DisplayItem =
-  | { kind: 'user'; id: string; seq: number; time: string; text: string; attachments: DisplayAttachment[]; /** In a thread: the agent that wrote it. */ agent?: string; /** An inline reply: the first message of its reply thread. */ replyTo?: string; /** Sent from this GenUI view (an artifact id). */ view?: string }
-  | { kind: 'assistant'; id: string; seq: number; time: string; text: string; agent: string; /** The answer to an inline reply: the first message of its reply thread. */ replyTo?: string }
+  | { kind: 'user'; id: string; seq: number; time: string; text: string; attachments: DisplayAttachment[]; /** In a thread: the agent that wrote it. */ agent?: string; /** An inline reply: the first message of its reply thread. */ replyTo?: string; /** Sent from this GenUI view (an artifact id). */ view?: string; /** Reply works on it: false where the server refuses a reply. */ replyable?: boolean }
+  | { kind: 'assistant'; id: string; seq: number; time: string; text: string; agent: string; /** The answer to an inline reply: the first message of its reply thread. */ replyTo?: string; /** Reply works on it: false where the server refuses a reply. */ replyable?: boolean }
   | { kind: 'activity'; id: string; seq: number; time: string; text: string; status?: string; /** A message to another agent: the thread it went to. */ thread?: string; agent?: string; /** The artifact a call created or updated. */ artifact?: string }
   | { kind: 'notice'; id: string; seq: number; time: string; text: string }
   /** A temporary mode started or ended (a divider); messages written in between carry `mode` (its id) and `modeKind`. */
@@ -329,16 +329,16 @@ export function displayItems(
       } else if (m.role === 'user') {
         if (m.run === options.hideRun) liveRunUser = true;
         const replyTo = roots.messages.get(m.id);
-        items.push({ kind: 'user', id: m.id, seq: m.seq, time: m.time, text: m.content, attachments: (m.attachments ?? []).map(displayAttachment), ...(options.thread ? { agent: m.agent } : {}), ...(replyTo ? { replyTo } : {}), ...(m.view ? { view: m.view } : {}) });
+        items.push({ kind: 'user', id: m.id, seq: m.seq, time: m.time, text: m.content, attachments: (m.attachments ?? []).map(displayAttachment), ...(options.thread ? { agent: m.agent } : {}), ...(replyTo ? { replyTo } : {}), ...(m.view ? { view: m.view } : {}), replyable: chatMessage(state, m.id) !== undefined });
       } else if (m.role === 'assistant' && m.run !== options.hideRun) {
         const replyTo = roots.runs.get(m.run);
-        if (m.content.trim() && !spoke.has(m.run)) items.push({ kind: 'assistant', id: m.id, seq: m.seq, time: m.time, text: m.content, agent: m.agent, ...(replyTo ? { replyTo } : {}) });
+        if (m.content.trim() && !spoke.has(m.run)) items.push({ kind: 'assistant', id: m.id, seq: m.seq, time: m.time, text: m.content, agent: m.agent, ...(replyTo ? { replyTo } : {}), replyable: chatMessage(state, m.id) !== undefined });
         for (const c of m.toolCalls ?? []) {
           const effect = chatEffectOf(c.name, c.arguments);
           if (c.name === 'keep_section' || (effect && 'react' in effect)) continue; // the topic; a reaction shows as its badge
           const inline = chat.replies.get(`${m.id}:${c.id}`);
           if (inline) {
-            items.push({ kind: 'assistant', id: `${m.id}:${c.id}`, seq: m.seq, time: m.time, text: inline.text, agent: m.agent, replyTo: roots.messages.get(inline.messageId) ?? inline.messageId });
+            items.push({ kind: 'assistant', id: `${m.id}:${c.id}`, seq: m.seq, time: m.time, text: inline.text, agent: m.agent, replyTo: roots.messages.get(inline.messageId) ?? inline.messageId, replyable: chatMessage(state, `${m.id}:${c.id}`) !== undefined });
             continue;
           }
           if (c.name === ChatToolNames.REPLY_INLINE) continue;
@@ -348,7 +348,7 @@ export function displayItems(
             // A send that failed (invalid parameters, denied) never reached the person.
             const status = results.get(`${m.run}:${c.id}`);
             if (status !== undefined && status !== 'ok') continue;
-            if (said.text) items.push({ kind: 'assistant', id: `${m.id}:${c.id}`, seq: m.seq, time: m.time, text: said.text, agent: m.agent, ...(replyTo ? { replyTo } : {}) });
+            if (said.text) items.push({ kind: 'assistant', id: `${m.id}:${c.id}`, seq: m.seq, time: m.time, text: said.text, agent: m.agent, ...(replyTo ? { replyTo } : {}), replyable: chatMessage(state, `${m.id}:${c.id}`) !== undefined });
             if (said.questions) items.push({ kind: 'questions', id: `${m.id}:${c.id}:q`, seq: m.seq, time: m.time, agent: m.agent, questions: said.questions, answered: false });
             continue;
           }

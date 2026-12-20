@@ -753,6 +753,32 @@ describe('web server', () => {
     }
   });
 
+  test('Reply is offered only where the server accepts it: a failed send is not shown, and the chat says which messages are replyable', async () => {
+    const script: Script = (_req, call) => {
+      if (call === 0) return { toolCalls: [{ name: 'message', args: { action: 'send', to: 'user', text: 'Sent through the tool.', section: 'keep' } }, { name: 'message', args: { action: 'send', to: 'user', text: 'Bad send.', wait: 'yes', section: 'keep' } }] };
+      if (call === 1) return {};
+      return { text: 'ok' };
+    };
+    const s = await startServer(script);
+    const ev = events(s.base);
+    try {
+      await ev.wait((e) => e.event === 'state');
+      await postJson(s.base, '/api/messages', { text: 'hello' });
+      const end = await ev.wait((e) => e.event === 'run_end');
+      type Item = { kind: string; text?: string; replyable?: boolean };
+      const items = end.data['items'] as Item[];
+      const user = items.find((i) => i.kind === 'user' && i.text === 'hello')!;
+      const sent = items.find((i) => i.kind === 'assistant' && i.text === 'Sent through the tool.')!;
+      assert.equal(user.replyable, true, 'a stored message can be replied to');
+      assert.equal(sent.replyable, true, 'a message-tool send can be replied to');
+      assert.ok(!items.some((i) => i.text === 'Bad send.'), 'a failed send is not shown, so it has no Reply');
+      assert.ok(items.filter((i) => i.kind === 'activity').every((i) => i.replyable === undefined), 'tool calls are not replyable');
+    } finally {
+      ev.close();
+      await s.stop();
+    }
+  });
+
   test('tool calls are described for people', () => {
     assert.equal(describeCall('read_file', JSON.stringify({ file_path: 'src/app.ts' })), 'Read src/app.ts');
     assert.equal(describeCall('shell', JSON.stringify({ command: 'npm test' })), 'Ran `npm test`');

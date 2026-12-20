@@ -105,7 +105,7 @@ function selectWordAt(bubble, x, y) {
  * Wires bubbles under `root`.
  * @param {HTMLElement} root  a list of `.msg[data-key]` rows
  * @param {{
- *   message: (row: HTMLElement) => ({id: string, text: string, side: 'in'|'out', agent?: string, speak?: boolean} | null),
+ *   message: (row: HTMLElement) => ({id: string, text: string, side: 'in'|'out', agent?: string, speak?: boolean, replyable?: boolean} | null),
  *   reaction: (id: string) => string | undefined,
  *   onReply: (msg: {id: string}) => void,
  *   onReact: (msg: {id: string}, emoji: string | null) => void,
@@ -247,16 +247,18 @@ export function installBubbleMenus(root, o) {
     if (mode === 'menu') {
       menu = el('div', 'bm-menu');
       menu.setAttribute('role', 'menu');
-      const item = (label, icon, run) => {
+      const item = (label, icon, run, disabled = false) => {
         const b = el('button', 'bm-item');
         b.type = 'button';
         b.setAttribute('role', 'menuitem');
         b.innerHTML = svg(icon);
         b.append(el('span', '', label));
-        b._run = run;
+        b.disabled = disabled;
+        if (disabled) b.setAttribute('aria-disabled', 'true');
+        b._run = disabled ? null : run;
         menu.append(b);
       };
-      item('Reply', 'reply', () => close().then(() => o.onReply(msg)));
+      item('Reply', 'reply', () => close().then(() => o.onReply(msg)), msg.replyable === false);
       item('Add Reaction', 'react', () => openPicker());
       if (side === 'in') {
         if (speaking()) item('Stop Speaking', 'stop', () => (stopSpeaking(), close()));
@@ -391,7 +393,7 @@ export function installBubbleMenus(root, o) {
     const highlight = (node) => {
       if (node === hot) return;
       hot?.classList.remove('hot');
-      hot = node && layer.contains(node) ? node : null;
+      hot = node && layer.contains(node) && !node.disabled ? node : null;
       hot?.classList.add('hot');
       if (hot && pointer) navigator.vibrate?.(4);
     };

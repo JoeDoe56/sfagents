@@ -58,6 +58,7 @@
   transition: background-color 0.12s;
 }
 .bm-item svg { flex: none; opacity: 0.95; }
+.bm-item:disabled { opacity: 0.35; cursor: default; }
 .bm-item.hot, .bm-item:focus-visible { background: rgba(255, 255, 255, 0.13); outline: none; }
 .bm-sep { height: 0.5px; margin: 6px 14px; background: rgba(235, 235, 245, 0.22); }
 

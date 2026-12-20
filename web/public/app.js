@@ -424,6 +424,7 @@ const msgEntry = (it, side) => ({
   rich: side === 'in',
   root: it.replyTo,
   view: it.view,
+  replyable: it.replyable,
   reaction: state.reactions[it.id] ?? state.agentReactions[it.id],
 });
 
@@ -992,7 +993,7 @@ const bubbleHooks = {
   message(row) {
     const e = entryByKey.get(row.dataset.key);
     if (!e || e.type !== 'msg' || !e.id || !e.text?.trim()) return null;
-    return { id: e.id, text: e.text, side: e.side, agent: e.agent, speak: state.speechAgents.includes(e.agent) };
+    return { id: e.id, text: e.text, side: e.side, agent: e.agent, speak: state.speechAgents.includes(e.agent), replyable: e.replyable };
   },
   reaction: (id) => state.reactions[id],
   onReply: (msg) => openReplies(msg.id, { to: msg.id, focus: true }),
