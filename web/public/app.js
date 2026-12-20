@@ -216,7 +216,7 @@ function sideButton(id, label, symbol, size, host = $('sideButtons')) {
 const TERMINAL_GLYPH = '<svg class="term-glyph" viewBox="0 0 24 24" width="22" height="22"><rect x="2.5" y="4" width="19" height="16" rx="4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M7 9.5l3 2.5-3 2.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.5 15h4.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>';
 sideButton('settingsBtn', 'Settings', 'gear', 23);
 // Terminal and Remote Desktop sit inside the monitor box; Tasks takes their column.
-sideButton('tasksBtn', 'Tasks', 'checklist', 22);
+sideButton('tasksBtn', 'Tasks', 'list.bullet', 22);
 sideButton('searchBtn', 'Search messages and artifacts', 'magnifyingglass', 21);
 sideButton('terminalBtn', 'Terminal', null, undefined, $('monActions'));
 sideButton('remoteBtn', 'Remote Desktop', 'desktopcomputer', 22, $('monActions'));
