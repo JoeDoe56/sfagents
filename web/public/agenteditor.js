@@ -15,6 +15,7 @@
 import { getJson, postJson } from './api.js';
 import { openSheet } from './modalsheet.js';
 import { showMenu } from './menu.js';
+import { openAddModel } from './addmodels.js';
 import { confirmDialog, showError, toast } from './dialogs.js';
 import { toWav } from './dictation.js';
 import { speak, stopSpeaking } from './speech.js';
@@ -92,6 +93,8 @@ export async function openAgentEditor(o = {}) {
     showError(error.message, "Couldn't open the agent");
     return null;
   }
+  // Until the server sends "models": the form's provider and model as the only (default) entry.
+  if (!Array.isArray(data.form.models)) data.form.models = data.form.provider || data.form.model ? [{ providers: data.form.provider ? [data.form.provider] : [], model: data.form.model ?? '' }] : [];
   const choices = data.choices;
   let original = data.original; // null for a new agent
   let saved = structuredClone(data.form);
@@ -183,11 +186,9 @@ export async function openAgentEditor(o = {}) {
       const description = createRow({ title: 'Description', wrap: true, input: { value: form.description, placeholder: 'What it is for', onInput: (v) => set('description', v) } });
       body.append(createSection({ rows: [name, description], note: 'The name is the file name in userdata/agents. Other agents that may message this one follow a rename.' }).el, errorNode('name'), errorNode('description'));
 
-      // Provider and model.
-      parts.provider = createRow({ title: 'Provider', value: form.provider || 'Any', accessory: 'menu', onTap: () => pickProvider() });
-      parts.model = createRow({ title: 'Model', wrap: true, input: { value: form.model, placeholder: form.provider ? 'model id' : 'the provider’s default', onInput: (v) => set('model', v) } });
-      parts.models = createRow({ title: 'Suggested Models', tintTitle: true, onTap: () => pickModel() });
-      body.append(createSection({ title: 'Model', rows: [parts.provider, parts.model, parts.models], note: 'With Any, the agent replies with the account picked in the agent sheet (or the first provider added in Settings).' }).el, errorNode('provider'), errorNode('model'));
+      // Models: the first is the default; each row has a menu, and Add Model adds one.
+      parts.models = modelsSection();
+      body.append(parts.models.el, errorNode('provider'), errorNode('model'));
 
       // Max context: a bar like the reasoning one, the chosen size out of the model's own window.
       parts.sheet = sheet;
@@ -289,7 +290,6 @@ export async function openAgentEditor(o = {}) {
         errorNode('speak'),
       );
       showVoice();
-      showProvider();
     },
     onConfirm: () => save(),
     onClose: () => {
@@ -302,11 +302,47 @@ export async function openAgentEditor(o = {}) {
   current = ctx;
   dirty();
 
-  function showProvider() {
-    parts.provider.setValue(form.provider || 'Any');
-    const models = modelsFor(form.provider);
-    parts.models.el.hidden = !models.length;
-    if (parts.model.input) parts.model.input.placeholder = form.provider ? 'model id' : 'the provider’s default';
+  // The models the agent may use. The first is the default and mirrors the form's provider and model.
+  function modelsSection() {
+    const list = form.models;
+    const rows = list.map((m, i) => createRow({
+      title: m.model || 'No model',
+      subtitle: i === 0 ? 'Default' : undefined,
+      value: m.providers.length ? m.providers.join(', ') : 'Any',
+      accessory: 'menu',
+      onTap: (anchor) => showMenu({
+        anchor,
+        align: 'end',
+        groups: [
+          ...(i === 0 ? [] : [[{ label: 'Make Default', symbol: 'star', action: () => setModels([m, ...list.filter((x) => x !== m)]) }]]),
+          [{ label: 'Remove', symbol: 'minus.circle', destructive: true, action: () => setModels(list.filter((x) => x !== m)) }],
+        ],
+      }),
+    }));
+    rows.push(createRow({ title: 'Add Model', icon: 'plus.circle.fill', tintTitle: true, onTap: () => addModel() }));
+    return createSection({ title: 'Models', rows, note: 'The first model is the default. With Any, the agent replies with the account picked in the agent sheet (or the first provider added in Settings).' });
+  }
+
+  function setModels(next) {
+    form.models = next;
+    set('provider', next[0]?.providers[0] ?? '');
+    set('model', next[0]?.model ?? '');
+    refreshModels();
+  }
+
+  function refreshModels() {
+    const next = modelsSection();
+    parts.models.el.replaceWith(next.el);
+    parts.models = next;
+    ctx?.refresh?.();
+  }
+
+  function addModel() {
+    openAddModel({
+      providers: choices.providers,
+      has: (provider, model) => form.models.some((m) => m.model === model && m.providers.some((p) => p.toLowerCase() === provider.toLowerCase())),
+      onAdd: (provider, model) => setModels([...form.models, { providers: [provider], model }]),
+    });
   }
 
   // Other agents this one may message: the "N-name.json" entries of its file.
@@ -405,49 +441,6 @@ export async function openAgentEditor(o = {}) {
     parts.folders.el.replaceWith(next.el);
     parts.folders = next;
     ctx.refresh?.();
-  }
-
-  function modelsFor(provider) {
-    return choices.providers.find((p) => p.name.toLowerCase() === provider.toLowerCase())?.models ?? [];
-  }
-
-  function pickProvider() {
-    const item = (name, detail) => ({
-      label: name || 'Any',
-      detail,
-      checked: (form.provider || '') === name,
-      action: () => {
-        set('provider', name);
-        if (!name) {
-          set('model', '');
-          if (parts.model.input) parts.model.input.value = '';
-        } else if (!form.model && modelsFor(name)[0]) {
-          set('model', modelsFor(name)[0]);
-          if (parts.model.input) parts.model.input.value = form.model;
-        }
-        showProvider();
-      },
-    });
-    const listed = choices.providers.map((p) => item(p.name, p.kind));
-    if (form.provider && !choices.providers.some((p) => p.name.toLowerCase() === form.provider.toLowerCase())) listed.push(item(form.provider, 'not in Settings'));
-    showMenu({ anchor: parts.provider.anchor, align: 'end', placement: 'cover', groups: [[item('', 'Whichever is picked in the app')], listed] });
-  }
-
-  function pickModel() {
-    showMenu({
-      anchor: parts.models.el,
-      align: 'start',
-      groups: [
-        modelsFor(form.provider).map((m) => ({
-          label: m,
-          checked: m === form.model,
-          action: () => {
-            set('model', m);
-            if (parts.model.input) parts.model.input.value = m;
-          },
-        })),
-      ],
-    });
   }
 
   function pickPrompt(anchor) {

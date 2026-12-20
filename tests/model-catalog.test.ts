@@ -21,11 +21,6 @@ function fakeFetch(data: unknown[], status = 200) {
   return { urls, fetchImpl };
 }
 
-function registryWith(kind: 'openrouter' | 'anthropic', name: string) {
-  const registry = new ProviderRegistry({ dir: makeTempDir(), secrets: new MemorySecretStore() });
-  return registry.add({ name, kind, secret: kind === 'openrouter' ? { apiKey: 'k' } : ({} as never) }).then((r) => r);
-}
-
 describe('model catalog', () => {
   test('search filters on id and name, case-insensitively', async () => {
     const registry = new ProviderRegistry({ dir: makeTempDir(), secrets: new MemorySecretStore() });
