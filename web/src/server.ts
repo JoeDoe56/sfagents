@@ -1205,6 +1205,9 @@ export class WebServer {
           await this.modelCatalog.page(provider, { q: url.searchParams.get('q'), cursor: url.searchParams.get('cursor'), limit: url.searchParams.get('limit') }),
         );
       }
+      case 'GET mcp':
+        // Each mcp.json server with its state and tools, for Settings → MCP Servers.
+        return sendJson(res, 200, { servers: await this.runtime.mcp.statusAll() });
       case 'GET providers':
         this.checkFetchSite(req);
         return sendJson(res, 200, await this.providersApi.handle('GET', parts, {}));
