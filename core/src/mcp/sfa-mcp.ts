@@ -27,6 +27,9 @@ export interface McpServerGrant {
   tools?: ReadonlySet<string>;
   /** mcp.json `trust: true`: calls never ask. */
   trusted: boolean;
+  /** mcp.json `callLimit`: calls allowed in this run, counted in `used`. */
+  callLimit?: number;
+  used?: { calls: number };
 }
 
 /** An agent's MCP access for one run. */
@@ -124,6 +127,13 @@ async function call(grant: McpGrant, args: readonly string[], stdin: string | un
   const tools = await toolsOf(grant, server);
   if (!tools.some((t) => t.name === tool)) {
     return { ok: false, error: `${server} has no tool "${tool}" for this agent. Its tools: ${tools.map((t) => t.name).join(', ') || 'none'}.` };
+  }
+  const limited = grant.servers.get(server);
+  if (limited?.callLimit !== undefined && limited.used) {
+    if (limited.used.calls >= limited.callLimit) {
+      return { ok: false, error: `${server} has used all ${limited.callLimit} of its calls for this run (callLimit in mcp.json). Continue without it.` };
+    }
+    limited.used.calls++;
   }
   const approval = await grant.approve(server, tool, params, signal);
   if (approval === 'deny') return { ok: false, error: `The person did not allow ${server} ${tool}. Do not retry the same call; continue without it or ask them how to proceed.` };

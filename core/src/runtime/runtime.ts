@@ -435,7 +435,11 @@ export class AgentRuntime implements AgentMessenger {
     for (const [server, grantedTools] of mcpGrants(d)) {
       const cfg = this.tree.mcp.servers[server];
       if (!cfg) continue;
-      servers.set(server, { ...(grantedTools ? { tools: grantedTools } : {}), trusted: cfg.trust === true });
+      servers.set(server, {
+        ...(grantedTools ? { tools: grantedTools } : {}),
+        trusted: cfg.trust === true,
+        ...(cfg.callLimit !== undefined ? { callLimit: cfg.callLimit, used: { calls: 0 } } : {}),
+      });
       if (!grantedTools?.size || !this.mcp.isStarted(server)) continue;
       try {
         const names = new Set((await this.mcp.getTools(server)).map((t) => t.name));
