@@ -55,6 +55,7 @@ import { BrightDataWeb, type WebAccess } from '../web/brightdata.js';
 import { ProviderRegistry } from '../providers/registry.js';
 import { patchFormatFor, type PatchFormat } from '../tools/sfa-patch.js';
 import { McpManager, type McpToolInfo } from '../mcp/manager.js';
+import { KeyringSecretStore } from '../providers/secrets.js';
 import { mcpApprover, type McpGrant, type McpServerGrant } from '../mcp/sfa-mcp.js';
 import type { ChatMessage, ModelProvider, ModelStreamEvent, ParsedToolCall, ReasoningEffort, TokenUsage } from '../providers/types.js';
 import { ProviderError, addTokenUsage, usageText } from '../providers/types.js';
@@ -266,6 +267,8 @@ export class AgentRuntime implements AgentMessenger {
   private readonly approveAll: boolean;
   private readonly transcribe?: (wav: Buffer, signal: AbortSignal) => Promise<string>;
   private secretEnvNames: readonly string[];
+  /** Keyring entries for `${keyring:NAME}` references in mcp.json. */
+  private readonly mcpSecrets = new KeyringSecretStore();
   private readonly env: NodeJS.ProcessEnv;
   private readonly ownsMcp: boolean;
   /** MCP managers replaced by reload(), closed once no run uses them. */
@@ -304,7 +307,7 @@ export class AgentRuntime implements AgentMessenger {
     this.env = env;
     this.secretEnvNames = credentialEnvNames([...this.tree.byId.values()].map((n) => n.definition));
     this.ownsMcp = !options.mcpManager;
-    this.mcp = options.mcpManager ?? new McpManager(this.tree.mcp, { secretEnvNames: this.secretEnvNames, env });
+    this.mcp = options.mcpManager ?? new McpManager(this.tree.mcp, { secretEnvNames: this.secretEnvNames, env, secrets: this.mcpSecrets });
     this.providerFactory = options.providerFactory ?? createDefaultProviderFactory(env);
     this.confirmCompletion = options.confirmCompletion !== false;
     this.confirm = options.confirm;
@@ -518,7 +521,7 @@ export class AgentRuntime implements AgentMessenger {
     this.secretEnvNames = credentialEnvNames([...tree.byId.values()].map((n) => n.definition));
     if (mcpChanged && this.ownsMcp) {
       this.retired.push(this.mcp);
-      this.mcp = new McpManager(tree.mcp, { secretEnvNames: this.secretEnvNames, env: this.env });
+      this.mcp = new McpManager(tree.mcp, { secretEnvNames: this.secretEnvNames, env: this.env, secrets: this.mcpSecrets });
       this.closeRetired();
     }
     return { mcpChanged };
