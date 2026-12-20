@@ -341,17 +341,20 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
   const parts = {};
   // The project's agents (for the menu), what is saved, and what is staged.
   let agents = [];
-  let saved = { agent: info?.id ?? null, reasoning: info?.reasoning ?? null, account: info?.account ?? null };
+  let saved = { agent: info?.id ?? null, reasoning: info?.reasoning ?? null, account: info?.account ?? null, model: info?.modelChoice ?? null };
   const staged = { ...saved };
   const levelsOf = () => info?.levels ?? ['low', 'medium', 'high', 'xhigh', 'max'];
   const agentById = (id) => agents.find((a) => a.id === id);
+  // A model choice as a key ('' for the default), and the entry a choice means (the default when null).
+  const modelKey = (m) => (m ? `${m.provider}\0${m.model}` : '');
+  const modelOf = (models, choice) => models.find((m) => (choice ? m.provider === choice.provider && m.model === choice.model : m.default)) ?? models.find((m) => m.default) ?? models[0];
 
   function stagedAgent() {
     return agentById(staged.agent) ?? info;
   }
 
   /** Shows the staged agent and effort, and marks the sheet changed when they differ from what is saved. */
-  const changed = () => staged.agent !== saved.agent || (staged.reasoning ?? null) !== (saved.reasoning ?? null) || (staged.account ?? null) !== (saved.account ?? null);
+  const changed = () => staged.agent !== saved.agent || (staged.reasoning ?? null) !== (saved.reasoning ?? null) || (staged.account ?? null) !== (saved.account ?? null) || modelKey(staged.model) !== modelKey(saved.model);
 
   function showStaged(animate = true) {
     const a = stagedAgent();
@@ -365,6 +368,12 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
     parts.accountRow.update({ accessory: accounts.length < 2 ? 'none' : 'menu', disabled: accounts.length < 2 });
     // The account row changes the medium height.
     requestAnimationFrame(() => ctx.refresh());
+    // The model row: the saved agent's models, shown from two up.
+    const models = sameAgent ? (info?.models ?? []) : [];
+    const picked = models.length ? modelOf(models, staged.model) : null;
+    parts.modelRow.el.hidden = models.length < 2;
+    parts.modelRow.setValue(picked?.model ?? '');
+    parts.modelRow.update({ accessory: models.length < 2 ? 'none' : 'menu', disabled: models.length < 2 });
     parts.agentSection.setNote((sameAgent ? account?.model : null) ?? a?.model ?? '');
     parts.agentRow.setSubtitle(a?.description ?? '');
     const levels = levelsOf();
@@ -373,6 +382,22 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
     if (animate) slider.set(value);
     parts.agentRow.update({ accessory: agents.length < 2 && !!agents.length ? 'none' : 'menu', disabled: agents.length < 2 && !!agents.length });
     ctx.setDirty(changed());
+  }
+
+  function pickModel() {
+    const models = staged.agent === saved.agent ? (info?.models ?? []) : [];
+    if (models.length < 2) return;
+    const current = modelOf(models, staged.model);
+    const item = (m) => ({
+      label: m.model,
+      detail: [m.default ? 'Default' : null, (m.providers?.length ? m.providers.join(', ') : m.provider) || null].filter(Boolean).join(' · '),
+      checked: m === current,
+      action: () => {
+        staged.model = m.default ? null : { provider: m.provider, model: m.model };
+        showStaged(false);
+      },
+    });
+    showMenu({ anchor: parts.modelRow.anchor, align: 'end', placement: 'cover', groups: [models.map(item)] });
   }
 
   function pickAccount() {
@@ -418,6 +443,7 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
             if (a.id === staged.agent) return;
             staged.agent = a.id;
             staged.account = a.id === saved.agent ? saved.account : null;
+            staged.model = a.id === saved.agent ? saved.model : null;
             // Each agent keeps its own effort.
             staged.reasoning = a.id === saved.agent ? saved.reasoning : (a.reasoning ?? null);
             showStaged();
@@ -439,6 +465,7 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
         staged.agent = a.id;
         staged.account = a.id === saved.agent ? saved.account : null;
         staged.reasoning = a.id === saved.agent ? saved.reasoning : (a.reasoning ?? null);
+        staged.model = a.id === saved.agent ? saved.model : null;
         showStaged();
         tree.close();
       },
@@ -466,9 +493,11 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
       parts.agentRow = createRow({ title: 'Agent', value: info?.name ?? info?.id ?? 'Agent', accessory: 'menu', wrap: true, onTap: pickAgent });
       parts.accountRow = createRow({ title: 'Account', value: info?.account ?? '', accessory: 'menu', onTap: pickAccount });
       parts.accountRow.el.hidden = true;
+      parts.modelRow = createRow({ title: 'Model', value: '', accessory: 'menu', onTap: pickModel });
+      parts.modelRow.el.hidden = true;
       // Who can message whom: a sheet of its own.
       parts.treeRow = createRow({ icon: 'person.2', iconTint: '#5e5ce6', title: 'Agent Tree', accessory: 'chevron', onTap: showTree });
-      parts.agentSection = createSection({ rows: [parts.agentRow, parts.accountRow], note: info?.model ?? '' });
+      parts.agentSection = createSection({ rows: [parts.agentRow, parts.accountRow, parts.modelRow], note: info?.model ?? '' });
       const line = parts.agentSection.el;
       const workspacesRow = createRow({ icon: 'folder', iconTint: '#ff9f0a', title: 'Workspaces', accessory: 'chevron', onTap: () => openWorkspaces() });
       const fullControlRow = createRow({ icon: 'clock', iconTint: '#ff9f0a', title: 'Full Control Files', accessory: 'chevron', onTap: () => openFullControlJournal() });
@@ -509,11 +538,12 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
       const body = {};
       if (staged.agent && staged.agent !== saved.agent) body.agent = staged.agent;
       else if ((staged.account ?? null) !== (saved.account ?? null) && staged.account) body.account = staged.account;
+      if (!body.agent && modelKey(staged.model) !== modelKey(saved.model)) body.model = staged.model;
       if ((staged.reasoning ?? null) !== (saved.reasoning ?? null) || body.agent) body.reasoning = staged.reasoning;
       if (!Object.keys(body).length) return true;
       try {
         info = await postJson('/api/agent', body);
-        saved = { agent: info.id, reasoning: info.reasoning, account: info.account ?? null };
+        saved = { agent: info.id, reasoning: info.reasoning, account: info.account ?? null, model: info.modelChoice ?? null };
         onSaved?.(info);
         loadUsage();
         return true;
@@ -559,7 +589,7 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
       const untouched = !changed();
       info = one;
       agents = all.agents;
-      saved = { agent: info.id, reasoning: info.reasoning, account: info.account ?? null };
+      saved = { agent: info.id, reasoning: info.reasoning, account: info.account ?? null, model: info.modelChoice ?? null };
       if (untouched) Object.assign(staged, saved);
       showStaged();
     } catch {
@@ -769,7 +799,7 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
       const untouched = !changed();
       const account = saved.account;
       info = { ...info, ...a };
-      saved = { agent: info.id, reasoning: info.reasoning ?? null, account: info.account ?? null };
+      saved = { agent: info.id, reasoning: info.reasoning ?? null, account: info.account ?? null, model: info.modelChoice ?? null };
       if (saved.account !== account) loadUsage();
       if (untouched) {
         Object.assign(staged, saved);
