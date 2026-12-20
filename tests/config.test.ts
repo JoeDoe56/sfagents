@@ -310,3 +310,29 @@ describe('the per-user folder', () => {
     assert.equal(fs.existsSync(path.join(elsewhere, 'userdata')), false);
   });
 });
+
+describe('"models" in an agent file', () => {
+  test('a list of models, the first the default; each may have several accounts; the old fields still load', () => {
+    const { provider: _p, model: _m, ...rest } = baseAgent('multi');
+    const dir = setup({
+      'agents/main.json': baseAgent('main'),
+      'agents/multi.json': { ...rest, models: [{ provider: ['Claude 1', 'Claude 2'], model: 'claude-opus-5-5' }, { provider: 'OpenRouter 1', model: 'openai/gpt-6.1' }] },
+    });
+    const tree = loadAgentTree(dir);
+    const d = tree.byId.get('multi')!.definition;
+    assert.equal(d.provider, 'Claude 1');
+    assert.equal(d.model, 'claude-opus-5-5');
+    assert.deepEqual(d.providers.map((p) => p.provider), ['Claude 1', 'Claude 2'], 'failover within the default model');
+    assert.deepEqual(d.models.map((m) => [m.model, m.providers.map((p) => p.provider)]), [['claude-opus-5-5', ['Claude 1', 'Claude 2']], ['openai/gpt-6.1', ['OpenRouter 1']]]);
+    const old = tree.byId.get('main')!.definition;
+    assert.deepEqual(old.models, [{ model: old.model, providers: old.providers }]);
+  });
+
+  test('"models" is checked: not with provider/model, not empty, no duplicates', () => {
+    const { provider: _p, model: _m, ...rest } = baseAgent('a');
+    skippedError(setup({}), /\[models\]: replaces/, { 'agents/a.json': { ...baseAgent('a'), models: [{ provider: 'X', model: 'y' }] }, 'agents/ok.json': baseAgent('ok') });
+    skippedError(setup({}), /\[models\]: must be a list/, { 'agents/a.json': { ...rest, models: [] }, 'agents/ok.json': baseAgent('ok') });
+    skippedError(setup({}), /\[models\[1\]\]: duplicate entry/, { 'agents/a.json': { ...rest, models: [{ provider: 'X', model: 'y' }, { provider: 'x', model: 'y' }] }, 'agents/ok.json': baseAgent('ok') });
+    skippedError(setup({}), /\[models\[0\]\.model\]/, { 'agents/a.json': { ...rest, models: [{ provider: 'X' }] }, 'agents/ok.json': baseAgent('ok') });
+  });
+});

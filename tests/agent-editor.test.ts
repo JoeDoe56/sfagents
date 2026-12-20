@@ -314,3 +314,18 @@ describe('the agent editor (server)', () => {
     }
   });
 });
+
+describe('the agent editor with "models"', () => {
+  test('the form edits the default model; the other models stay', () => {
+    const { provider: _p, model: _m, ...rest } = baseAgent('main');
+    const { dir, tree: t } = project([{ ...rest, models: [{ provider: ['OpenRouter 1', 'Claude'], model: 'a/one' }, { provider: 'Claude', model: 'two' }] }]);
+    const f = readAgentForm(t(), 'main');
+    assert.equal(f.provider, 'OpenRouter 1');
+    assert.equal(f.model, 'a/one');
+    saveAgentForm(t(), { ...f, model: 'a/three' }, LIMITS, 'main');
+    const raw = agentFile(dir, 'main');
+    assert.deepEqual(raw['models'], [{ provider: ['OpenRouter 1', 'Claude'], model: 'a/three' }, { provider: 'Claude', model: 'two' }]);
+    assert.equal(raw['provider'], undefined);
+    assert.equal(raw['model'], undefined);
+  });
+});

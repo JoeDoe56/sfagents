@@ -153,9 +153,19 @@ export function readAgentForm(tree: AgentEditorContext, name: string): AgentForm
   if (!file) throw new Error(`No agent named "${name}".`);
   const raw = readRaw(file);
   const str = (v: unknown) => (typeof v === 'string' ? v : '');
-  const first = Array.isArray(raw['provider']) ? raw['provider'][0] : raw['provider'];
-  const provider = typeof first === 'string' ? first : first && typeof first === 'object' ? str((first as Record<string, unknown>)['provider']) : '';
-  const model = first && typeof first === 'object' && typeof (first as Record<string, unknown>)['model'] === 'string' ? str((first as Record<string, unknown>)['model']) : str(raw['model']);
+  let provider: string;
+  let model: string;
+  const listed = Array.isArray(raw['models']) ? (raw['models'][0] as Record<string, unknown> | undefined) : undefined;
+  if (listed && typeof listed === 'object') {
+    // "models": the default (first) entry is the one the form edits.
+    const p = Array.isArray(listed['provider']) ? listed['provider'][0] : listed['provider'];
+    provider = str(p);
+    model = str(listed['model']);
+  } else {
+    const first = Array.isArray(raw['provider']) ? raw['provider'][0] : raw['provider'];
+    provider = typeof first === 'string' ? first : first && typeof first === 'object' ? str((first as Record<string, unknown>)['provider']) : '';
+    model = first && typeof first === 'object' && typeof (first as Record<string, unknown>)['model'] === 'string' ? str((first as Record<string, unknown>)['model']) : str(raw['model']);
+  }
   const prompt = raw['systemPrompt'];
   const tools = (raw['tools'] ?? {}) as Record<string, unknown>;
   const container = (raw['container'] ?? {}) as Record<string, unknown>;
@@ -267,7 +277,20 @@ function rawFor(form: AgentForm, before: Record<string, unknown>, renamed: boole
   set('description', form.description.trim() || undefined);
   const provider = form.provider.trim();
   const model = form.model.trim();
-  if (!provider) {
+  if (Array.isArray(raw['models'])) {
+    // A file with "models": the form edits the default (first) entry; the others stay.
+    const list = [...(raw['models'] as unknown[])];
+    if (!provider) list.shift();
+    else {
+      const first = (list[0] && typeof list[0] === 'object' ? list[0] : {}) as Record<string, unknown>;
+      const accounts = Array.isArray(first['provider']) ? [provider, ...(first['provider'] as unknown[]).slice(1)] : provider;
+      list[0] = { ...first, provider: accounts, model };
+    }
+    if (list.length) raw['models'] = list;
+    else delete raw['models'];
+    delete raw['provider'];
+    delete raw['model'];
+  } else if (!provider) {
     delete raw['provider'];
     delete raw['model'];
     delete raw['providerOptions'];

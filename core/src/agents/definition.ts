@@ -21,6 +21,16 @@ export interface ProviderChoice {
   model: string;
 }
 
+/**
+ * One model an agent can reply with (an entry of "models" in its file): the
+ * model and the accounts that may serve it, in failover order.
+ */
+export interface ModelChoice {
+  model: string;
+  /** Every account for this model, in failover order (each with this model). */
+  providers: ProviderChoice[];
+}
+
 export interface McpServerGrant {
   /** Server name from mcp.json. */
   server: string;
@@ -56,6 +66,12 @@ export interface AgentDefinition {
    * (and stays current until it, too, runs out). Empty when the file names none.
    */
   providers: ProviderChoice[];
+  /**
+   * The models the agent can switch between, the default first ("models" in
+   * the file). From "provider"/"model" when the file has no "models": one
+   * entry with every provider. Empty when the file names no provider.
+   */
+  models: ModelChoice[];
   /** Only for provider "openai-compatible". */
   providerOptions?: {
     baseUrl: string;
@@ -169,6 +185,7 @@ const TOP_LEVEL_KEYS = new Set([
   'provider',
   'providerOptions',
   'model',
+  'models',
   'systemPrompt',
   'reasoning',
   'temperature',
@@ -303,14 +320,43 @@ export function parseAgentDefinition(raw: unknown, file: string, agentName?: str
   // "provider": a name, a list of names (failover order), or objects with their own model.
   // Without one (a new project's default agent), "model" is optional too.
   const rawProvider = raw['provider'];
+  const rawModels = raw['models'];
+  if (rawModels !== undefined && (rawProvider !== undefined || raw['model'] !== undefined)) {
+    c.fail('models', 'replaces "provider" and "model": use one or the other');
+  }
   const model = rawProvider === undefined && raw['model'] === undefined ? '' : c.string(raw['model'], 'model', { nonEmpty: true, maxLength: 200 });
   const providers: ProviderChoice[] = [];
+  const models: ModelChoice[] = [];
   const providerName = (v: unknown, field: string): string => {
     const n = c.string(v, field, { nonEmpty: true, maxLength: 60 });
     if (/[\x00-\x1f]/.test(n)) c.fail(field, 'must not contain control characters');
     return n.trim();
   };
-  if (Array.isArray(rawProvider)) {
+  if (rawModels !== undefined) {
+    // "models": [{ "provider": "Claude 1" | ["Claude 1", "Claude 2"], "model": "…" }, …]; the first is the default.
+    if (!Array.isArray(rawModels) || !rawModels.length) c.fail('models', 'must be a list of at least one { "provider", "model" }');
+    if (rawModels.length > 20) c.fail('models', 'lists at most 20 models');
+    const seen = new Set<string>();
+    rawModels.forEach((entry, i) => {
+      const field = `models[${i}]`;
+      const o = c.object(entry, field, ['provider', 'model']);
+      const m = c.string(o['model'], `${field}.model`, { nonEmpty: true, maxLength: 200 }).trim();
+      const names = Array.isArray(o['provider']) ? (o['provider'] as unknown[]) : [o['provider']];
+      if (!names.length) c.fail(`${field}.provider`, 'must name at least one provider');
+      if (names.length > 20) c.fail(`${field}.provider`, 'lists at most 20 providers');
+      const accounts: ProviderChoice[] = [];
+      names.forEach((n, j) => {
+        const name = providerName(n, Array.isArray(o['provider']) ? `${field}.provider[${j}]` : `${field}.provider`);
+        if (accounts.some((a) => a.provider.toLowerCase() === name.toLowerCase())) c.fail(`${field}.provider`, `names "${name}" twice`);
+        accounts.push({ provider: name, model: m });
+      });
+      const k = `${accounts.map((a) => a.provider.toLowerCase()).join('\0')}\0\0${m}`;
+      if (seen.has(k)) c.fail(field, 'duplicate entry');
+      seen.add(k);
+      models.push({ model: m, providers: accounts });
+    });
+    providers.push(...models[0]!.providers);
+  } else if (Array.isArray(rawProvider)) {
     if (!rawProvider.length) c.fail('provider', 'must name at least one provider');
     if (rawProvider.length > 20) c.fail('provider', 'lists at most 20 providers');
     rawProvider.forEach((entry, i) => {
@@ -330,6 +376,8 @@ export function parseAgentDefinition(raw: unknown, file: string, agentName?: str
   } else if (rawProvider !== undefined) {
     providers.push({ provider: providerName(rawProvider, 'provider'), model });
   }
+  // The old fields are one model (the first provider's) with every provider as its failover.
+  if (rawModels === undefined && providers.length) models.push({ model: providers[0]!.model, providers: [...providers] });
   const provider = providers[0]?.provider ?? '';
   const usesCompatible = providers.some((p) => p.provider === 'openai-compatible');
   let providerOptions: AgentDefinition['providerOptions'];
@@ -518,8 +566,9 @@ export function parseAgentDefinition(raw: unknown, file: string, agentName?: str
     description,
     provider,
     providers,
+    models,
     providerOptions,
-    model,
+    model: rawModels === undefined ? model : models[0]!.model,
     systemPrompt,
     reasoning,
     temperature,
