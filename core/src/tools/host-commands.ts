@@ -14,10 +14,10 @@ import { MAX_WEB_BATCH, SEARCH_ENGINES, TIME_RANGES, WEB_FORMATS, type SearchEng
 import { MCP_COMMAND, MCP_USAGE, runMcpCommand, type McpGrant } from '../mcp/sfa-mcp.js';
 import { runViewCommand, VIEW_COMMAND, VIEW_USAGE, type ViewGrant } from './sfa-view.js';
 import type { ToolImage } from './tools.js';
-import { CI_COMMAND, CI_USAGE, GIT_COMMAND, GIT_USAGE, runCiCommand, runGitCommand, type GitGrant } from '../git/sfa-git.js';
+import { GIT_COMMAND, GIT_USAGE, runGitCommand, type GitGrant } from '../git/sfa-git.js';
 
 export const WEB_COMMAND = 'sfa-web';
-export const HOST_COMMAND_NAMES: readonly string[] = [WEB_COMMAND, ARTIFACT_COMMAND, MCP_COMMAND, VIEW_COMMAND, GIT_COMMAND, CI_COMMAND, UI_COMMAND];
+export const HOST_COMMAND_NAMES: readonly string[] = [WEB_COMMAND, ARTIFACT_COMMAND, MCP_COMMAND, VIEW_COMMAND, GIT_COMMAND, UI_COMMAND];
 
 /** Web requests an agent may make per run, unless limits.webRequests says otherwise. */
 export const DEFAULT_WEB_REQUESTS = 25;
@@ -61,7 +61,7 @@ export interface HostCommands {
   mcp?: McpGrant;
   /** sfa-view (every agent has it; the script runs in the container). */
   view?: ViewGrant;
-  /** sfa-git and sfa-ci (Git workspaces). */
+  /** sfa-git, including sfa-git ci (Git workspaces). */
   git?: GitGrant;
   ui?: UiGrant;
 }
@@ -70,7 +70,6 @@ export interface HostCommands {
 export function hostCommandSchema(name: string): { name: string; description: string; usage: string } {
   if (name === UI_COMMAND) return { name, description: 'Drives apps in the agent container, or host apps during an approved full-control session. Uses accessibility patterns and StartLux 4B Instant.', usage: UI_USAGE };
   if (name === GIT_COMMAND) return { name, description: 'Git workspaces: clone, task worktrees, update from main, squash, push (no force), undo a run. A command in the shell tool.', usage: GIT_USAGE };
-  if (name === CI_COMMAND) return { name, description: 'Pushes the task and reports its GitHub Actions results and artifacts (public repositories). A command in the shell tool.', usage: CI_USAGE };
   if (name === VIEW_COMMAND) return { name, description: 'Shows images, video (contact sheets, frames, crops), image diffs and PDF pages to the model, and transcribes speech. A command in the shell tool.', usage: VIEW_USAGE };
   if (name === MCP_COMMAND) return { name, description: 'The agent\'s MCP servers: lists their tools and calls them. A command in the shell tool.', usage: MCP_USAGE };
   if (name === WEB_COMMAND) return { name, description: 'Web search (Google or Bing) and pages (Markdown, HTML, text or schema.org data), fetched by SF Agents (Bright Data). A command in the shell tool, for agents at network level "on".', usage: WEB_USAGE };
@@ -81,7 +80,7 @@ export type HostCommandReply = { ok: true; text: string; truncated?: boolean; no
 
 /** The commands this agent has, by name. */
 export function availableHostCommands(cmds: HostCommands): string[] {
-  return [...(cmds.web && (!cmds.networkLevel || cmds.networkLevel() === 'on') ? [WEB_COMMAND] : []), ...(cmds.artifact ? [ARTIFACT_COMMAND] : []), ...(cmds.mcp ? [MCP_COMMAND] : []), ...(cmds.view ? [VIEW_COMMAND] : []), ...(cmds.git ? [GIT_COMMAND, CI_COMMAND] : []), ...(cmds.ui ? [UI_COMMAND] : [])];
+  return [...(cmds.web && (!cmds.networkLevel || cmds.networkLevel() === 'on') ? [WEB_COMMAND] : []), ...(cmds.artifact ? [ARTIFACT_COMMAND] : []), ...(cmds.mcp ? [MCP_COMMAND] : []), ...(cmds.view ? [VIEW_COMMAND] : []), ...(cmds.git ? [GIT_COMMAND] : []), ...(cmds.ui ? [UI_COMMAND] : [])];
 }
 
 type ParsedWeb = { ok: true; req: WebRequest } | { ok: false; error: string };
@@ -194,8 +193,7 @@ export async function runHostCommand(
       if (!cmds.view) return { ok: false, error: 'This agent cannot show images.' };
       return await runViewCommand(cmds.view, args, { ...(o.stdin !== undefined ? { stdin: o.stdin } : {}), ...(o.images ? { images: o.images } : {}), signal: o.signal });
     }
-    if (name === GIT_COMMAND) return await runGitCommand(cmds.git, args, { ...(o.containerCwd ? { cwd: o.containerCwd } : {}) });
-    if (name === CI_COMMAND) return await runCiCommand(cmds.git, args, { ...(o.containerCwd ? { cwd: o.containerCwd } : {}), signal: o.signal });
+    if (name === GIT_COMMAND) return await runGitCommand(cmds.git, args, { ...(o.containerCwd ? { cwd: o.containerCwd } : {}), signal: o.signal });
     if (name === MCP_COMMAND) return await runMcpCommand(cmds.mcp, args, { ...(o.stdin !== undefined ? { stdin: o.stdin } : {}), signal: o.signal });
     return { ok: false, error: `Unknown command ${name}.` };
   } catch (error) {

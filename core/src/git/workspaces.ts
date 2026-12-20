@@ -180,7 +180,7 @@ export interface GitWorkspacesOptions {
   run: GitRunner;
   /** Logins for fetching and pushing (default: hostGitCredential). */
   credential?: (url: string) => Promise<GitCredential | undefined>;
-  /** GitHub's API (sfa-ci, public checks): default fetch. */
+  /** GitHub's API (sfa-git ci, public checks): default fetch. */
   fetch?: typeof fetch;
   /** The person's name and email for commits. */
   identity?: () => Record<string, string>;
@@ -540,12 +540,12 @@ export class GitWorkspaces {
     this.changed();
   }
 
-  /** The commit the task is at (sfa-ci). */
+  /** The commit the task is at (sfa-git ci). */
   async head(repo: string, task: string): Promise<string> {
     return (await this.sh(this.taskDir(repo, task), 'git rev-parse HEAD')).trim();
   }
 
-  /** A login for a repository's host (sfa-ci's API calls). */
+  /** A login for a repository's host (sfa-git ci's API calls). */
   async login(repo: string): Promise<GitCredential | undefined> {
     return (this.o.credential ?? hostGitCredential)(this.repoRecord(repo).url).catch(() => undefined);
   }
@@ -554,7 +554,7 @@ export class GitWorkspaces {
     return this.repoRecord(repo);
   }
 
-  /** Writes a file into a task (sfa-ci's downloads), through the helper. */
+  /** Writes a file into a task (sfa-git ci's downloads), through the helper. */
   async writeFile(repo: string, task: string, rel: string, data: Buffer, unzip: boolean): Promise<void> {
     const dir = path.posix.dirname(rel);
     await this.sh(this.taskDir(repo, task), `mkdir -p ${q(dir)} && base64 -d > ${q(rel)}${unzip ? ` && cd ${q(dir)} && unzip -oq ${q(path.posix.basename(rel))} && rm -f ${q(path.posix.basename(rel))}` : ''}`, { stdin: data.toString('base64') });

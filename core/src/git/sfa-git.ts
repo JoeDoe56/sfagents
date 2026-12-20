@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 /**
- * `sfa-git` and `sfa-ci`: an agent's Git commands that need SF Agents
+ * `sfa-git`: an agent's Git commands that need SF Agents
  * (cloning, task workspaces, pushing, CI). They run in SF Agents and its
  * Git helper container, never with credentials in the agent's container.
  * Plain git (status, diff, commit, log, rebase) works in the workspace as
@@ -13,7 +13,6 @@ import { getErrorMessage } from '../utils/errors.js';
 import { GitError, githubRepo, taskOfPath, type GitWorkspaces } from './workspaces.js';
 
 export const GIT_COMMAND = 'sfa-git';
-export const CI_COMMAND = 'sfa-ci';
 
 export const GIT_USAGE = `Usage (a task is a folder /workspaces/<repo>/<task> on branch sfagents/<task>):
   sfa-git clone <https-url> [name]   clone a repository into /workspaces/<name>
@@ -25,16 +24,17 @@ export const GIT_USAGE = `Usage (a task is a folder /workspaces/<repo>/<task> on
   sfa-git push --main                push this task to the default branch (fast-forward only; finish first)
   sfa-git pull-into <host-folder>    fast-forward a Project Folder during full control
   sfa-git pr open|status            draft a GitHub PR or read checks and review comments (enable in Settings)
+  sfa-git ci [--workflow <file.yml>] [--timeout <minutes>]   push, wait for GitHub Actions, print results and failing logs (public repositories)
   sfa-git undo                       undo the last run's checkpoint in this task
 Run the task commands inside the task's folder. SF Agents commits each task after every run (a checkpoint).
 There is no force push and no deleting remote branches; pushing .github/workflows changes asks the person.`;
 
-export const CI_USAGE = `Usage: sfa-ci [--workflow <file.yml>] [--timeout <minutes>]
+const CI_USAGE = `Usage: sfa-git ci [--workflow <file.yml>] [--timeout <minutes>]
   Pushes this task's branch, waits for its GitHub Actions runs (starting --workflow by workflow_dispatch),
   and prints each run's result with the failing jobs' logs. Their uploaded artifacts are unpacked in .sfa-ci/<run>/.
   Only for public GitHub repositories.`;
 
-/** What an agent's sfa-git and sfa-ci may do. */
+/** What an agent's sfa-git may do. */
 export interface GitGrant {
   workspaces: GitWorkspaces;
   agentId: string;
@@ -57,7 +57,7 @@ function here(cwd: string | undefined): { repo: string; task: string } {
 }
 
 /** Runs `sfa-git <args>`; `cwd` is the command's folder in the container. */
-export async function runGitCommand(grant: GitGrant | undefined, args: readonly string[], o: { cwd?: string }): Promise<Reply> {
+export async function runGitCommand(grant: GitGrant | undefined, args: readonly string[], o: { cwd?: string; signal?: AbortSignal }): Promise<Reply> {
   if (!grant) return { ok: false, error: 'Git workspaces are not available here.' };
   const [op, ...rest] = args;
   const ws = grant.workspaces;
@@ -114,6 +114,9 @@ export async function runGitCommand(grant: GitGrant | undefined, args: readonly 
         const signal = AbortSignal.timeout(120_000);
         return { ok: true, text: rest[0] === 'open' ? await grant.pullRequests.open(t.repo, t.task, grant.approve, signal) : await grant.pullRequests.refresh(t.repo, t.task, signal) };
       }
+      case 'ci': {
+        return await runCiCommand(grant, rest, { ...(o.cwd ? { cwd: o.cwd } : {}), signal: o.signal ?? new AbortController().signal });
+      }
       case 'undo': {
         const t = here(o.cwd);
         return { ok: true, text: await ws.undo(t.repo, t.task) };
@@ -131,8 +134,8 @@ export async function runGitCommand(grant: GitGrant | undefined, args: readonly 
   }
 }
 
-/** Runs `sfa-ci`: push, wait for GitHub Actions, report. */
-export async function runCiCommand(grant: GitGrant | undefined, args: readonly string[], o: { cwd?: string; signal: AbortSignal }): Promise<Reply> {
+/** Runs `sfa-git ci`: push, wait for GitHub Actions, report. */
+async function runCiCommand(grant: GitGrant | undefined, args: readonly string[], o: { cwd?: string; signal: AbortSignal }): Promise<Reply> {
   if (!grant) return { ok: false, error: 'Git workspaces are not available here.' };
   if (args.includes('-h') || args.includes('--help')) return { ok: true, text: CI_USAGE };
   if (!remote(grant.level)) return { ok: false, error: NEEDS_GIT };
@@ -141,7 +144,7 @@ export async function runCiCommand(grant: GitGrant | undefined, args: readonly s
     const t = here(o.cwd);
     const repo = ws.repo(t.repo);
     const gh = githubRepo(repo.url);
-    if (!gh) return { ok: false, error: 'sfa-ci works with GitHub repositories only.' };
+    if (!gh) return { ok: false, error: 'sfa-git ci works with GitHub repositories only.' };
     const opt = (name: string) => {
       const i = args.indexOf(name);
       return i >= 0 ? args[i + 1] : undefined;
@@ -161,7 +164,7 @@ export async function runCiCommand(grant: GitGrant | undefined, args: readonly s
     };
     const info = await api('');
     if (!info.ok) return { ok: false, error: `GitHub answered ${info.status} for ${gh.owner}/${gh.name}.` };
-    if ((await info.json() as { private?: boolean }).private !== false) return { ok: false, error: 'sfa-ci is only for public repositories (Actions minutes on private ones cost money).' };
+    if ((await info.json() as { private?: boolean }).private !== false) return { ok: false, error: 'sfa-git ci is only for public repositories (Actions minutes on private ones cost money).' };
     const pushed = await ws.push(t.repo, t.task, { toMain: false, approve: grant.approve });
     const sha = await ws.head(t.repo, t.task);
     ws.setTaskMetadata(t.repo, t.task, { ci: { sha, state: 'pending', updated: new Date().toISOString() } });

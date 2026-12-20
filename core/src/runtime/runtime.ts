@@ -119,7 +119,7 @@ export interface RuntimeOptions {
   conversation?: ConversationService;
   /** Web access for agents at network level "on" (default: Bright Data, with the key added in Settings). */
   web?: WebAccess;
-  /** Git workspaces for sfa-git and sfa-ci, and the checkpoint after each run. */
+  /** Git workspaces for sfa-git (including sfa-git ci), and the checkpoint after each run. */
   git?: GitWorkspaces;
   /**
    * Before an agent stops on its own (it answers without a tool call, or its

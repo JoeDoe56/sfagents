@@ -195,7 +195,7 @@ export { handleProxyConnection, levelAllows, isPrivateAddress, isNetworkLevel, n
 export { BRIDGE_SOURCE, INIT_SOURCE, CLIENT_SOURCE, EXEC_SOURCE, KILL_SOURCE, FRAME } from './container/scripts.js';
 export { wslStatus, setupDistro, mergeWslConfig, wslConfigPath, wslConfigSettings, writeWslMemoryCap, wslMemoryMb, mountRootsInDistro, WSLCONFIG_SETTINGS, type WslStatus } from './container/wsl.js';
 export { GitWorkspaces, GitError, CHECKPOINT_PREFIX, TASK_BRANCH_PREFIX, CONTAINER_WORKSPACES_DIR, taskOfPath, repoNameOf, githubRepo, hostGitCredential, parsePatch, type GitRunner, type GitCredential, type TaskRecord, type RepoRecord, type WorkspaceInfo, type ReviewFile, type ReviewHunk } from './git/workspaces.js';
-export { GIT_COMMAND, CI_COMMAND, GIT_USAGE, CI_USAGE, runGitCommand, runCiCommand, type GitGrant } from './git/sfa-git.js';
+export { GIT_COMMAND, GIT_USAGE, runGitCommand, type GitGrant } from './git/sfa-git.js';
 export { defaultGitWorkspaces } from './git/default.js';
 
 export { GitHubPullRequests, githubApi } from './git/github.js';

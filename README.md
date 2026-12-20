@@ -333,7 +333,7 @@ sfa-view transcript clip.mp4             # speech to text with timestamps, throu
 
 Each image costs about 1,000 to 1,600 tokens. One shell call shows at most `limits.viewImages` images (default 8, up to 20); past that it refuses before doing the work and says how to narrow it. Shown images are kept with the conversation, so later turns send them again while they are in the working context. `transcript` needs dictation set up in **Settings → Speech**; it never downloads the model on its own.
 
-## Git workspaces: sfa-git and sfa-ci
+## Git workspaces: sfa-git
 
 A task is a folder `/workspaces/<repo>/<task>` on its own branch `sfagents/<task>`, made from the latest default branch (a Git worktree of one shared clone, `/workspaces/<repo>/.repo`). SF Agents commits each task after every run of the agent working in it (a checkpoint, `sfagents checkpoint: <what it was asked>`), so any run can be undone, and the checkpoints are squashed into one commit when the task is done.
 
@@ -346,7 +346,7 @@ sfa-git finish -m "Fix the login redirect"   # squash the checkpoints
 sfa-git push                                 # push sfagents/<task>
 sfa-git push --main                          # fast-forward the default branch (after finish and update)
 sfa-git undo                                 # take the last run back out (kept under refs/sfagents/undo/<task>)
-sfa-ci --workflow ci.yml                     # public GitHub repos: push, run, wait; failing logs and artifacts in .sfa-ci/<run>/
+sfa-git ci --workflow ci.yml                     # public GitHub repos: push, run, wait; failing logs and artifacts in .sfa-ci/<run>/
 ```
 
 Every Git operation SF Agents does runs in its own Git helper container (the agent image, network level git), never in the agent's container: the login for fetching and pushing comes from `gh auth token` or Git Credential Manager (`git credential fill`) on this computer, is passed only to that helper for the one command, and is never stored. There is no force push and no deleting remote branches, and a push that changes `.github/workflows` asks you first. Plain git (status, diff, commit, log, rebase) works in the task folder as usual.
