@@ -368,7 +368,7 @@ export class AgentRuntime implements AgentMessenger {
     // Access defaults depend on where the agent works (see conversationAccess).
     const depth = role === 'main' ? 0 : 1;
     const tools = new Map<string, AnyDeclarativeTool>();
-    // SF Agents' own commands: sfa-web (network "on") and sfa-artifact (artifacts.access "create").
+    // SF Agents' own commands: sfa-artifact (artifacts.access "create") and the others in host-commands.ts.
     const commands: HostCommands = {
       networkLevel: level,
       ...(conversation?.file ? { artifact: artifactCommand(conversation, artifactAccess(d, depth), role === 'main' ? recorder?.runId : undefined) } : {}),

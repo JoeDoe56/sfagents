@@ -611,7 +611,7 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
         const meta = el('p', 'ag-tool-meta', item.partOf ? `Counted in ${item.partOf} · ${item.detail}` : `${tokensText(item.tokens)} tokens${item.detail ? ` · ${item.detail}` : ''}`);
         const desc = el('p', 'ag-tool-desc', schema.description || 'No description.');
         if (item.partOf) {
-          // A command run through another tool (sfa-web, sfa-artifact in the shell).
+          // A command run through another tool (sfa-artifact in the shell).
           sheet.body.append(meta, desc, el('h3', 'ag-tool-label', 'Usage'), el('pre', 'ag-tool-json', schema.usage ?? ''));
           return;
         }

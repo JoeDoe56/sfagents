@@ -1,7 +1,7 @@
 import type { NetworkLevel } from '../container/network.js';
 import { UI_COMMAND, UI_USAGE, runUiCommand, type UiGrant } from '../ui/ui.js';
 /**
- * SF Agents' own shell commands: `sfa-web` (web access), `sfa-artifact`
+ * SF Agents' own shell commands: `sfa-artifact`
  * (artifacts) and `sfa-mcp` (MCP servers). They run in SF Agents, not in
  * the agent's container: a small client in the container sends each call over the agent's proxy socket
  * (see ../container), and this handler answers with the agent's own grants.
