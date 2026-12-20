@@ -4,7 +4,7 @@
  * fetched through its unlocker as Markdown, HTML, plain text or schema.org
  * data (scrape_as_markdown, scrape_batch). The API key is the one added in
  * Settings, kept in the OS keyring. Calls run in the host process; agent
- * containers reach them only through `sfa-web`.
+ * containers reach them only through `sfa-mcp`.
  */
 
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -60,7 +60,7 @@ function hideKey(message: string, key: string): string {
 
 /**
  * Bright Data wraps web content between `=====UNTRUSTED_<nonce>_BEGIN=====`
- * and a matching END line, after a notice for the model. sfa-web gives the
+ * and a matching END line, after a notice for the model. the web tools give the
  * agent the content itself (its own prompt already says pages are untrusted),
  * so keep only what is between the markers.
  */
@@ -107,7 +107,7 @@ function pageNotes(page: Page): string[] {
 }
 
 /**
- * The text sfa-web prints for a request. One page prints as its content (so
+ * The text a web request prints. One page prints as its content (so
  * `> page.md` holds Markdown); several print as a JSON array of
  * {url, title, format, content} or {url, error}. Searches print as JSON.
  */

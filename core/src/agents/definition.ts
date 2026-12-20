@@ -93,7 +93,7 @@ export interface AgentDefinition {
   /**
    * What the agent's shell can reach on the network: "off", "pkg" (package
    * registries), "git" (pkg plus Git hosts) or "on" (the internet, and
-   * sfa-web). Every agent runs its commands in its own container.
+   * sfa-artifact). Every agent runs its commands in its own container.
    */
   network: NetworkLevel;
   /** Host folders mounted read-only in this agent's container under /roots/<name>. */
