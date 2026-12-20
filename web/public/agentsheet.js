@@ -453,6 +453,37 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
     });
   }
 
+  // The agent's long-term memory file: plain text, saved with the revision last read.
+  function showMemory() {
+    const q = info?.id ? `?agent=${encodeURIComponent(info.id)}` : '';
+    let memory = null;
+    const textarea = el('textarea', 'ag-memory');
+    textarea.setAttribute('aria-label', 'Memory');
+    textarea.rows = 16;
+    openSheet({
+      title: 'Memory',
+      detents: ['large'],
+      className: 'ag-memory-sheet',
+      onConfirm: async () => {
+        const res = await fetch(`/api/agent-memory${q}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: textarea.value, revision: memory?.revision ?? 0 }) });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          showError(body.error || 'Memory could not be saved.');
+          return false;
+        }
+        memory = await res.json();
+        toast('Memory saved');
+      },
+      build(sheet) {
+        sheet.body.append(textarea);
+        getJson(`/api/agent-memory${q}`).then((m) => {
+          memory = m;
+          textarea.value = m.text;
+        }).catch((e) => showError(e?.message || 'Memory could not be read.'));
+      },
+    });
+  }
+
   function showTree() {
     const tree = openAgentTree({
       current: staged.agent ?? info?.id,
@@ -501,7 +532,8 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
       const line = parts.agentSection.el;
       const workspacesRow = createRow({ icon: 'folder', iconTint: '#ff9f0a', title: 'Workspaces', accessory: 'chevron', onTap: () => openWorkspaces() });
       const fullControlRow = createRow({ icon: 'clock', iconTint: '#ff9f0a', title: 'Full Control Files', accessory: 'chevron', onTap: () => openFullControlJournal() });
-      const treeSection = createSection({ rows: [parts.treeRow, workspacesRow, fullControlRow] }).el;
+      const memoryRow = createRow({ icon: 'doc.text', iconTint: '#30b0c7', title: 'Memory', accessory: 'chevron', onTap: () => showMemory() });
+      const treeSection = createSection({ rows: [parts.treeRow, workspacesRow, fullControlRow, memoryRow] }).el;
 
       const effort = el('div', 'ag-effort');
       const label = el('p', 'ag-label ag-unit');

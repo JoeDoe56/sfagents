@@ -51,6 +51,7 @@ import { ShellTool } from '../tools/shell.js';
 import { DEFAULT_WEB_REQUESTS } from '../tools/host-commands.js';
 import { AppSettings } from '../settings/settings.js';
 import { sfagentsHome } from '../settings/home.js';
+import { memoryBlock } from '../memory/memory.js';
 import { BrightDataWeb, type WebAccess } from '../web/brightdata.js';
 import { ProviderRegistry } from '../providers/registry.js';
 import { patchFormatFor, type PatchFormat } from '../tools/sfa-patch.js';
@@ -648,6 +649,9 @@ export class AgentRuntime implements AgentMessenger {
       const index = artifactIndex(params.conversation);
       if (index) systemExtra = systemExtra ? `${systemExtra}\n\n${index}` : index;
     }
+    // The agent's long-term memory goes right after the system prompt in every request.
+    const memory = memoryBlock(this.tree.dataDir, node.id);
+    if (memory) systemExtra = systemExtra ? `${memory}\n\n${systemExtra}` : memory;
     const fullSystem = buildSystemPrompt(node, activeNames(), systemExtra, link, features(tools));
     const systemPrompt = params.stableSystem ? params.stableSystem({ base: buildSystemPrompt(node, activeNames(), undefined, link, features(tools)), full: fullSystem }) : fullSystem;
     if (messages[0]?.role === 'system') messages[0] = { role: 'system', content: systemPrompt };

@@ -78,6 +78,7 @@ function openDatabase(file: string): Database {
     );
     CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread, seq);
     CREATE TABLE IF NOT EXISTS model_lists (provider TEXT PRIMARY KEY, at INTEGER NOT NULL, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS usage_snapshots (provider TEXT PRIMARY KEY, at INTEGER NOT NULL, json TEXT NOT NULL);
   `);
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get();
   if (!row) db.prepare("INSERT INTO meta (key, value) VALUES ('schema', ?)").run(String(SCHEMA_VERSION));
@@ -131,6 +132,16 @@ export class ConversationDatabase {
 
   putModelList(provider: string, at: number, json: string): void {
     this.db.prepare('INSERT INTO model_lists (provider, at, json) VALUES (?, ?, ?) ON CONFLICT(provider) DO UPDATE SET at = excluded.at, json = excluded.json').run(provider, at, json);
+  }
+
+  /** The latest usage snapshot of a provider (JSON), kept so it survives a restart. */
+  usageSnapshot(provider: string): { at: number; json: string } | undefined {
+    const r = this.db.prepare('SELECT at, json FROM usage_snapshots WHERE provider = ?').get(provider);
+    return r ? { at: Number(r['at']), json: String(r['json']) } : undefined;
+  }
+
+  putUsageSnapshot(provider: string, at: number, json: string): void {
+    this.db.prepare('INSERT INTO usage_snapshots (provider, at, json) VALUES (?, ?, ?) ON CONFLICT(provider) DO UPDATE SET at = excluded.at, json = excluded.json').run(provider, at, json);
   }
 
   hasThread(id: string): boolean {

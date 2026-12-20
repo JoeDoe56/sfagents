@@ -57,6 +57,8 @@ import {
   ProviderRegistry,
   PlanUsageStore,
   planUsageText,
+  AgentMemory,
+  MemoryError,
   createDefaultProviderFactory,
   DEFAULT_MODELS,
   contextStops,
@@ -1018,6 +1020,22 @@ export class WebServer {
       }
       case 'GET full-control-diff':
         return sendJson(res, 200, { files: this.runtime.fullControl.journal.diff(url.searchParams.get('id') || '') });
+      case 'GET agent-memory':
+      case 'PUT agent-memory': {
+        // The agent's long-term memory file (the agent sheet's Memory editor). Writes carry the revision last read.
+        const agent = url.searchParams.get('agent') || this.session.node.id;
+        if (!this.runtime.tree.byId.has(agent)) throw new HttpError(404, `No agent ${agent}.`);
+        const memory = new AgentMemory(this.runtime.tree.dataDir, agent);
+        if (route === 'GET agent-memory') return sendJson(res, 200, { agent, ...memory.show() });
+        const body = await readJson(req) as { text?: unknown; revision?: unknown };
+        if (typeof body.text !== 'string' || typeof body.revision !== 'number') throw new HttpError(400, 'Send the text and the revision last read.');
+        try {
+          return sendJson(res, 200, { agent, ...memory.write(body.text, body.revision) });
+        } catch (error) {
+          if (error instanceof MemoryError) throw new HttpError(error.message.startsWith('Memory changed') ? 409 : 400, error.message);
+          throw error;
+        }
+      }
       case 'GET state':
         return sendJson(res, 200, this.snapshot());
       case 'GET activity':
