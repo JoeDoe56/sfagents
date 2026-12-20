@@ -253,3 +253,23 @@ describe('agents messaging each other in threads', () => {
     assert.match(out[4]!, /Say who it is for/);
   });
 });
+
+describe('thread files are persistent', () => {
+  test('a second exchange A -> B#1 reuses threads/<a>--<b>.md; a concurrent one uses --2', async () => {
+    const { tree, conversation } = project({ main: {}, worker: {} });
+    const { runtime } = start(tree, () => ({ text: 'ok' }), conversation);
+    const ac = new AbortController();
+    const first = await runtime.threads.acquire('main', 'worker', 2, ac.signal);
+    assert.equal(first.relPath, 'threads/main--worker.md');
+    first.release();
+    const second = await runtime.threads.acquire('main', 'worker', 2, ac.signal);
+    assert.equal(second.instance, 1);
+    assert.equal(second.relPath, 'threads/main--worker.md', 'same file, not a new thread');
+    const parallel = await runtime.threads.acquire('main', 'worker', 2, ac.signal);
+    assert.equal(parallel.instance, 2);
+    assert.equal(parallel.relPath, 'threads/main--worker--2.md');
+    second.release();
+    parallel.release();
+    assert.deepEqual(runtime.threads.list().map((t) => t.key).sort(), ['main--worker', 'main--worker--2']);
+  });
+});
