@@ -309,7 +309,7 @@ export class AgentRuntime implements AgentMessenger {
     this.approveAll = options.approveAll ?? false;
     this.transcribe = options.transcribe;
     this.conversation = options.conversation;
-    this.threads = new ThreadService(options.conversation?.dir);
+    this.threads = new ThreadService(options.conversation?.dir, undefined, options.conversation?.database);
     this.web = options.web ?? new BrightDataWeb(() => new ProviderRegistry().webKey());
     if (options.git) this.git = options.git;
   }

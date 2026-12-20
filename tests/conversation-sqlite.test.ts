@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ConversationDatabase, ConversationStorageError, FileConversationStore, ThreadService, InvalidOperationError, readConversation, parseConversation, serializeConversation, type ConversationStore } from '@sfagents/core';
+import { ConversationDatabase, ConversationService, ConversationStorageError, FileConversationStore, ThreadService, InvalidOperationError, readConversation, parseConversation, serializeConversation, type ConversationStore } from '@sfagents/core';
 import { makeTempDir } from './helpers.js';
 
 const MAIN = { conversationKind: 'main' as const };
@@ -139,6 +139,32 @@ describe('agent threads in the database', () => {
     assert.equal(l3.store.state.messages.length, 2);
     l3.release();
     svc2.close();
+    db.close();
+  });
+});
+
+describe('the conversation service on the database', () => {
+  test('an existing conversation.md is imported once; new messages go to the database; reopening resumes from it', () => {
+    const dir = makeTempDir();
+    const configDir = makeTempDir();
+    const file = path.join(dir, 'conversation.md');
+    const md = ConversationService.open(file, { configDir });
+    md.main.append({ kind: 'message', id: `m${md.state.nextSeq}`, run: 'r1', role: 'user', agent: 'main', content: 'from markdown' });
+    md.close();
+    const mdBefore = fs.readFileSync(file, 'utf8');
+
+    const db = ConversationDatabase.open(path.join(dir, 'sfagents.db'));
+    const svc = ConversationService.open(file, { configDir, database: db });
+    assert.ok(svc.notices.some((n) => /Imported/.test(n.message)), 'the import is noted');
+    assert.deepEqual(svc.state.messages.map((m) => m.content), ['from markdown']);
+    svc.main.append({ kind: 'message', id: `m${svc.state.nextSeq}`, run: 'r2', role: 'user', agent: 'main', content: 'into the database' });
+    svc.close();
+    assert.equal(fs.readFileSync(file, 'utf8'), mdBefore, 'the Markdown file is kept as it was');
+
+    const again = ConversationService.open(file, { configDir, database: db });
+    assert.ok(!again.notices.some((n) => /Imported/.test(n.message)), 'not imported twice');
+    assert.deepEqual(again.state.messages.map((m) => m.content), ['from markdown', 'into the database']);
+    again.close();
     db.close();
   });
 });

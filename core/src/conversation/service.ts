@@ -17,7 +17,9 @@ import type { AgentRunResult } from '../runtime/events.js';
 import type { RunRecorder, ViewSource } from '../runtime/recorder.js';
 import { ConversationLock } from './lock.js';
 import { chatMessage } from './chat-tools.js';
-import { FileConversationStore, MemoryConversationStore, readConversation, type ConversationStore, type StoreIO } from './store.js';
+import { FileConversationStore, MemoryConversationStore, readConversation, type ConversationStore, type HeaderInfo, type StoreIO } from './store.js';
+import type { ConversationDatabase } from './sqlite-store.js';
+import { ConversationState as StateClass } from './state.js';
 import type { ConversationState } from './state.js';
 import type { AttachmentRef, MessageRecord, ModeKind, ModeResolution, ToolMessageStatus } from './types.js';
 import type { ArtifactView } from './state.js';
@@ -31,6 +33,14 @@ export const CONVERSATION_FILE_NAME = 'conversation.md';
 export function defaultConversationFile(configDir: string): string {
   // In the project's data folder (userdata/), once it has one.
   return path.join(path.dirname(genuiDirFor(configDir)), STATE_DIR_NAME, CONVERSATION_FILE_NAME);
+}
+
+/** The database thread of the main conversation. */
+export const MAIN_THREAD = 'main';
+
+/** The database thread of a child transcript, from its path (`transcripts/<run>.md`). */
+export function transcriptThread(relPath: string): string {
+  return relPath.replace(/\.md$/, '');
 }
 
 export function newRunId(): string {
@@ -48,6 +58,12 @@ export interface ServiceOptions {
   /** Directory holding agent.json; definition paths are recorded relative to it. */
   configDir: string;
   io?: Partial<StoreIO>;
+  /**
+   * Keep the conversation and its child transcripts in this database instead
+   * of Markdown files. An existing conversation file (and transcripts) is
+   * imported once; artifacts and uploads stay files next to it.
+   */
+  database?: ConversationDatabase;
 }
 
 /** What the runtime needs to know to replay stored provider data safely. */
@@ -137,7 +153,19 @@ export class ConversationService {
     readonly configDir: string,
     private readonly lock: ConversationLock | undefined,
     private readonly io: Partial<StoreIO> | undefined,
+    readonly database?: ConversationDatabase,
   ) {}
+
+  /**
+   * Opens a stored thread: from the database (importing its Markdown file
+   * once, if one exists at `file`), or the Markdown file itself.
+   */
+  private openStore(file: string, threadId: string, header: HeaderInfo): ConversationStore {
+    const db = this.database;
+    if (!db) return FileConversationStore.open(file, { header, io: this.io });
+    if (!db.hasThread(threadId) && fs.existsSync(file)) db.importRecords(threadId, readConversation(file).state.records);
+    return db.thread(threadId, header);
+  }
 
   /** An ephemeral conversation that lives only in memory. */
   static memory(configDir: string): ConversationService {
@@ -155,14 +183,23 @@ export class ConversationService {
     }
     const lockPath = path.join(dir, `${path.basename(absolute, '.md')}.lock`);
     const lock = ConversationLock.acquire(lockPath, absolute);
-    let main: FileConversationStore;
+    let main: ConversationStore;
+    const db = options.database;
+    let imported = false;
     try {
-      main = FileConversationStore.open(absolute, { header: { conversationKind: 'main' }, io: options.io });
+      if (db) {
+        imported = !db.hasThread(MAIN_THREAD) && fs.existsSync(absolute);
+        if (imported) db.importRecords(MAIN_THREAD, readConversation(absolute).state.records);
+        main = db.thread(MAIN_THREAD, { conversationKind: 'main' });
+      } else {
+        main = FileConversationStore.open(absolute, { header: { conversationKind: 'main' }, io: options.io });
+      }
     } catch (error) {
       lock.release();
       throw error;
     }
-    const service = new ConversationService(main, dir, options.configDir, lock, options.io);
+    const service = new ConversationService(main, dir, options.configDir, lock, options.io, db);
+    if (imported) service.notices.push({ kind: 'resumed', message: `Imported ${absolute} into ${db!.file} (the Markdown file is kept as it was)` });
     try {
       service.noteOpen(main);
       service.recover(main, 'main conversation');
@@ -181,8 +218,12 @@ export class ConversationService {
     return this.main.state;
   }
 
-  private noteOpen(store: FileConversationStore): void {
+  private noteOpen(store: ConversationStore): void {
     const n = store.state.messages.length;
+    if (!(store instanceof FileConversationStore)) {
+      this.notices.push(n ? { kind: 'resumed', message: `Resumed ${store.file} (${n} message${n === 1 ? '' : 's'})` } : { kind: 'created', message: `Started a new conversation at ${store.file}` });
+      return;
+    }
     this.notices.push(
       store.report.created
         ? { kind: 'created', message: `Started a new conversation at ${store.file}` }
@@ -227,8 +268,8 @@ export class ConversationService {
       const answered = artifact.callId && parentRun ? state.runs.get(parentRun)?.results.has(artifact.callId) : false;
       if (answered) continue;
       const file = path.join(this.dir, artifact.path);
-      if (!fs.existsSync(file)) continue;
-      const child = FileConversationStore.open(file, { header: { conversationKind: 'transcript', run: artifact.run }, io: this.io });
+      if (!fs.existsSync(file) && !this.database?.hasThread(transcriptThread(artifact.path))) continue;
+      const child = this.openStore(file, transcriptThread(artifact.path), { conversationKind: 'transcript', run: artifact.run });
       try {
         this.recover(child, `transcript ${artifact.path}`);
       } finally {
@@ -287,10 +328,7 @@ export class ConversationService {
       return { store, relPath: undefined };
     }
     const relPath = `transcripts/${run}.md`;
-    const store = FileConversationStore.open(path.join(this.dir, relPath), {
-      header: { conversationKind: 'transcript', run, parentRun, agent },
-      io: this.io,
-    });
+    const store = this.openStore(path.join(this.dir, relPath), transcriptThread(relPath), { conversationKind: 'transcript', run, parentRun, agent });
     this.transcriptStores.set(run, store);
     return { store, relPath };
   }
@@ -309,6 +347,11 @@ export class ConversationService {
     const live = this.transcriptStores.get(run);
     if (live) return live.state;
     if (!this.dir) return undefined;
+    const id = transcriptThread(`transcripts/${run}.md`);
+    if (this.database?.hasThread(id)) {
+      const records = this.database.records(id);
+      return StateClass.from(records, records.map((r) => r.seq), `${this.database.file}#${id}`);
+    }
     const file = path.join(this.dir, 'transcripts', `${run}.md`);
     if (!fs.existsSync(file)) return undefined;
     return readConversation(file).state;
