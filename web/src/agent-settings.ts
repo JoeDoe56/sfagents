@@ -19,6 +19,8 @@ export interface AgentSettings {
   efforts?: Record<string, ReasoningEffort>;
   /** The provider account each agent is on (picked by hand, or failed over to). */
   accounts?: Record<string, string>;
+  /** The model each agent replies with, when not its default (one of its "models"). */
+  models?: Record<string, { provider: string; model: string }>;
 }
 
 export class AgentSettingsStore {
@@ -41,6 +43,14 @@ export class AgentSettingsStore {
         const accounts: Record<string, string> = {};
         for (const [k, v] of Object.entries(raw.accounts as Record<string, unknown>)) if (typeof v === 'string') accounts[k] = v;
         if (Object.keys(accounts).length) this.value.accounts = accounts;
+      }
+      if (raw.models && typeof raw.models === 'object') {
+        const models: Record<string, { provider: string; model: string }> = {};
+        for (const [k, v] of Object.entries(raw.models as Record<string, unknown>)) {
+          const o = v as Record<string, unknown> | null;
+          if (o && typeof o.provider === 'string' && typeof o.model === 'string') models[k] = { provider: o.provider, model: o.model };
+        }
+        if (Object.keys(models).length) this.value.models = models;
       }
     } catch {
       // none saved yet

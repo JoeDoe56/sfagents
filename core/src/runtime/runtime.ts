@@ -15,7 +15,7 @@ import { GitHubPullRequests } from '../git/github.js';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AgentDefinition } from '../agents/definition.js';
+import type { AgentDefinition, ModelChoice } from '../agents/definition.js';
 import { artifactAccess, conversationAccess, mcpGrants } from '../agents/definition.js';
 import { ORGANIZE_GUIDANCE } from '../conversation/tools.js';
 import { ARTIFACT_COMMAND, ARTIFACT_GUIDANCE, artifactCommand, artifactIndex, describeArtifact } from '../conversation/artifacts.js';
@@ -156,6 +156,8 @@ interface RunParams {
   stableSystem?: (fresh: { base: string; full: string }) => string;
   /** Overrides the agent's configured reasoning effort for this run (the root session's setting). */
   reasoning?: ReasoningEffort;
+  /** One of the agent's "models" to reply with instead of its default (the root session's setting). */
+  modelChoice?: ModelChoice;
   /** "main": replying in the main conversation; "thread": answering another agent. */
   role?: 'main' | 'thread';
   /** For a thread: the agent it is talking to. */
@@ -553,7 +555,7 @@ export class AgentRuntime implements AgentMessenger {
         throw new PersistenceFailure(getErrorMessage(error));
       }
     };
-    const d = node.definition;
+    const d = withModel(node.definition, params.modelChoice);
     const started = Date.now();
     const usage: TokenUsage = {};
     const activity: ToolActivity[] = [];
@@ -1088,11 +1090,28 @@ interface SystemEpoch {
   artifacts: Set<string>;
 }
 
+/** An agent's definition replying with one of its models: that entry's model and accounts. */
+export function withModel(definition: Readonly<AgentDefinition>, choice: ModelChoice | undefined): Readonly<AgentDefinition> {
+  if (!choice || !choice.providers.length) return definition;
+  return { ...definition, provider: choice.providers[0]!.provider, providers: choice.providers, model: choice.model };
+}
+
 export class AgentSession {
   private busy = false;
   private lastMessages: ChatMessage[] = [];
   /** Reasoning effort chosen for this session (overrides the root agent's setting). */
   reasoning: ReasoningEffort | undefined;
+  /**
+   * The model chosen for this session, one of the agent's "models" (by its
+   * model id and first provider). Ignored when the agent no longer lists it.
+   */
+  model: { provider: string; model: string } | undefined;
+  /** The agent's models entry this session replies with (undefined: the default). */
+  modelChoice(): ModelChoice | undefined {
+    const want = this.model;
+    if (!want) return undefined;
+    return this.node.definition.models.find((m) => m.model === want.model && m.providers[0]?.provider.toLowerCase() === want.provider.toLowerCase());
+  }
   /** The root agent's most recent model request, as the provider reported it. */
   lastRequest: { usage: TokenUsage; at: number; estimatedTokens?: number } | undefined;
   /** Provider-reported input tokens per estimated token, from recent requests (calibrates the context figures), for one agent and model. */
@@ -1379,6 +1398,7 @@ export class AgentSession {
           ...(inbox ? { inbox } : {}),
           ...(inbox && options.waitForInput ? { waitForPerson: options.waitForInput } : {}),
           ...(this.reasoning ? { reasoning: this.reasoning } : {}),
+          ...(this.modelChoice() ? { modelChoice: this.modelChoice() } : {}),
         })
         .then(
           (r) => {

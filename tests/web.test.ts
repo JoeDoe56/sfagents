@@ -1052,3 +1052,36 @@ describe('a conversation per agent in the web interface', () => {
     }
   });
 });
+
+describe('switching between an agent\'s models', () => {
+  test('the agent sheet picks one of the agent\'s models; replies use it; null goes back to the default', async () => {
+    const seen: string[] = [];
+    const s = await startServer(
+      (req) => {
+        seen.push(req.model);
+        return { text: 'ok' };
+      },
+      { provider: undefined, model: undefined, models: [{ provider: 'openrouter', model: 'a/one' }, { provider: 'openrouter', model: 'b/two' }] },
+    );
+    try {
+      let info = JSON.parse((await request(s.base, '/api/agent')).body.toString());
+      assert.deepEqual(info.models.map((m: { model: string; default: boolean }) => [m.model, m.default]), [['a/one', true], ['b/two', false]]);
+      assert.equal(info.modelChoice, null);
+      assert.equal((await postJson(s.base, '/api/agent', { model: { provider: 'openrouter', model: 'nope' } })).status, 400);
+      const set = await postJson(s.base, '/api/agent', { model: { provider: 'openrouter', model: 'b/two' } });
+      assert.equal(set.status, 200);
+      info = set.json as typeof info;
+      assert.deepEqual(info.modelChoice, { provider: 'openrouter', model: 'b/two' });
+      assert.equal(info.model, 'b/two');
+      s.server.sendMessage('one');
+      await s.server.idle();
+      assert.equal(seen.at(-1), 'b/two');
+      assert.equal((await postJson(s.base, '/api/agent', { model: null })).json['modelChoice'], null);
+      s.server.sendMessage('two');
+      await s.server.idle();
+      assert.equal(seen.at(-1), 'a/one');
+    } finally {
+      await s.stop();
+    }
+  });
+});

@@ -35,6 +35,7 @@ import {
   writeGenuiState,
   getErrorMessage,
   threadKey,
+  withModel,
   type AgentRunResult,
   type AgentSession,
   type AgentNode,
@@ -1776,6 +1777,7 @@ export class WebServer {
     if (this.session.node.id !== name && !this.session.running) this.session.setAgent(name);
     const settings = this.agentSettings.get();
     this.session.reasoning = settings.efforts?.[name];
+    this.session.model = settings.models?.[name];
     if (save && settings.agent !== name) this.agentSettings.set({ ...settings, agent: name });
     // Another conversation: the pages show it from the start.
     if (before !== this.chat && this.clients.size + this.listeners.size) this.publishState();
@@ -1843,7 +1845,8 @@ export class WebServer {
    * picked by hand with the agent's model.
    */
   private accountChoices(node: AgentNode) {
-    const d = node.definition;
+    // The model picked for the agent replying now: its accounts, not the default's.
+    const d = node === this.session.node ? withModel(node.definition, this.session.modelChoice()) : node.definition;
     const out: Array<{ name: string; model: string; kind: string | null; listed: boolean; available: boolean }> = [];
     // An agent file that names no provider may reply with any added one.
     if (!d.provider) {
@@ -1876,6 +1879,8 @@ export class WebServer {
       model: current?.model ?? node.definition.model,
       account: current?.name ?? '',
       accounts,
+      models: node.definition.models.map((m, i) => ({ provider: m.providers[0]?.provider ?? '', providers: m.providers.map((p) => p.provider), model: m.model, default: i === 0 })),
+      modelChoice: this.session.modelChoice() ? { provider: this.session.model!.provider, model: this.session.model!.model } : null,
       reasoning: this.session.reasoning ?? node.definition.reasoning ?? null,
       levels: EFFORT_LEVELS,
     };
@@ -2123,7 +2128,7 @@ export class WebServer {
   }
 
   /** Changes the replying agent, its account or reasoning effort, as the agent sheet does. */
-  configureAgent(body: { agent?: unknown; account?: unknown; reasoning?: unknown }) {
+  configureAgent(body: { agent?: unknown; account?: unknown; reasoning?: unknown; model?: unknown }) {
     // A new agent first, so a reasoning effort in the same request is that agent's.
     if (body.agent !== undefined) {
       if (typeof body.agent !== 'string' || !this.runtime.tree.byId.has(body.agent)) throw new HttpError(400, `No agent named "${String(body.agent)}".`);
@@ -2137,6 +2142,29 @@ export class WebServer {
         const now = this.switchSide();
         this.broadcast('notice', { text: `Switched to ${now.node.definition.name ?? now.node.id} (${now.model})`, level: 'info' });
       }
+    }
+    if (body.model !== undefined) {
+      // One of the agent's "models" ({ provider, model }); null goes back to its default.
+      if (this.session.running || this.live) throw new HttpError(409, 'Wait for the current reply to finish before changing the model.');
+      const node = this.session.node;
+      const settings = this.agentSettings.get();
+      const models = { ...(settings.models ?? {}) };
+      if (body.model === null) {
+        delete models[node.id];
+        this.session.model = undefined;
+      } else {
+        const want = body.model as { provider?: unknown; model?: unknown };
+        const entry = node.definition.models.find((m) => m.model === want?.model && m.providers[0]?.provider.toLowerCase() === String(want?.provider ?? '').toLowerCase());
+        if (!entry) throw new HttpError(400, `"${String(want?.model)}" is not one of ${node.id}'s models.`);
+        const isDefault = entry === node.definition.models[0];
+        const pick = { provider: entry.providers[0]!.provider, model: entry.model };
+        if (isDefault) delete models[node.id];
+        else models[node.id] = pick;
+        this.session.model = isDefault ? undefined : pick;
+        // The account follows the model: its first account replies.
+        this.accounts.set(node.id, pick.provider);
+      }
+      this.agentSettings.set({ ...settings, models });
     }
     if (body.account !== undefined) {
       const choice = this.accountChoices(this.session.node).find((a) => typeof body.account === 'string' && a.name.toLowerCase() === body.account.toLowerCase());
@@ -2159,7 +2187,7 @@ export class WebServer {
     }
     const info = this.agentInfo();
     this.broadcast('agent', info);
-    if (body.agent !== undefined || body.account !== undefined) this.refreshMeters();
+    if (body.agent !== undefined || body.account !== undefined || body.model !== undefined) this.refreshMeters();
     return info;
   }
 
