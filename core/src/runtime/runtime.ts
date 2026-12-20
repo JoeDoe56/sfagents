@@ -417,7 +417,10 @@ export class AgentRuntime implements AgentMessenger {
     // The agent replying to the person can talk with them mid-turn (and ask them questions).
     const toUser = role === 'main' && this.isPersonConversation(conversation);
     // Every agent has message: talking with the person and agents, and (in the persistent conversation) searching and filing it.
-    tools.set(ToolNames.MESSAGE, new MessageTool(this, node, this.tree.byId, agentPath, emit, conversation, link, toUser, conversation?.file ? conversationAccess(d, depth) : 'none', role === 'main' && agentPath.length === 1 ? { manager: this.fullControl, owner: link } : undefined));
+    const messageTool = new MessageTool(this, node, this.tree.byId, agentPath, emit, conversation, link, toUser, conversation?.file ? conversationAccess(d, depth) : 'none', role === 'main' && agentPath.length === 1 ? { manager: this.fullControl, owner: link } : undefined);
+    tools.set(ToolNames.MESSAGE, messageTool);
+    // sfa-msg runs the same actions, with the same checks, from the shell.
+    commands.msg = { run: (params, signal) => messageTool.validateBuildAndExecute(params as never, signal) };
     return tools;
   }
 

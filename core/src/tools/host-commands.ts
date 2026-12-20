@@ -15,9 +15,10 @@ import { MCP_COMMAND, MCP_USAGE, runMcpCommand, type McpGrant } from '../mcp/sfa
 import { runViewCommand, VIEW_COMMAND, VIEW_USAGE, type ViewGrant } from './sfa-view.js';
 import type { ToolImage } from './tools.js';
 import { GIT_COMMAND, GIT_USAGE, runGitCommand, type GitGrant } from '../git/sfa-git.js';
+import { MSG_COMMAND, MSG_USAGE, runMsgCommand, type MsgGrant } from '../agents/sfa-msg.js';
 
 export const WEB_COMMAND = 'sfa-web';
-export const HOST_COMMAND_NAMES: readonly string[] = [WEB_COMMAND, ARTIFACT_COMMAND, MCP_COMMAND, VIEW_COMMAND, GIT_COMMAND, UI_COMMAND];
+export const HOST_COMMAND_NAMES: readonly string[] = [WEB_COMMAND, ARTIFACT_COMMAND, MCP_COMMAND, VIEW_COMMAND, GIT_COMMAND, UI_COMMAND, MSG_COMMAND];
 
 /** Web requests an agent may make per run, unless limits.webRequests says otherwise. */
 export const DEFAULT_WEB_REQUESTS = 25;
@@ -64,10 +65,13 @@ export interface HostCommands {
   /** sfa-git, including sfa-git ci (Git workspaces). */
   git?: GitGrant;
   ui?: UiGrant;
+  /** sfa-msg: talking with the person and agents, and reading the conversation. */
+  msg?: MsgGrant;
 }
 
 /** How a command is described where tools are listed (the agent sheet): what it does, and its usage. */
 export function hostCommandSchema(name: string): { name: string; description: string; usage: string } {
+  if (name === MSG_COMMAND) return { name, description: 'Messages to the person and other agents, questions, reactions, waiting, and the conversation (search, history, sections). A command in the shell tool; text comes on stdin.', usage: MSG_USAGE };
   if (name === UI_COMMAND) return { name, description: 'Drives apps in the agent container, or host apps during an approved full-control session. Uses accessibility patterns and StartLux 4B Instant.', usage: UI_USAGE };
   if (name === GIT_COMMAND) return { name, description: 'Git workspaces: clone, task worktrees, update from main, squash, push (no force), undo a run. A command in the shell tool.', usage: GIT_USAGE };
   if (name === VIEW_COMMAND) return { name, description: 'Shows images, video (contact sheets, frames, crops), image diffs and PDF pages to the model, and transcribes speech. A command in the shell tool.', usage: VIEW_USAGE };
@@ -80,7 +84,7 @@ export type HostCommandReply = { ok: true; text: string; truncated?: boolean; no
 
 /** The commands this agent has, by name. */
 export function availableHostCommands(cmds: HostCommands): string[] {
-  return [...(cmds.web && (!cmds.networkLevel || cmds.networkLevel() === 'on') ? [WEB_COMMAND] : []), ...(cmds.artifact ? [ARTIFACT_COMMAND] : []), ...(cmds.mcp ? [MCP_COMMAND] : []), ...(cmds.view ? [VIEW_COMMAND] : []), ...(cmds.git ? [GIT_COMMAND] : []), ...(cmds.ui ? [UI_COMMAND] : [])];
+  return [...(cmds.web && (!cmds.networkLevel || cmds.networkLevel() === 'on') ? [WEB_COMMAND] : []), ...(cmds.artifact ? [ARTIFACT_COMMAND] : []), ...(cmds.mcp ? [MCP_COMMAND] : []), ...(cmds.view ? [VIEW_COMMAND] : []), ...(cmds.git ? [GIT_COMMAND] : []), ...(cmds.ui ? [UI_COMMAND] : []), ...(cmds.msg ? [MSG_COMMAND] : [])];
 }
 
 type ParsedWeb = { ok: true; req: WebRequest } | { ok: false; error: string };
@@ -178,6 +182,7 @@ export async function runHostCommand(
 ): Promise<HostCommandReply> {
   const [name, ...args] = argv;
   try {
+    if (name === MSG_COMMAND) return await runMsgCommand(cmds.msg, args, { ...(o.stdin !== undefined ? { stdin: o.stdin } : {}), signal: o.signal });
     if (name === UI_COMMAND) return await runUiCommand(cmds.ui, args, { signal: o.signal, ...(o.images ? { images: o.images } : {}) });
     if (name === WEB_COMMAND) {
       if (cmds.networkLevel && cmds.networkLevel() !== 'on') return { ok: false, error: 'This agent needs network level on for sfa-web.' };
