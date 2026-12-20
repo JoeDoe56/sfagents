@@ -340,13 +340,11 @@ export class WebAuth {
         if (!result.verified) throw new AuthError(401, 'The passkey could not be verified.');
         key.counter = result.authenticationInfo.newCounter;
         key.lastUsed = new Date().toISOString();
+        // A passkey sign-in always starts a new device session and never removes
+        // another one: a synced passkey (iCloud Keychain, Google Password Manager)
+        // is shared by several devices, and each must stay signed in. Per-device
+        // settings follow the session, not the passkey.
         const d = this.newSession(res, req, ctx.secure, key.name);
-        // Signing in with a device's passkey keeps that device's identity (its settings).
-        if (key.device) {
-          const old = this.data.devices.find((x) => x.id === key.device && x !== d);
-          if (old) this.data.devices = this.data.devices.filter((x) => x !== old);
-          d.id = key.device;
-        }
         this.save();
         return { ok: true, device: { id: d.id, name: d.name } };
       }

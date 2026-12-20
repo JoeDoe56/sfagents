@@ -6,7 +6,44 @@ import net from 'node:net';
 import path from 'node:path';
 import { AppSettings, ConversationService, MemorySecretStore, ProviderRegistry, loadAgentTree } from '@sfagents/core';
 import { WebAuth, WebServer, SESSION_COOKIE } from '@sfagents/web';
+import crypto from 'node:crypto';
+import { isoCBOR } from '@simplewebauthn/server/helpers';
 import { baseAgent, makeTempDir, scriptedFactory, writeAgent } from './helpers.js';
+
+const b64u = (b: Uint8Array | Buffer) => Buffer.from(b).toString('base64url');
+
+/** A software passkey (P-256, attestation "none") that signs real WebAuthn responses. */
+function softPasskey(rpId: string, origin: string) {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const jwk = publicKey.export({ format: 'jwk' });
+  const credId = crypto.randomBytes(16);
+  const rpHash = crypto.createHash('sha256').update(rpId).digest();
+  let counter = 0;
+  const counterBytes = (n: number) => {
+    const b = Buffer.alloc(4);
+    b.writeUInt32BE(n);
+    return b;
+  };
+  return {
+    id: b64u(credId),
+    register(challenge: string) {
+      const cose = isoCBOR.encode(new Map<number, number | Uint8Array>([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x!, 'base64url')], [-3, Buffer.from(jwk.y!, 'base64url')]]));
+      const len = Buffer.alloc(2);
+      len.writeUInt16BE(credId.length);
+      const authData = Buffer.concat([rpHash, Buffer.from([0x45]), counterBytes(counter), Buffer.alloc(16), len, credId, Buffer.from(cose)]);
+      const attestationObject = isoCBOR.encode(new Map<string, unknown>([['fmt', 'none'], ['attStmt', new Map()], ['authData', authData]]) as never);
+      const clientDataJSON = Buffer.from(JSON.stringify({ type: 'webauthn.create', challenge, origin }));
+      return { id: b64u(credId), rawId: b64u(credId), type: 'public-key', response: { clientDataJSON: b64u(clientDataJSON), attestationObject: b64u(attestationObject), transports: ['internal'] }, clientExtensionResults: {} };
+    },
+    authenticate(challenge: string) {
+      counter += 1;
+      const authData = Buffer.concat([rpHash, Buffer.from([0x05]), counterBytes(counter)]);
+      const clientDataJSON = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin }));
+      const signature = crypto.sign('sha256', Buffer.concat([authData, crypto.createHash('sha256').update(clientDataJSON).digest()]), privateKey);
+      return { id: b64u(credId), rawId: b64u(credId), type: 'public-key', response: { clientDataJSON: b64u(clientDataJSON), authenticatorData: b64u(authData), signature: b64u(signature) }, clientExtensionResults: {} };
+    },
+  };
+}
 
 async function start(available = true) {
   const dir = makeTempDir();
@@ -150,6 +187,35 @@ describe('web sign-in gate', () => {
       const out = await req(s.base, '/api/auth/logout', { body: {}, cookie });
       assert.equal(out.status, 200);
       assert.equal((await req(s.base, '/api/state', { cookie })).status, 401);
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test('a passkey shared by several devices (iCloud Keychain) signs each in without signing the others out', async () => {
+    const s = await start();
+    try {
+      const token = await s.auth.createToken();
+      const mac = sessionCookie((await req(s.base, '/api/auth/login', { body: { token } })).headers);
+      const u = new URL(s.base);
+      const key = softPasskey(u.hostname, u.origin);
+      const reg = await req(s.base, '/api/auth/register-options', { body: {}, cookie: mac });
+      const registered = await req(s.base, '/api/auth/register', { body: { request: reg.json.request, response: key.register(reg.json.options.challenge) }, cookie: mac });
+      assert.equal(registered.status, 200, JSON.stringify(registered.json));
+
+      const signIn = async () => {
+        const opts = await req(s.base, '/api/auth/passkey-options', { body: {} });
+        const r = await req(s.base, '/api/auth/passkey', { body: { request: opts.json.request, response: key.authenticate(opts.json.options.challenge) } });
+        assert.equal(r.status, 200, JSON.stringify(r.json));
+        return { cookie: sessionCookie(r.headers), id: r.json.device.id as string };
+      };
+      const phone = await signIn(); // the iPhone, same synced passkey
+      const mac2 = await signIn(); // the Mac signs in with the passkey too
+
+      for (const cookie of [mac, phone.cookie, mac2.cookie]) assert.equal((await req(s.base, '/api/state', { cookie })).status, 200, 'every device stays signed in');
+      assert.notEqual(phone.id, mac2.id, 'each passkey sign-in is its own device session');
+      const list = await req(s.base, '/api/auth/list', { cookie: phone.cookie });
+      assert.equal(list.json.devices.length, 3);
     } finally {
       await s.stop();
     }
