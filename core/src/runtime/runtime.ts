@@ -48,7 +48,6 @@ import type { AnyDeclarativeTool } from '../tools/tools.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { DEFAULT_MAX_OUTPUT_CHARS, DEFAULT_SHELL_TIMEOUT_MS, type ToolContext } from '../tools/tool-context.js';
 import { ShellTool } from '../tools/shell.js';
-import { DEFAULT_WEB_REQUESTS } from '../tools/host-commands.js';
 import { AppSettings } from '../settings/settings.js';
 import { sfagentsHome } from '../settings/home.js';
 import { BrightDataWeb, type WebAccess } from '../web/brightdata.js';
@@ -372,7 +371,6 @@ export class AgentRuntime implements AgentMessenger {
     // SF Agents' own commands: sfa-web (network "on") and sfa-artifact (artifacts.access "create").
     const commands: HostCommands = {
       networkLevel: level,
-      web: { access: this.web, remaining: d.limits?.webRequests ?? DEFAULT_WEB_REQUESTS, ready: (await this.web.ready?.().catch(() => false)) ?? true },
       ...(conversation?.file ? { artifact: artifactCommand(conversation, artifactAccess(d, depth), role === 'main' ? recorder?.runId : undefined) } : {}),
     };
     if (!commands.artifact) delete commands.artifact;

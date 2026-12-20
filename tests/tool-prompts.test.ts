@@ -41,15 +41,8 @@ test('network level decides what the agent is told it can install and reach', as
   assert.match(pkg, /sudo apt-get/);
   assert.match(pkg, /including GitHub and other websites, is refused/);
   const on = (await shellFor({ network: 'on' })).description;
-  assert.match(on, /sfa-web search <query>/);
-  assert.match(on, /Your SF Agents commands are exactly: sfa-patch, sfa-web,/);
+  assert.doesNotMatch(on, /sfa-web/);
   assert.match(on, /Playwright/);
-});
-
-test('sfa-web without a Bright Data key is described as not set up', async () => {
-  const d = (await shellFor({ network: 'on' }, { ready: false })).description;
-  assert.match(d, /sfa-web .* is not set up/);
-  assert.doesNotMatch(d, /sfa-web search <query>/);
 });
 
 test('only the main agent hears about full control and the host shell', async () => {

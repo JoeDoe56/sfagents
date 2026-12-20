@@ -137,8 +137,6 @@ export interface AgentDefinition {
     toolTimeoutSeconds?: number;
     shellTimeoutSeconds?: number;
     maxToolOutputChars?: number;
-    /** Web requests (`sfa-web`) per run, for agents at network level "on" (default 25). */
-    webRequests?: number;
     /** Images one shell call may show the model with `sfa-view` (default 8, at most 20). */
     viewImages?: number;
   };
@@ -531,7 +529,6 @@ export function parseAgentDefinition(raw: unknown, file: string, agentName?: str
       'toolTimeoutSeconds',
       'shellTimeoutSeconds',
       'maxToolOutputChars',
-      'webRequests',
       'viewImages',
     ]);
     // "maxTurns" and "timeoutSeconds" are still accepted in older agent files, and ignored:
@@ -540,7 +537,6 @@ export function parseAgentDefinition(raw: unknown, file: string, agentName?: str
       toolTimeoutSeconds: c.integer(l['toolTimeoutSeconds'], 'limits.toolTimeoutSeconds', 1, 24 * 3600),
       shellTimeoutSeconds: c.integer(l['shellTimeoutSeconds'], 'limits.shellTimeoutSeconds', 1, 24 * 3600),
       maxToolOutputChars: c.integer(l['maxToolOutputChars'], 'limits.maxToolOutputChars', 1000, 2_000_000),
-      webRequests: c.integer(l['webRequests'], 'limits.webRequests', 1, 10_000),
       viewImages: c.integer(l['viewImages'], 'limits.viewImages', 1, 20),
     };
   }

@@ -22,15 +22,6 @@ test('tools already built for a running agent use an edited network level on the
   } finally { await runtime.dispose(); manager.bridge.stop(); setContainerManagerForTesting(previous); }
 });
 
-test('host web commands recheck the current setting without resetting their quota', async () => {
-  let level: NetworkLevel = 'off'; let calls = 0;
-  const commands: HostCommands = { networkLevel: () => level, web: { remaining: 2, access: { request: async () => { calls++; return { text: 'ok' }; }, async close() {} } } };
-  const call = () => runHostCommand(['sfa-web', 'search', 'test'], commands, { signal: new AbortController().signal });
-  assert.equal((await call()).ok, false); assert.equal(calls, 0); assert.equal(availableHostCommands(commands).includes('sfa-web'), false);
-  level = 'on'; assert.equal((await call()).ok, true); assert.equal(calls, 1); assert.equal(commands.web!.remaining, 1);
-  level = 'off'; assert.equal((await call()).ok, false); assert.equal(calls, 1); assert.equal(commands.web!.remaining, 1);
-});
-
 test('editing a network level closes previously authorized proxy tunnels without restarting the container', () => {
   const manager = new ContainerManager(); const tunnel = new PassThrough();
   // Simulate an already established tunnel, without contacting an external host or starting Docker.

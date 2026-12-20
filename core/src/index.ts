@@ -180,7 +180,7 @@ export {
   validateGenui,
   writeGenuiState,
 } from './conversation/genui.js';
-export { availableHostCommands, DEFAULT_WEB_REQUESTS, HOST_COMMAND_NAMES, MAX_WEB_RESULT_BYTES, runHostCommand, WEB_COMMAND, parseWebCommand } from './tools/host-commands.js';
+export { availableHostCommands, HOST_COMMAND_NAMES, MAX_WEB_RESULT_BYTES, runHostCommand } from './tools/host-commands.js';
 export type { HostCommandReply, HostCommands, WebGrant } from './tools/host-commands.js';
 export {
   IMAGE_TOKEN_ESTIMATE,
