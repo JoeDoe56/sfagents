@@ -2,8 +2,8 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ConversationDatabase, ConversationService, ConversationStorageError, FileConversationStore, ThreadService, InvalidOperationError, readConversation, parseConversation, serializeConversation, type ConversationStore } from '@sfagents/core';
-import { makeTempDir } from './helpers.js';
+import { AgentRuntime, loadAgentTree, ConversationDatabase, ConversationService, ConversationStorageError, FileConversationStore, ThreadService, InvalidOperationError, readConversation, parseConversation, serializeConversation, type ConversationStore } from '@sfagents/core';
+import { baseAgent, makeTempDir, scriptedFactory, writeAgent } from './helpers.js';
 
 const MAIN = { conversationKind: 'main' as const };
 
@@ -199,5 +199,42 @@ describe('a conversation per agent', () => {
     main.close();
     assert.deepEqual(db.threads().map((t) => t.id).sort(), ['agent/alice', 'agent/bob', 'main']);
     db.close();
+  });
+});
+
+describe('sessions in per-agent conversations', () => {
+  test('two agents reply at the same time, each in its own conversation, and both can message the person', async () => {
+    const dir = makeTempDir();
+    writeAgent(dir, baseAgent('alice'));
+    writeAgent(dir, baseAgent('bob'));
+    const tree = loadAgentTree(dir);
+    const { factory, providers } = scriptedFactory((req) => {
+      const sys = String((req.messages[0] as { content: unknown }).content);
+      return { text: /You are alice/.test(sys) ? 'alice here' : 'bob here' };
+    });
+    const state = path.join(dir, '.sfagents');
+    const db = ConversationDatabase.open(path.join(state, 'sfagents.db'));
+    const file = path.join(state, 'conversation.md');
+    const ca = ConversationService.open(file, { configDir: tree.configDir, database: db, agent: 'alice' });
+    const cb = ConversationService.open(file, { configDir: tree.configDir, database: db, agent: 'bob' });
+    const runtime = new AgentRuntime({ tree, providerFactory: factory, confirmCompletion: false });
+    try {
+      const sa = runtime.createAgentSession('alice', ca);
+      const sb = runtime.createAgentSession('bob', cb);
+      assert.ok(runtime.isPersonConversation(ca) && runtime.isPersonConversation(cb));
+      const [ra, rb] = await Promise.all([sa.run('hi alice'), sb.run('hi bob')]);
+      assert.equal(ra.text, 'alice here');
+      assert.equal(rb.text, 'bob here');
+      assert.deepEqual(ca.state.messages.filter((m) => m.role === 'user').map((m) => m.content), ['hi alice']);
+      assert.deepEqual(cb.state.messages.filter((m) => m.role === 'user').map((m) => m.content), ['hi bob']);
+      assert.ok(providers.get('alice') && providers.get('bob'));
+      runtime.releaseAgentSession(ca);
+      assert.equal(runtime.isPersonConversation(ca), false);
+    } finally {
+      await runtime.dispose();
+      ca.close();
+      cb.close();
+      db.close();
+    }
   });
 });

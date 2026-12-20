@@ -322,6 +322,31 @@ export class AgentRuntime implements AgentMessenger {
     return new AgentSession(this, this.tree.root, this.conversation ?? ConversationService.memory(this.tree.configDir));
   }
 
+  /** Conversations with the person besides the main one (a conversation per agent). */
+  private readonly personConversations = new Set<ConversationService>();
+
+  /**
+   * A session in another conversation with the person: an agent's own
+   * thread (ConversationService.open with `agent`). Each session runs on its
+   * own, so one agent can keep working while the person talks to another.
+   */
+  createAgentSession(agent: string, conversation: ConversationService): AgentSession {
+    const node = this.tree.byId.get(agent);
+    if (!node) throw new Error(`no agent named "${agent}"`);
+    this.personConversations.add(conversation);
+    return new AgentSession(this, node, conversation);
+  }
+
+  /** Stops treating a conversation as one with the person (its session was closed). */
+  releaseAgentSession(conversation: ConversationService): void {
+    this.personConversations.delete(conversation);
+  }
+
+  /** True for a conversation the person reads: the main one or an agent's own. */
+  isPersonConversation(conversation: ConversationService | undefined): boolean {
+    return !!conversation && (conversation === this.conversation || this.personConversations.has(conversation));
+  }
+
   /** Builds the tool registry one agent may use, from its definition only. */
   async buildTools(
     node: AgentNode,
@@ -388,7 +413,7 @@ export class AgentRuntime implements AgentMessenger {
     tools.set(ToolNames.SHELL, new ShellTool(ctx));
 
     // The agent replying to the person can talk with them mid-turn (and ask them questions).
-    const toUser = role === 'main' && !!conversation && conversation === this.conversation;
+    const toUser = role === 'main' && this.isPersonConversation(conversation);
     // Every agent has message: talking with the person and agents, and (in the persistent conversation) searching and filing it.
     tools.set(ToolNames.MESSAGE, new MessageTool(this, node, this.tree.byId, agentPath, emit, conversation, link, toUser, conversation?.file ? conversationAccess(d, depth) : 'none', role === 'main' && agentPath.length === 1 ? { manager: this.fullControl, owner: link } : undefined));
     return tools;
@@ -455,6 +480,7 @@ export class AgentRuntime implements AgentMessenger {
       ...this.tree.protectedFiles,
       ...(this.conversation?.dir ? [this.conversation.dir] : []),
       ...(this.conversation?.protectedPaths() ?? []),
+      ...[...this.personConversations].flatMap((c) => [...(c.dir ? [c.dir] : []), ...c.protectedPaths()]),
       sfagentsHome(),
     ].map((p) => path.resolve(p)))];
   }
