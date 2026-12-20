@@ -16,6 +16,7 @@ import type { AssistantMessage, ChatMessage, ToolMessage } from '../providers/ty
 import type { AgentRunResult } from '../runtime/events.js';
 import type { RunRecorder, ViewSource } from '../runtime/recorder.js';
 import { ConversationLock } from './lock.js';
+import { chatMessage } from './chat-tools.js';
 import { FileConversationStore, MemoryConversationStore, readConversation, type ConversationStore, type StoreIO } from './store.js';
 import type { ConversationState } from './state.js';
 import type { AttachmentRef, MessageRecord, ModeKind, ModeResolution, ToolMessageStatus } from './types.js';
@@ -655,7 +656,7 @@ export function toChatMessages(
   const list = messages ?? state.messages.filter((m) => m.seq > fromSeq);
   for (const m of list) {
     if (m.role === 'user') {
-      const quoted = m.replyTo ? state.messages.find((q) => q.id === m.replyTo)?.content : undefined;
+      const quoted = m.replyTo ? chatMessage(state, m.replyTo)?.text : undefined;
       const msg = userMessageFor(m, resolveAttachment, quoted, m.view ? state.artifactViews.get(m.view) : undefined);
       // In the main conversation the model sees each message's id, for react_to_message and reply_inline.
       if (state.header?.conversationKind === 'main' && !m.event) {

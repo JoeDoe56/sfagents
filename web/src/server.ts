@@ -63,6 +63,7 @@ import {
   BrightDataWeb,
   parseOrigin,
   chatEffects,
+  chatMessage,
   chatEffectOf,
   readJsonFile,
   writeFileAtomic,
@@ -1245,7 +1246,7 @@ export class WebServer {
         return this.postMessage(req, res);
       case 'POST reactions': {
         const body = (await readJson(req)) as { id?: unknown; emoji?: unknown };
-        const known = typeof body.id === 'string' && (this.conversation.state.messages.some((m) => m.id === body.id && m.role !== 'tool' && !m.event) || chatEffects(this.conversation.state).replies.has(body.id));
+        const known = typeof body.id === 'string' && chatMessage(this.conversation.state, body.id) !== undefined;
         if (!known) throw new HttpError(400, 'Unknown message.');
         if (body.emoji !== null && (typeof body.emoji !== 'string' || !isEmoji(body.emoji))) throw new HttpError(400, '"emoji" must be one emoji, or null to remove it.');
         const before = this.reactions.all()[body.id as string] ?? null;
@@ -2620,7 +2621,6 @@ export class WebServer {
       sendJson(res, 202, { run: this.send(text, [], undefined, { view: body.view, ...(state ? { state } : {}) }) });
       return;
     }
-    if (replyTo && !this.conversation.state.messages.some((m) => m.id === replyTo && (m.role === 'user' || (m.role === 'assistant' && m.content.trim())))) throw new HttpError(400, 'The message being replied to is not in the conversation.');
     const ids = Array.isArray(body.attachments) ? body.attachments : [];
     if (text.length > MAX_MESSAGE_CHARS) throw new HttpError(413, `Messages are limited to ${MAX_MESSAGE_CHARS} characters.`);
     if (ids.length > MAX_ATTACHMENTS) throw new HttpError(400, `At most ${MAX_ATTACHMENTS} attachments per message.`);
@@ -2636,12 +2636,12 @@ export class WebServer {
   /** Where a reply goes: the message's thread (an inline reply of the agent's answers its own target). */
   private replyTarget(replyTo: string | undefined): string | undefined {
     if (!replyTo) return undefined;
-    const inline = chatEffects(this.conversation.state).replies.get(replyTo);
-    const id = inline ? inline.messageId : replyTo;
-    if (!this.conversation.state.messages.some((m) => m.id === id && !m.event && (m.role === 'user' || (m.role === 'assistant' && m.content.trim())))) {
-      throw new HttpError(400, 'The message being replied to is not in the conversation.');
-    }
-    return id;
+    const state = this.conversation.state;
+    // An inline reply of the agent's answers its own target: replying to it joins that thread.
+    const inline = chatEffects(state).replies.get(replyTo);
+    const target = chatMessage(state, inline ? inline.messageId : replyTo) ?? (inline ? chatMessage(state, replyTo) : undefined);
+    if (!target) throw new HttpError(400, 'The message being replied to is not in the conversation.');
+    return target.id;
   }
 
   /**

@@ -37,6 +37,50 @@ export function chatEffectOf(name: string, argsJson: string): { react: { target:
 }
 
 /**
+ * The record behind a message shown in the chat, from the id the chat gives
+ * it: a stored message id (`m12`), or `<message id>:<call id>` for what the
+ * agent said through the message tool (a bubble or an inline reply, which
+ * the record keeps as a tool call, so the message itself may have no text).
+ * Reply, react, quoting and the message menus all go through this. Returns
+ * the id to store and the text the person sees, or undefined when the id is
+ * not a message the person can see (unknown, a tool result, a note, a failed
+ * send, or something said in a temporary mode that was discarded).
+ */
+export function chatMessage(state: ConversationState, id: string): { id: string; text: string } | undefined {
+  if (!id) return undefined;
+  const visible = (m: { mode?: string }) => !m.mode || state.modes.get(m.mode)?.resolution !== 'discard';
+  const direct = state.messageById.get(id);
+  if (direct) {
+    if (direct.role === 'tool' || direct.event || !visible(direct)) return undefined;
+    if (direct.role === 'user') return { id, text: direct.content };
+    if (direct.content.trim()) return { id, text: direct.content };
+    // The text went out through the message tool: the first send that reached the person.
+    for (const c of direct.toolCalls ?? []) {
+      const said = chatMessage(state, `${id}:${c.id}`);
+      if (said) return { id, text: said.text };
+    }
+    return undefined;
+  }
+  const cut = id.indexOf(':');
+  if (cut <= 0) return undefined;
+  const m = state.messageById.get(id.slice(0, cut));
+  const callId = id.slice(cut + 1);
+  const call = m?.role === 'assistant' ? m.toolCalls?.find((c) => c.id === callId) : undefined;
+  if (!m || !call || !visible(m) || state.runs.get(m.run)?.results.get(callId)?.status !== 'ok') return undefined;
+  const effect = chatEffectOf(call.name, call.arguments);
+  if (effect && 'reply' in effect) return { id, text: effect.reply.text };
+  if (effect) return undefined; // a reaction
+  if (call.name !== 'message' && call.name !== 'message_user') return undefined;
+  try {
+    const args = JSON.parse(call.arguments) as { to?: unknown; action?: unknown; text?: unknown };
+    if (call.name === 'message' && (args.to !== 'user' || (args.action ?? 'send') !== 'send')) return undefined;
+    return typeof args.text === 'string' && args.text.trim() ? { id, text: args.text } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * What the agent did in the chat, from the record: its reaction on each of
  * the person's messages, and its inline replies (by the call's message).
  */

@@ -709,6 +709,50 @@ describe('web server', () => {
     }
   });
 
+  test('messages sent through the message tool can be replied to and reacted to, by either id they show with', async () => {
+    let quoted = '';
+    const script: Script = (req, call) => {
+      const last = req.messages[req.messages.length - 1] as { content: unknown };
+      if (typeof last.content === 'string') quoted = last.content;
+      if (call === 0) return { toolCalls: [{ name: 'message', args: { action: 'send', to: 'user', text: 'Sent through the tool.', section: 'keep' } }, { name: 'message', args: { action: 'send', to: 'user', text: 'Bad send.', wait: 'yes', section: 'keep' } }] };
+      if (call === 1) return {};
+      return { text: 'ok' };
+    };
+    const s = await startServer(script);
+    const ev = events(s.base);
+    try {
+      await ev.wait((e) => e.event === 'state');
+      await postJson(s.base, '/api/messages', { text: 'hello' });
+      const end = await ev.wait((e) => e.event === 'run_end');
+      const items = end.data['items'] as Array<{ kind: string; id: string; text: string }>;
+      const bubble = items.find((i) => i.kind === 'assistant' && i.text === 'Sent through the tool.')!;
+      assert.ok(bubble, 'the send shows as a bubble');
+      assert.match(bubble.id, /^m\d+:/, 'its id is <message id>:<call id> (the same id it has mid-run)');
+      const stored = bubble.id.split(':')[0]!;
+      const failed = `${stored}:${bubble.id.split(':')[1]!.replace(/.$/, '')}x`;
+
+      // React by the bubble id and by the stored message (whose own text is empty).
+      assert.equal((await postJson(s.base, '/api/reactions', { id: bubble.id, emoji: '👍' })).status, 200);
+      await ev.wait((e) => e.event === 'run_end');
+      assert.equal((await postJson(s.base, '/api/reactions', { id: stored, emoji: '❤️' })).status, 200);
+      await ev.wait((e) => e.event === 'run_end');
+      assert.equal((await postJson(s.base, '/api/reactions', { id: failed, emoji: '👍' })).status, 400, 'an unknown call id is refused');
+
+      // Reply to it: accepted, and the model is told what it answers.
+      ev.received.length = 0;
+      const r = await postJson(s.base, '/api/messages', { text: 'about that', replyTo: bubble.id });
+      assert.equal(r.status, 202, JSON.stringify(r.json));
+      await ev.wait((e) => e.event === 'run_end');
+      assert.match(quoted, /Inline reply to this earlier message: "Sent through the tool\."/);
+      const r2 = await postJson(s.base, '/api/messages', { text: 'and the parent', replyTo: stored });
+      assert.equal(r2.status, 202, JSON.stringify(r2.json));
+      await ev.wait((e) => e.event === 'run_end');
+    } finally {
+      ev.close();
+      await s.stop();
+    }
+  });
+
   test('tool calls are described for people', () => {
     assert.equal(describeCall('read_file', JSON.stringify({ file_path: 'src/app.ts' })), 'Read src/app.ts');
     assert.equal(describeCall('shell', JSON.stringify({ command: 'npm test' })), 'Ran `npm test`');

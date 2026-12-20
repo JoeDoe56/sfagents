@@ -134,7 +134,7 @@ export {
 export type { SectionEntry, SectionPage, SearchHit, SearchResult, FetchResult } from './conversation/sections.js';
 export { ConversationActions, conversationActions, ORGANIZE_GUIDANCE, SECTION_CHOICE_HELP, toolOutput } from './conversation/tools.js';
 export type { ConversationAccess } from './conversation/tools.js';
-export { AGENT_REACTIONS, ChatToolNames, chatEffectOf, chatEffects } from './conversation/chat-tools.js';
+export { AGENT_REACTIONS, ChatToolNames, chatEffectOf, chatEffects, chatMessage } from './conversation/chat-tools.js';
 export {
   buildWorkingContext,
   contextBreakdown,
