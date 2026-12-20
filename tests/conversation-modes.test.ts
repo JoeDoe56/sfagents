@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { AgentTerminateMode, buildWorkingContext, ConversationService, loadAgentTree, readConversation, type AgentNode } from '@sfagents/core';
+import { AgentTerminateMode, buildWorkingContext, ConversationService, loadAgentTree, readConversation, searchConversation, sectionEntries, type AgentNode } from '@sfagents/core';
 import { baseAgent, makeTempDir, writeAgent } from './helpers.js';
 
 const TARGET = { provider: 'openrouter', model: 'test/model' };
@@ -80,4 +80,29 @@ describe('temporary modes', () => {
     assert.throws(() => conv.startMode('fresh'), /already on/);
     assert.throws(() => conv.endMode('summary'), /needs text/);
   });
+});
+
+describe('aside and fresh stay out of the thread', () => {
+  // The records still hold them while the conversation is an append-only file (a kept aside shows in the chat);
+  // phase 1 (SQLite) and incognito (phase 3) remove them from disk. Here: no sections, no filing, no search hits.
+  for (const mode of ['aside', 'fresh'] as const) {
+    for (const resolution of ['discard', 'keep'] as const) {
+      test(`${mode} ended with ${resolution}: no sections, no filing, nothing in search`, () => {
+        const { conv, root } = setup();
+        exchange(conv, root, 'main-one', 'main-answer');
+        const sectionsBefore = sectionEntries(conv.state).map((s) => s.id).join(',');
+        conv.startMode(mode);
+        exchange(conv, root, `${mode}-secret`, `${mode}-secret-answer`);
+        // While the mode is on, its own messages can be found.
+        assert.ok(searchConversation(conv.state, `${mode}-secret`).total > 0, 'searchable inside the mode');
+        conv.endMode(resolution);
+        const inMode = conv.state.messages.filter((m) => m.mode);
+        assert.ok(inMode.length > 0);
+        assert.ok(inMode.every((m) => conv.state.sectionOf(m.id) === undefined), 'no mode message is filed in a section');
+        assert.equal(sectionEntries(conv.state).map((s) => s.id).join(','), sectionsBefore, 'no section created');
+        assert.equal(searchConversation(conv.state, `${mode}-secret`).total, 0, 'not found by search after the mode');
+        assert.equal(searchConversation(conv.state, 'main-one').total, 1);
+      });
+    }
+  }
 });

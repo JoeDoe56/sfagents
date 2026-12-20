@@ -368,6 +368,8 @@ export function searchConversation(
     if (options.signal?.aborted) throw new SectionOperationError('Search cancelled');
     const m = state.messages[i]!;
     const owner = m.role === 'tool' ? ownerOfToolResult(state, m) : m;
+    // What was said in a temporary mode is not part of the thread (unless merged), except in the mode that is on now.
+    if (owner && !state.countsAsMain(owner) && owner.mode !== state.activeMode?.id) continue;
     const section = owner ? state.sectionOf(owner.id) : undefined;
     if (scope && !(section ? scope.has(section) : scope.has(UNASSIGNED))) continue;
     scannedChars += m.content.length;
