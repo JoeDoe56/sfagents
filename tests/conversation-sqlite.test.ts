@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { ConversationDatabase, ConversationStorageError, InvalidOperationError, parseConversation, serializeConversation, type ConversationStore } from '@sfagents/core';
+import { ConversationDatabase, ConversationStorageError, FileConversationStore, InvalidOperationError, readConversation, parseConversation, serializeConversation, type ConversationStore } from '@sfagents/core';
 import { makeTempDir } from './helpers.js';
 
 const MAIN = { conversationKind: 'main' as const };
@@ -76,5 +76,30 @@ describe('SQLite conversation database', () => {
     assert.deepEqual(a.records('main').filter((r) => r.kind === 'message').length, 2);
     a.close();
     b.close();
+  });
+});
+
+describe('importing Markdown conversations', () => {
+  test('a Markdown conversation imports exactly, in one go; an existing thread or a bad header is refused', () => {
+    const dir = makeTempDir();
+    const file = path.join(dir, 'conversation.md');
+    const md = FileConversationStore.open(file, { header: MAIN });
+    appendUser(md, 'old one');
+    appendUser(md, 'old two\r\nwith CRLF');
+    md.close();
+    const { state } = readConversation(file);
+
+    const db = ConversationDatabase.open(path.join(dir, 'sfagents.db'));
+    db.importRecords('main', state.records);
+    assert.equal(JSON.stringify(db.records('main')), JSON.stringify(state.records));
+    const store = db.thread('main', MAIN);
+    assert.deepEqual(store.state.messages.map((m) => m.content), ['old one', 'old two\r\nwith CRLF']);
+    appendUser(store, 'new after import');
+    assert.equal(store.state.messages.length, 3);
+    store.close();
+    assert.throws(() => db.importRecords('main', state.records), /already exists/);
+    assert.throws(() => db.importRecords('other', state.records.slice(1)), /not a conversation header/);
+    assert.equal(db.hasThread('other'), false, 'nothing written for a refused import');
+    db.close();
   });
 });

@@ -162,9 +162,38 @@ export class ConversationDatabase {
 
   /** @internal Writes one record and its derived rows in one transaction. */
   write(thread: string, record: ConversationRecord): void {
+    this.transaction(() => this.writeRow(thread, record));
+  }
+
+  /**
+   * One-time import of a whole Markdown conversation (or thread file) into a
+   * new thread, in one transaction. The records are validated by rebuilding
+   * their state first, so a damaged file is refused and nothing is written.
+   */
+  importRecords(thread: string, records: readonly ConversationRecord[]): void {
+    if (this.hasThread(thread)) throw new ConversationStorageError(`Thread ${thread} already exists`);
+    if (records[0]?.kind !== 'conversation') throw new ConversationStorageError(`Import into ${thread}: the first record is not a conversation header`);
+    ConversationState.from(records, records.map((r) => r.seq), `import ${thread}`);
+    this.transaction(() => {
+      for (const r of records) this.writeRow(thread, r);
+    });
+  }
+
+  private transaction(fn: () => void): void {
     const db = this.db;
     db.exec('BEGIN IMMEDIATE');
     try {
+      fn();
+      db.exec('COMMIT');
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private writeRow(thread: string, record: ConversationRecord): void {
+    const db = this.db;
+    {
       if (record.kind === 'conversation') {
         db.prepare('INSERT INTO threads (id, kind, agent, run, parent_run, created, updated, next_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
           thread,
@@ -195,10 +224,6 @@ export class ConversationDatabase {
           m.content,
         );
       }
-      db.exec('COMMIT');
-    } catch (error) {
-      if (db.isTransaction) db.exec('ROLLBACK');
-      throw error;
     }
   }
 
