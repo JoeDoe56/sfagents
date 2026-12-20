@@ -650,7 +650,8 @@ export class AgentRuntime implements AgentMessenger {
       if (index) systemExtra = systemExtra ? `${systemExtra}\n\n${index}` : index;
     }
     // The agent's long-term memory goes right after the system prompt in every request.
-    const memory = memoryBlock(this.tree.dataDir, node.id);
+    // Incognito (a conversation with no file, kept in memory) neither reads nor writes it.
+    const memory = params.conversation?.file ? memoryBlock(this.tree.dataDir, node.id) : '';
     if (memory) systemExtra = systemExtra ? `${memory}\n\n${systemExtra}` : memory;
     const fullSystem = buildSystemPrompt(node, activeNames(), systemExtra, link, features(tools));
     const systemPrompt = params.stableSystem ? params.stableSystem({ base: buildSystemPrompt(node, activeNames(), undefined, link, features(tools)), full: fullSystem }) : fullSystem;
