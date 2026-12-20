@@ -374,7 +374,7 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
     parts.modelRow.el.hidden = models.length < 2;
     parts.modelRow.setValue(picked?.model ?? '');
     parts.modelRow.update({ accessory: models.length < 2 ? 'none' : 'menu', disabled: models.length < 2 });
-    parts.agentSection.setNote((sameAgent ? account?.model : null) ?? a?.model ?? '');
+    parts.agentSection.setNote(picked?.model ?? (sameAgent ? account?.model : null) ?? a?.model ?? '');
     parts.agentRow.setSubtitle(a?.description ?? '');
     const levels = levelsOf();
     const value = staged.reasoning && levels.includes(staged.reasoning) ? staged.reasoning : 'medium';
