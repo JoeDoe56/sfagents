@@ -78,6 +78,13 @@ function openDatabase(file: string): Database {
     );
     CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread, seq);
     CREATE TABLE IF NOT EXISTS model_lists (provider TEXT PRIMARY KEY, at INTEGER NOT NULL, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS plans (
+      thread TEXT PRIMARY KEY,
+      revision INTEGER NOT NULL,
+      plan TEXT,
+      none_reason TEXT,
+      updated TEXT NOT NULL
+    );
   `);
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get();
   if (!row) db.prepare("INSERT INTO meta (key, value) VALUES ('schema', ?)").run(String(SCHEMA_VERSION));
@@ -131,6 +138,27 @@ export class ConversationDatabase {
 
   putModelList(provider: string, at: number, json: string): void {
     this.db.prepare('INSERT INTO model_lists (provider, at, json) VALUES (?, ?, ?) ON CONFLICT(provider) DO UPDATE SET at = excluded.at, json = excluded.json').run(provider, at, json);
+  }
+
+  /** A thread's plan row: the revision, the active plan (JSON) or the reason none is needed. */
+  planRecord(thread: string): { revision: number; plan?: string; noneReason?: string; updated: string } | undefined {
+    const r = this.db.prepare('SELECT revision, plan, none_reason, updated FROM plans WHERE thread = ?').get(thread);
+    if (!r) return undefined;
+    return {
+      revision: Number(r['revision']),
+      ...(r['plan'] != null ? { plan: String(r['plan']) } : {}),
+      ...(r['none_reason'] != null ? { noneReason: String(r['none_reason']) } : {}),
+      updated: String(r['updated']),
+    };
+  }
+
+  /** @internal Replaces a thread's plan row in one write (see PlanStore). */
+  savePlanRecord(thread: string, rec: { revision: number; plan?: string; noneReason?: string; updated: string }): void {
+    this.db
+      .prepare(
+        'INSERT INTO plans (thread, revision, plan, none_reason, updated) VALUES (?, ?, ?, ?, ?) ON CONFLICT(thread) DO UPDATE SET revision = excluded.revision, plan = excluded.plan, none_reason = excluded.none_reason, updated = excluded.updated',
+      )
+      .run(thread, rec.revision, rec.plan ?? null, rec.noneReason ?? null, rec.updated);
   }
 
   hasThread(id: string): boolean {
