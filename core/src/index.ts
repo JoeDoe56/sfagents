@@ -59,7 +59,7 @@ export {
 export type { CodexConnection, CodexProviderOptions, CodexSignInResult } from './providers/codex.js';
 export { PlanUsageStore, planUsageText, toPercent, toEpochMs } from './providers/usage.js';
 export type { PlanUsage, UsageWindow } from './providers/usage.js';
-export { ClaudeSignIn, ClaudeSubscriptionProvider, CLAUDE_MODELS, CLAUDE_MODEL_ALIASES, claudeExecutable, claudePlanUsage, findAuthUrl, prepareClaudeRequest } from './providers/claude-subscription.js';
+export { ClaudeSignIn, ClaudeSubscriptionProvider, CLAUDE_MODELS, CLAUDE_MODEL_ALIASES, claudeExecutable, claudePlanUsage, claudeUsageResponse, readClaudeUsage, CLAUDE_USAGE_METHOD, findAuthUrl, prepareClaudeRequest } from './providers/claude-subscription.js';
 export { sfagentsHome, writeFileAtomic, readJsonFile } from './settings/home.js';
 export { AppSettings, SETTINGS, SettingsError, parseOrigin, parseSetting, settingSpec } from './settings/settings.js';
 export type { SettingSpec, SettingValue } from './settings/settings.js';

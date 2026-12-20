@@ -16,6 +16,9 @@ export interface UsageWindow {
 export interface PlanUsage {
   fiveHour?: UsageWindow;
   weekly?: UsageWindow;
+  /** Claude: the per-model weekly windows, as the Claude app shows them. */
+  weeklyOpus?: UsageWindow;
+  weeklySonnet?: UsageWindow;
   /** The plan's name as the provider reports it ("plus", "pro", "max"…). */
   plan?: string;
   /** Pay-as-you-go credits in US dollars (OpenRouter): spent, the limit and what is left when there is one, and today's spend. */
@@ -45,6 +48,8 @@ export function planUsageText(u: PlanUsage | undefined): string {
   const when = (ms?: number) => (ms ? ` (resets ${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC)` : '');
   if (u.fiveHour) parts.push(`5 hours ${Math.round(u.fiveHour.usedPercent)}%${when(u.fiveHour.resetsAt)}`);
   if (u.weekly) parts.push(`week ${Math.round(u.weekly.usedPercent)}%${when(u.weekly.resetsAt)}`);
+  if (u.weeklyOpus) parts.push(`week Opus ${Math.round(u.weeklyOpus.usedPercent)}%`);
+  if (u.weeklySonnet) parts.push(`week Sonnet ${Math.round(u.weeklySonnet.usedPercent)}%`);
   if (u.credits) parts.push(`credits $${u.credits.used.toFixed(2)} spent${u.credits.limit !== undefined ? ` of $${u.credits.limit.toFixed(2)}` : ''}${u.credits.today !== undefined ? `, $${u.credits.today.toFixed(2)} today` : ''}`);
   if (u.limitReached) parts.push('limit reached');
   return parts.join(' · ') || 'nothing reported';
@@ -60,7 +65,13 @@ export class PlanUsageStore {
     if (!v) return undefined;
     const now = Date.now();
     const fresh = (w?: UsageWindow) => (w?.resetsAt && w.resetsAt <= now ? { ...w, usedPercent: 0, resetsAt: undefined } : w);
-    return { ...v, fiveHour: fresh(v.fiveHour), weekly: fresh(v.weekly) };
+    return {
+      ...v,
+      fiveHour: fresh(v.fiveHour),
+      weekly: fresh(v.weekly),
+      ...(v.weeklyOpus ? { weeklyOpus: fresh(v.weeklyOpus) } : {}),
+      ...(v.weeklySonnet ? { weeklySonnet: fresh(v.weeklySonnet) } : {}),
+    };
   }
 
   /** Merges a report: windows it leaves out keep their last values. */

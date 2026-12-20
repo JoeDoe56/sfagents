@@ -1791,7 +1791,7 @@ export class WebServer {
     let error: string | undefined;
     const known = this.usage.get(record.id);
     const last = this.usageRead.get(record.id);
-    if ((record.kind === 'openai' || record.kind === 'openrouter') && this.providerFactory.readPlanUsage && (refresh || !known || Date.now() - known.updated > 60_000) && !(last && Date.now() - last.at < 15_000 && !refresh)) {
+    if ((record.kind === 'openai' || record.kind === 'openrouter' || record.kind === 'anthropic') && this.providerFactory.readPlanUsage && (refresh || !known || Date.now() - known.updated > 60_000) && !(last && Date.now() - last.at < 15_000 && !refresh)) {
       const pending = last?.pending ?? this.providerFactory.readPlanUsage(record);
       this.usageRead.set(record.id, { at: Date.now(), pending });
       try {

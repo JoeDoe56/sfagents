@@ -424,6 +424,66 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
     this.configDir = ensureDir(stateDir);
   }
 
+  /** The query of the request in progress, if any: plan usage is read from it. */
+  private activeQuery: any = null;
+
+  /**
+   * Plan usage read directly from claude.ai's usage endpoint (the data behind
+   * Claude Code's /usage and the Claude app), through the SDK. During a request
+   * it asks the running query; otherwise it opens a small idle SDK session that
+   * sends no prompt (no model call, no usage) and asks that.
+   */
+  async readPlanUsage(): Promise<PlanUsage | undefined> {
+    const key = this.options.usageKey ?? this.id;
+    if (this.activeQuery) {
+      const u = await readClaudeUsage(this.activeQuery).catch(() => undefined);
+      if (u) return this.options.usage ? this.options.usage.update(key, u) : { ...u, updated: Date.now() };
+    }
+    let sdk: any;
+    try {
+      sdk = this.options.sdk ?? (await import('@anthropic-ai/claude-agent-sdk'));
+    } catch (error) {
+      throw new ProviderError(`Claude support is not installed (${getErrorMessage(error)}). Reinstall SF Agents' dependencies.`, 503);
+    }
+    const token = await this.token();
+    const controller = new AbortController();
+    let release: () => void = () => {};
+    const idle = new Promise<void>((r) => (release = r));
+    // A prompt stream that never sends anything: the session stays idle until closed.
+    async function* prompt() {
+      await idle;
+    }
+    let query: any;
+    try {
+      query = sdk.query({
+        prompt: prompt(),
+        options: {
+          cwd: this.configDir,
+          env: claudeEnv(this.configDir, token),
+          pathToClaudeCodeExecutable: this.options.executable ?? claudeExecutable(),
+          abortController: controller,
+          settingSources: [],
+          strictMcpConfig: true,
+          tools: [],
+          persistSession: false,
+        },
+      });
+      const u = await withTimeout(readClaudeUsage(query), 20_000);
+      if (!u) return this.options.usage?.get(key);
+      return this.options.usage ? this.options.usage.update(key, u) : { ...u, updated: Date.now() };
+    } catch (error) {
+      throw new ProviderError(`Claude usage could not be read: ${getErrorMessage(error)}`, 502, true);
+    } finally {
+      release();
+      try {
+        query?.close?.();
+      } catch {
+        // already closed
+      }
+      controller.abort();
+    }
+  }
+
   /** A limit error marks the plan as at its limit in the usage bar. */
   private limited(error: ProviderError): ProviderError {
     if (error.status === 429 && this.options.usage) this.options.usage.update(this.options.usageKey ?? this.id, { limitReached: true });
@@ -521,6 +581,11 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
     yield { type: 'log', text: `Claude request: model ${prepared.model}, ${blocks.length} content blocks, ${prepared.tools.length} tools, system prompt ${prepared.systemPrompt.length} chars, transcript ${prepared.prompt.length} chars${prepared.effort ? `, effort ${prepared.effort}` : ''}` };
     try {
       query = sdk.query({ prompt: prompt(), options: sdkOptions });
+      this.activeQuery = query;
+      // Fresh plan numbers with every request, without waiting for them.
+      void readClaudeUsage(query)
+        .then((u) => u && this.options.usage?.update(this.options.usageKey ?? this.id, u))
+        .catch(() => undefined);
       for await (const message of query) {
         if (controller.signal.aborted) break;
         if (message.type === 'stream_event') {
@@ -588,6 +653,7 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
       if (controller.signal.reason instanceof ProviderError) throw withUsage(controller.signal.reason, usage);
       throw this.limited(classify(getErrorMessage(error), usage));
     } finally {
+      if (this.activeQuery === query) this.activeQuery = null;
       clearTimeout(timer);
       request.signal.removeEventListener('abort', abort);
       try {
@@ -695,6 +761,47 @@ function num(v: unknown): number {
 
 function withUsage(error: ProviderError, usage: TokenUsage | undefined): ProviderError {
   return usage && !error.usage ? new ProviderError(error.message, error.status, error.retryable, usage) : error;
+}
+
+/**
+ * The SDK's direct usage call. It is experimental and its name will change
+ * when it is stabilized, so it is looked up here only: a missing method
+ * returns undefined, and the rate-limit events stay the fallback. Check the
+ * name on every SDK update.
+ */
+export const CLAUDE_USAGE_METHOD = 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET';
+
+export async function readClaudeUsage(query: any): Promise<Partial<PlanUsage> | undefined> {
+  const fn = query?.[CLAUDE_USAGE_METHOD];
+  if (typeof fn !== 'function') return undefined;
+  return claudeUsageResponse(await fn.call(query, { skipBehaviors: true })) ?? undefined;
+}
+
+/** The direct usage answer to plan usage. Its utilization is always 0–100, so no fraction guess. */
+export function claudeUsageResponse(resp: any): Partial<PlanUsage> | null {
+  if (!resp || typeof resp !== 'object' || !resp.rate_limits_available || !resp.rate_limits) return null;
+  const win = (w: any): UsageWindow | undefined => {
+    if (!w || typeof w.utilization !== 'number' || !Number.isFinite(w.utilization)) return undefined;
+    const at = typeof w.resets_at === 'string' ? Date.parse(w.resets_at) : NaN;
+    return { usedPercent: toPercent(w.utilization, false), ...(Number.isFinite(at) ? { resetsAt: at } : {}) };
+  };
+  const r = resp.rate_limits;
+  const out: Partial<PlanUsage> = {
+    fiveHour: win(r.five_hour),
+    weekly: win(r.seven_day),
+    weeklyOpus: win(r.seven_day_opus),
+    weeklySonnet: win(r.seven_day_sonnet),
+    ...(typeof resp.subscription_type === 'string' ? { plan: resp.subscription_type } : {}),
+  };
+  for (const k of Object.keys(out) as Array<keyof PlanUsage>) if (out[k] === undefined) delete out[k];
+  if (!out.fiveHour && !out.weekly && !out.weeklyOpus && !out.weeklySonnet) return null;
+  out.limitReached = [out.fiveHour, out.weekly].some((w) => (w?.usedPercent ?? 0) >= 100);
+  return out;
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout;
+  return Promise.race([p, new Promise<T>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer in ${ms / 1000} s`)), ms)))]).finally(() => clearTimeout(timer));
 }
 
 function claudeWindow(utilization: unknown, resetsAt: unknown): UsageWindow | undefined {

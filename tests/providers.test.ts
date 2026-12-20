@@ -15,6 +15,8 @@ import {
   ProviderError,
   ProviderRegistry,
   claudePlanUsage,
+  claudeUsageResponse,
+  CLAUDE_USAGE_METHOD,
   codexDefaultAnswer,
   codexError,
   codexExecutable,
@@ -443,6 +445,54 @@ describe('prompt caching and usage', () => {
     assert.deepEqual(c.blocks.map((x) => x['type']), ['text', 'text', 'image', 'text']);
   });
 
+
+  test('Claude plan usage is read directly from the SDK usage call, with an idle session when no request runs', async () => {
+    const resets = '2026-12-20T03:00:00Z';
+    const answer = {
+      session: {},
+      subscription_type: 'max',
+      rate_limits_available: true,
+      rate_limits: { five_hour: { utilization: 0.5, resets_at: resets }, seven_day: { utilization: 42, resets_at: resets }, seven_day_opus: { utilization: 10, resets_at: null }, seven_day_sonnet: null },
+    };
+    // 0.5 is half a percent, not 50%: the direct call is always 0–100.
+    const u = claudeUsageResponse(answer)!;
+    assert.equal(u.fiveHour?.usedPercent, 0.5);
+    assert.equal(u.fiveHour?.resetsAt, Date.parse(resets));
+    assert.equal(u.weekly?.usedPercent, 42);
+    assert.equal(u.weeklyOpus?.usedPercent, 10);
+    assert.equal(u.weeklySonnet, undefined);
+    assert.equal(u.plan, 'max');
+    assert.equal(u.limitReached, false);
+    assert.equal(claudeUsageResponse({ rate_limits_available: false, rate_limits: null }), null);
+
+    let prompted = 0;
+    let closed = 0;
+    let opts: any;
+    const sdk = (withMethod: boolean) => ({
+      query: ({ prompt, options }: any) => {
+        opts = options;
+        // The prompt stream must not send anything (no model call).
+        void (async () => {
+          for await (const _ of prompt) prompted++;
+        })();
+        return { ...(withMethod ? { [CLAUDE_USAGE_METHOD]: async (o: any) => (o?.skipBehaviors ? answer : null) } : {}), close() { closed++; }, async *[Symbol.asyncIterator]() {} };
+      },
+    });
+    const store = new PlanUsageStore();
+    const p = new ClaudeSubscriptionProvider('Claude 1', async () => 'sk-ant-oat01-test', makeTempDir(), { sdk: sdk(true), executable: '/bin/true', usage: store, usageKey: 'c1' });
+    const read = await p.readPlanUsage();
+    assert.equal(read?.weekly?.usedPercent, 42);
+    assert.equal(store.get('c1')?.weeklyOpus?.usedPercent, 10);
+    assert.equal(opts.env.CLAUDE_CODE_OAUTH_TOKEN, 'sk-ant-oat01-test');
+    assert.equal(closed, 1, 'the idle session is closed');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(prompted, 0, 'no prompt was sent');
+
+    // An SDK without the method: nothing read, the last known numbers stay (rate-limit events remain the source).
+    store.update('c2', { weekly: { usedPercent: 7 } });
+    const old = new ClaudeSubscriptionProvider('Claude 2', async () => 't', makeTempDir(), { sdk: sdk(false), executable: '/bin/true', usage: store, usageKey: 'c2' });
+    assert.equal((await old.readPlanUsage())?.weekly?.usedPercent, 7);
+  });
 
   test('Claude: one API call per turn, usage from the stream including cache counters, usage kept on failure', async () => {
     let made = 0;
