@@ -156,23 +156,26 @@ export function openAddModel(o) {
         const sub = [m.name && m.name !== m.id ? m.name : '', m.contextLength ? contextText(m.contextLength) : '', has ? 'Already added' : ''].filter(Boolean).join(' · ');
         return createRow({ title: m.id, wrap: true, subtitle: sub || undefined, disabled: has, onTap: has ? undefined : () => add(p.name, m.id) });
       });
-      listHost.replaceChildren(...(rows.length ? [createSection({ rows }).el] : []));
+      listHost.replaceChildren(...(rows.length ? [createSection({ rows }).el] : []), typedSection('Or type a model id.'));
       view.refresh();
+    }
+
+    /** A typed model id, for a provider whose list is shown or missing. */
+    function typedSection(note) {
+      return createSection({
+        rows: [
+          createRow({ title: 'Model', wrap: true, input: { value: '', placeholder: 'model id', autocomplete: 'off', onInput: (v) => (typed = v) } }),
+          createRow({ title: 'Add Model', icon: 'plus.circle.fill', tintTitle: true, onTap: () => add(p.name, typed.trim()) }),
+        ],
+        note,
+      }).el;
     }
 
     function showManual(error) {
       field.el.hidden = true;
       listHost.replaceChildren();
       status.textContent = error ?? '';
-      manualHost.replaceChildren(
-        createSection({
-          rows: [
-            createRow({ title: 'Model', wrap: true, input: { value: '', placeholder: 'model id', autocomplete: 'off', onInput: (v) => (typed = v) } }),
-            createRow({ title: 'Add Model', icon: 'plus.circle.fill', tintTitle: true, onTap: () => add(p.name, typed.trim()) }),
-          ],
-          note: `${p.name} has no model list SF Agents can reach, so type the model’s name.`,
-        }).el,
-      );
+      manualHost.replaceChildren(typedSection(`${p.name} has no model list SF Agents can reach, so type the model’s name.`));
       manualHost.hidden = false;
       view.refresh();
     }
