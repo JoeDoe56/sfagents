@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { ConversationDatabase, ConversationService, MemorySecretStore, ProviderRegistry, ensureProject, loadAgentTree, parseSetting } from '@sfagents/core';
+import { ConversationDatabase, ConversationService, MemorySecretStore, ProviderRegistry, chatMessage, ensureProject, loadAgentTree, parseSetting } from '@sfagents/core';
 import { WebServer, Up2kStore, up2kChunkSize, chunkHash, describeCall, parsePublicOrigin } from '@sfagents/web';
 import { NO_CONTAINER_TESTS, baseAgent, CLI_ENTRY, REPO_ROOT, lastToolContent, makeTempDir, scriptedFactory, stdioServerConfig, writeJson, type Script, writeAgent, mcpCall } from './helpers.js';
 
@@ -773,6 +773,14 @@ describe('web server', () => {
       assert.equal(sent.replyable, true, 'a message-tool send can be replied to');
       assert.ok(!items.some((i) => i.text === 'Bad send.'), 'a failed send is not shown, so it has no Reply');
       assert.ok(items.filter((i) => i.kind === 'activity').every((i) => i.replyable === undefined), 'tool calls are not replyable');
+      // The server refuses a reply to what is not shown: a failed send, and its tool result.
+      const state = s.conversation.state;
+      const owner = [...state.messages].reverse().find((m) => m.role === 'assistant' && m.toolCalls?.some((c) => c.arguments.includes('Bad send.')))!;
+      const badCall = owner.toolCalls!.find((c) => c.arguments.includes('Bad send.'))!;
+      assert.equal(chatMessage(state, `${owner.id}:${badCall.id}`), undefined, 'a failed send is refused as a reply target');
+      const result = state.messages.find((m) => m.role === 'tool' && m.callId === badCall.id)!;
+      assert.equal(chatMessage(state, result.id), undefined, 'a tool result is refused as a reply target');
+      assert.ok(chatMessage(state, `${owner.id}:${owner.toolCalls![0]!.id}`), 'the good send is accepted');
     } finally {
       ev.close();
       await s.stop();
