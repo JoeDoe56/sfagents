@@ -42,7 +42,7 @@ import {
   type AttachmentRef,
   type ConfirmationDecision,
   type ConfirmationRequest,
-  type ConversationService,
+  ConversationService,
   type ProviderFactory,
   type RuntimeEvent,
   type ViewSource,
@@ -365,10 +365,62 @@ function readJson(req: IncomingMessage): Promise<unknown> {
   });
 }
 
+/**
+ * One conversation with the person: the main one (the default agent's) or an
+ * agent's own. Each has its own session, run, waiting messages and receipts,
+ * so one agent can keep working while the person talks to another.
+ */
+interface AgentChat {
+  agent: string;
+  conversation: ConversationService;
+  session: AgentSession;
+  live?: LiveRun;
+  pending: PendingInput[];
+  inputWaiters: Array<() => void>;
+  runPromise?: Promise<void>;
+  /** When the agent picked up the last message (the "Read" receipt). */
+  read: { id: string; time: string } | null;
+  /** The agent message the person has seen. */
+  seen: { id: string; time: string } | null;
+  /** The person's reactions to this conversation's messages. */
+  reactions: ReactionStore;
+}
+
 export class WebServer {
   private readonly runtime: AgentRuntime;
-  private readonly session: AgentSession;
-  private readonly conversation: ConversationService;
+  /** The conversations with the person, by agent; `chat` is the one the pages show. */
+  private readonly chats = new Map<string, AgentChat>();
+  private chat!: AgentChat;
+  private get session(): AgentSession {
+    return this.chat.session;
+  }
+  private get conversation(): ConversationService {
+    return this.chat.conversation;
+  }
+  private get live(): LiveRun | undefined {
+    return this.chat.live;
+  }
+  private set live(v: LiveRun | undefined) {
+    this.chat.live = v;
+  }
+  private get pending(): PendingInput[] {
+    return this.chat.pending;
+  }
+  private set pending(v: PendingInput[]) {
+    this.chat.pending = v;
+  }
+  private get read(): { id: string; time: string } | null {
+    return this.chat.read;
+  }
+  private set read(v: { id: string; time: string } | null) {
+    this.chat.read = v;
+  }
+  private get seen(): { id: string; time: string } | null {
+    return this.chat.seen;
+  }
+  private set seen(v: { id: string; time: string } | null) {
+    this.chat.seen = v;
+  }
   private readonly server: http.Server;
   private readonly up2k: Up2kStore;
   private readonly clients = new Set<ServerResponse>();
@@ -387,21 +439,14 @@ export class WebServer {
   private workspacesBusy: Promise<WorkspaceInfo[]> | undefined;
   /** In-process clients (the terminal interface): every event the pages get, as it is sent. */
   private readonly listeners = new Set<(event: string, data: unknown) => void>();
-  /** When the agent picked up the last message (the "Read" receipt), the same on every page. */
-  private read: { id: string; time: string } | null = null;
-  /** Messages sent while the agent worked, oldest first. */
-  private pending: PendingInput[] = [];
-  private inputWaiters: Array<() => void> = [];
-  /** When the person last used a page or the terminal, and the agent message they have seen. */
+  /** When the person last used a page or the terminal. */
   private lastActivity = 0;
-  private seen: { id: string; time: string } | null = null;
   /** The agent (and model) that replied before the person switched; told to the next run. */
   private switchFrom: SwitchSide | null = null;
   private closing = false;
   private folderDialog?: AbortController;
   readonly logs: LogBook;
   private readonly approvals = new Map<string, PendingApproval>();
-  private live: LiveRun | undefined;
   /** The steps of recent runs, by chat id: what each call asked for and what came back (GET /api/activity). */
   private readonly calls = new Map<string, { name: string; args: Record<string, unknown>; agentPath: readonly string[]; callId: string; display?: string; status?: string }>();
   private artifactSignature = '';
@@ -414,7 +459,6 @@ export class WebServer {
   private readonly host: string;
   /** The public origins, by the Host header a proxy passes for each. */
   private readonly publicOrigins = new Map<string, string>();
-  private runPromise: Promise<void> | undefined;
   private readonly system: SystemMonitor;
   private readonly files: FileService;
   private readonly performance: PerformanceMonitor;
@@ -422,7 +466,9 @@ export class WebServer {
   private readonly startedAt = Date.now();
   private cpuMark = { at: Date.now(), usage: process.cpuUsage() };
   private readonly agentSettings: AgentSettingsStore;
-  private readonly reactions: ReactionStore;
+  private get reactions(): ReactionStore {
+    return this.chat.reactions;
+  }
   private readonly sharedView: SharedViewStore;
   private readonly windows = new ModelWindows();
   readonly registry: ProviderRegistry;
@@ -449,7 +495,6 @@ export class WebServer {
 
   constructor(private readonly options: WebServerOptions) {
     if (!options.conversation.dir || !options.conversation.file) throw new Error('The web interface needs a persistent conversation.');
-    this.conversation = options.conversation;
     this.port = options.port ?? DEFAULT_PORT;
     this.host = options.host ?? DEFAULT_HOST;
     for (const o of [...(options.publicOrigin === undefined ? [] : [options.publicOrigin]), ...(options.publicOrigins ?? [])]) {
@@ -557,12 +602,10 @@ export class WebServer {
       web: new BrightDataWeb(() => this.registry.webKey()),
       git: options.git ?? defaultGitWorkspaces({ onChange: () => this.workspacesChanged() }),
     });
-    this.session = this.runtime.createSession();
+    this.chat = this.newChat(this.runtime.tree.root.id, options.conversation, this.runtime.createSession());
+    this.chats.set(this.chat.agent, this.chat);
     this.agentSettings = new AgentSettingsStore(options.conversation.dir);
-    this.reactions = new ReactionStore(options.conversation.dir);
     this.sharedView = new SharedViewStore(options.conversation.dir);
-    const seen = readJsonFile<{ id?: unknown; time?: unknown }>(path.join(options.conversation.dir, 'web-seen.json'), {});
-    if (typeof seen.id === 'string' && typeof seen.time === 'string') this.seen = { id: seen.id, time: seen.time };
     for (const [agent, provider] of Object.entries(this.agentSettings.get().accounts ?? {})) this.accounts.set(agent, provider);
     this.accounts.onChange((agent, provider) => {
       const settings = this.agentSettings.get();
@@ -691,9 +734,12 @@ export class WebServer {
     clearTimeout(this.workspacesTimer);
     await this.system.close();
     this.processes.close();
-    this.live?.controller.abort(new Error('server stopping'));
+    for (const chat of this.chats.values()) {
+      chat.pending = [];
+      chat.live?.controller.abort(new Error('server stopping'));
+    }
     for (const a of this.approvals.values()) a.resolve('deny');
-    await this.runPromise?.catch(() => undefined);
+    for (const chat of this.chats.values()) await chat.runPromise?.catch(() => undefined);
     for (const c of this.clients) c.end();
     this.clients.clear();
     this.terminals.dispose();
@@ -710,6 +756,12 @@ export class WebServer {
     this.projectWatcher?.close();
     this.terminals.dispose();
     await this.runtime.dispose();
+    // Agents' own conversations were opened here; the main one belongs to the caller.
+    for (const chat of this.chats.values()) {
+      if (chat.conversation === this.options.conversation) continue;
+      this.runtime.releaseAgentSession(chat.conversation);
+      chat.conversation.close();
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1701,10 +1753,53 @@ export class WebServer {
 
   /** Hands the conversation to `name`, with the reasoning effort chosen for it. */
   private selectAgent(name: string, save = true): void {
-    this.session.setAgent(name);
+    const before = this.chat;
+    this.chat = this.chatFor(name);
+    if (this.session.node.id !== name && !this.session.running) this.session.setAgent(name);
     const settings = this.agentSettings.get();
     this.session.reasoning = settings.efforts?.[name];
     if (save && settings.agent !== name) this.agentSettings.set({ ...settings, agent: name });
+    // Another conversation: the pages show it from the start.
+    if (before !== this.chat && this.clients.size + this.listeners.size) this.publishState();
+  }
+
+  private newChat(agent: string, conversation: ConversationService, session: AgentSession): AgentChat {
+    const seen = readJsonFile<{ id?: unknown; time?: unknown }>(path.join(conversation.dir!, 'web-seen.json'), {});
+    return {
+      agent,
+      conversation,
+      session,
+      pending: [],
+      inputWaiters: [],
+      read: null,
+      seen: typeof seen.id === 'string' && typeof seen.time === 'string' ? { id: seen.id, time: seen.time } : null,
+      reactions: new ReactionStore(conversation.dir!),
+    };
+  }
+
+  /**
+   * The conversation with `agent`: the main one for the default agent, else
+   * the agent's own (opened on first use and kept, so its run goes on while
+   * the person talks to another agent). Without the conversation database
+   * every agent shares the main conversation, as before.
+   */
+  private chatFor(agent: string): AgentChat {
+    const main = this.chats.get(this.runtime.tree.root.id)!;
+    const db = this.options.conversation.database;
+    if (agent === main.agent || !db) return main;
+    let chat = this.chats.get(agent);
+    if (!chat) {
+      const conversation = ConversationService.open(this.options.conversation.file!, { configDir: this.runtime.tree.configDir, database: db, agent });
+      chat = this.newChat(agent, conversation, this.runtime.createAgentSession(agent, conversation));
+      this.chats.set(agent, chat);
+    }
+    return chat;
+  }
+
+  /** Every page shows the conversation now selected (its messages, run and receipts). */
+  private publishState(): void {
+    this.broadcast('state', this.snapshot());
+    this.publishArtifacts();
   }
 
   private describeAgent(node: AgentNode) {
@@ -1836,7 +1931,7 @@ export class WebServer {
       live: this.live ? { id: this.live.id, segments: this.live.segments, ...(this.live.replyTo ? { replyTo: this.live.replyTo } : {}) } : null,
       reactions: this.reactions.all(),
       read: this.read,
-      pending: this.displayPending(),
+      pending: this.displayPending(this.chat),
       seen: this.seen,
       agentReactions: chatEffects(this.conversation.state).reactions,
       view: this.sharedView.get(),
@@ -1866,6 +1961,11 @@ export class WebServer {
 
   private broadcastRaw(text: string): void {
     for (const c of this.clients) c.write(text);
+  }
+
+  /** Sends a conversation's event to the pages only while they show that conversation. */
+  private broadcastFor(chat: AgentChat, event: string, data: unknown): void {
+    if (chat === this.chat) this.broadcast(event, data);
   }
 
   private broadcast(event: string, data: unknown): void {
@@ -2009,7 +2109,8 @@ export class WebServer {
     // A new agent first, so a reasoning effort in the same request is that agent's.
     if (body.agent !== undefined) {
       if (typeof body.agent !== 'string' || !this.runtime.tree.byId.has(body.agent)) throw new HttpError(400, `No agent named "${String(body.agent)}".`);
-      if (body.agent !== this.session.node.id && (this.session.running || this.live)) throw new HttpError(409, 'Wait for the current reply to finish before changing the agent.');
+      // Each agent has its own conversation (with the database): its reply goes on after a switch.
+      if (body.agent !== this.session.node.id && this.chatFor(body.agent) === this.chat && (this.session.running || this.live)) throw new HttpError(409, 'Wait for the current reply to finish before changing the agent.');
       const before = body.agent !== this.session.node.id ? this.switchSide() : undefined;
       this.selectAgent(body.agent);
       if (before) {
@@ -2652,48 +2753,48 @@ export class WebServer {
     if (text.length > MAX_MESSAGE_CHARS) throw new HttpError(413, `Messages are limited to ${MAX_MESSAGE_CHARS} characters.`);
     const target = this.replyTarget(replyTo);
     if (!text.trim() && attachments.length === 0) throw new HttpError(400, 'The message is empty.');
-    return this.deliver({ id: `q${randomBytes(6).toString('hex')}`, time: new Date().toISOString(), text, attachments, ...(target ? { replyTo: target } : {}), ...(from ? { from } : {}) });
+    return this.deliver(this.chat, { id: `q${randomBytes(6).toString('hex')}`, time: new Date().toISOString(), text, attachments, ...(target ? { replyTo: target } : {}), ...(from ? { from } : {}) });
   }
 
-  private deliver(p: PendingInput): string {
-    if (!this.live) return this.startRun(p);
+  private deliver(chat: AgentChat, p: PendingInput): string {
+    if (!chat.live) return this.startRun(chat, p);
     // Writing answers the questions the agent asked so far.
-    for (const seg of this.live.segments) if (seg.questions) seg.answered = true;
-    this.pending.push(p);
-    this.publishPending();
-    const wake = this.inputWaiters.splice(0);
+    for (const seg of chat.live.segments) if (seg.questions) seg.answered = true;
+    chat.pending.push(p);
+    this.publishPending(chat);
+    const wake = chat.inputWaiters.splice(0);
     wake.forEach((w) => w());
     return p.id;
   }
 
   /** Resolves when a message is waiting for the running agent (it asked the person something). */
-  private waitForInput(signal: AbortSignal): Promise<void> {
-    if (this.pending.length) return Promise.resolve();
+  private waitForInput(chat: AgentChat, signal: AbortSignal): Promise<void> {
+    if (chat.pending.length) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
       const done = () => {
         signal.removeEventListener('abort', onAbort);
         resolve();
       };
       const onAbort = () => {
-        this.inputWaiters = this.inputWaiters.filter((w) => w !== done);
+        chat.inputWaiters = chat.inputWaiters.filter((w) => w !== done);
         reject(Object.assign(new Error('Cancelled.'), { name: 'AbortError' }));
       };
       if (signal.aborted) return onAbort();
       signal.addEventListener('abort', onAbort, { once: true });
-      this.inputWaiters.push(done);
+      chat.inputWaiters.push(done);
     });
   }
 
   /** Messages waiting for the agent, as the pages show them (Delivered). */
-  private displayPending() {
-    const roots = replyRoots(this.conversation.state).messages;
-    return this.pending
+  private displayPending(chat: AgentChat) {
+    const roots = replyRoots(chat.conversation.state).messages;
+    return chat.pending
       .filter((p) => !p.event)
       .map((p) => ({ kind: 'user' as const, id: p.id, pending: true, time: p.time, text: p.text, attachments: p.attachments.map(displayAttachment), ...(p.replyTo ? { replyTo: roots.get(p.replyTo) ?? p.replyTo } : {}), ...(p.from ? { view: p.from.view } : {}) }));
   }
 
-  private publishPending(): void {
-    this.broadcast('pending', { pending: this.displayPending() });
+  private publishPending(chat: AgentChat): void {
+    this.broadcastFor(chat, 'pending', { pending: this.displayPending(chat) });
   }
 
   /** The person reacted to one of the agent's messages: the agent hears of it (it may answer, react or say nothing). */
@@ -2708,14 +2809,14 @@ export class WebServer {
     const content = emoji ? `[SF Agents] The person reacted ${emoji} to ${shown}: "${quote}"` : `[SF Agents] The person removed their reaction from ${shown}: "${quote}"`;
     // A reaction changed before the agent saw it replaces the earlier one.
     this.pending = this.pending.filter((p) => !(p.event === 'reaction' && p.target === id));
-    this.deliver({ id: `q${randomBytes(6).toString('hex')}`, time: new Date().toISOString(), text: content, attachments: [], event: 'reaction', target: id });
+    this.deliver(this.chat, { id: `q${randomBytes(6).toString('hex')}`, time: new Date().toISOString(), text: content, attachments: [], event: 'reaction', target: id });
   }
 
   /** Activity on a page or in the terminal: the person has seen the agent's latest message. */
   presence(): void {
     const now = new Date();
     this.lastActivity = now.getTime();
-    const last = this.lastAgentMessage();
+    const last = this.lastAgentMessage(this.chat);
     if (!last || this.seen?.id === last.id || new Date(last.time).getTime() > now.getTime()) return;
     this.seen = { id: last.id, time: now.toISOString() };
     try {
@@ -2727,8 +2828,8 @@ export class WebServer {
   }
 
   /** The agent's latest message to the person (a reply, or an inline reply). */
-  private lastAgentMessage(): { id: string; time: string } | undefined {
-    const state = this.conversation.state;
+  private lastAgentMessage(chat: AgentChat): { id: string; time: string } | undefined {
+    const state = chat.conversation.state;
     const inline = [...chatEffects(state).replies.keys()].pop();
     for (let i = state.messages.length - 1; i >= 0; i--) {
       const m = state.messages[i]!;
@@ -2752,20 +2853,20 @@ export class WebServer {
   }
 
   /** What the agent is told about its last reply: read, or only delivered. */
-  private receiptNote(): string | undefined {
-    const last = this.lastAgentMessage();
+  private receiptNote(chat: AgentChat): string | undefined {
+    const last = this.lastAgentMessage(chat);
     if (!last) return undefined;
     const at = (iso: string) => new Date(iso).toLocaleString('en-US', { hour: 'numeric', minute: '2-digit', month: 'short', day: 'numeric' });
-    return this.seen?.id === last.id
-      ? `<receipts>The person read your last message (${last.id}) at ${at(this.seen.time)}.</receipts>`
+    return chat.seen?.id === last.id
+      ? `<receipts>The person read your last message (${last.id}) at ${at(chat.seen.time)}.</receipts>`
       : `<receipts>Your last message (${last.id}) was delivered; the person has not read it yet.</receipts>`;
   }
 
-  private startRun(p: PendingInput): string {
+  private startRun(chat: AgentChat, p: PendingInput): string {
     const id = `w${randomBytes(6).toString('hex')}`;
     const live: LiveRun = { id, controller: new AbortController(), segments: [], taken: [] };
-    this.live = live;
-    const it = this.session.send(p.text, {
+    chat.live = live;
+    const it = chat.session.send(p.text, {
       signal: live.controller.signal,
       attachments: p.attachments,
       ...(p.replyTo ? { replyTo: p.replyTo } : {}),
@@ -2773,76 +2874,76 @@ export class WebServer {
       ...(p.from ? { from: p.from } : {}),
       // Messages sent meanwhile: the agent takes them between its steps.
       inbox: () => {
-        const taken = this.pending.splice(0);
+        const taken = chat.pending.splice(0);
         if (!taken.length) return [];
         live.taken.push(...taken);
-        this.publishPending();
+        this.publishPending(chat);
         return taken.map((t) => ({ content: t.text, attachments: t.attachments, ...(t.replyTo ? { replyTo: t.replyTo } : {}), ...(t.event ? { event: t.event } : {}), ...(t.from ? { from: t.from } : {}) }));
       },
       onInput: (record) => {
         const from = live.taken.shift();
         if (!record.event) {
-          this.broadcastUser(live.id, record, from?.id, live);
-          this.markRead(record.id);
+          this.broadcastUser(chat, live.id, record, from?.id, live);
+          this.markRead(chat, record.id);
         }
       },
-      note: () => [this.takeSwitchNote(), this.receiptNote()].filter(Boolean).join('\n') || undefined,
-      waitForInput: (signal) => this.waitForInput(signal),
+      note: () => [this.takeSwitchNote(), this.receiptNote(chat)].filter(Boolean).join('\n') || undefined,
+      waitForInput: (signal) => this.waitForInput(chat, signal),
     });
     // The generator records the user message synchronously on the first next().
     const first = it.next();
-    const stored = [...this.conversation.state.messages].reverse().find((m) => m.role === 'user');
+    const stored = [...chat.conversation.state.messages].reverse().find((m) => m.role === 'user');
     if (stored && !stored.event) {
       live.userId = stored.id;
-      const root = p.replyTo ? replyRoots(this.conversation.state).messages.get(stored.id) : undefined;
+      const root = p.replyTo ? replyRoots(chat.conversation.state).messages.get(stored.id) : undefined;
       if (root) live.replyTo = root;
-      this.broadcastUser(id, stored, p.id);
+      this.broadcastUser(chat, id, stored, p.id);
     } else live.read = true;
-    this.broadcast('run_start', { run: id, ...(live.replyTo ? { replyTo: live.replyTo } : {}) });
-    this.runPromise = (async () => {
+    this.broadcastFor(chat, 'run_start', { run: id, ...(live.replyTo ? { replyTo: live.replyTo } : {}) });
+    chat.runPromise = (async () => {
       let result: AgentRunResult | undefined;
       let failure: unknown;
       try {
         let next = await first;
         while (!next.done) {
-          this.onEvent(live, next.value);
+          this.onEvent(chat, live, next.value);
           next = await it.next();
         }
         result = next.value;
       } catch (error) {
         failure = error;
       }
-      this.live = undefined;
+      chat.live = undefined;
       this.git.allDone();
       this.publishArtifacts();
       this.publishThreads();
-      const { items, more } = displayItems(this.conversation.state);
-      this.broadcast('run_end', {
+      const { items, more } = displayItems(chat.conversation.state);
+      this.broadcastFor(chat, 'run_end', {
         run: id,
         status: result?.status ?? AgentTerminateMode.ERROR,
         error: failure ? getErrorMessage(failure) : result?.error,
         items,
         more,
-        sections: displaySections(this.conversation.state),
-        agentReactions: chatEffects(this.conversation.state).reactions,
+        sections: displaySections(chat.conversation.state),
+        agentReactions: chatEffects(chat.conversation.state).reactions,
       });
       this.sectionSignature = this.sectionsKey();
       this.refreshDiffs(0);
       // OpenRouter credits move with every reply; the context figures now reflect real counts.
       this.refreshMeters(this.registry.find(this.agentInfo().account)?.kind === 'openrouter');
       // What arrived after the agent's last step starts the next reply.
-      const next = this.pending.shift();
+      const next = chat.pending.shift();
       if (next && !this.closing) {
-        this.publishPending();
-        this.startRun(next);
-        await this.runPromise;
+        this.publishPending(chat);
+        this.startRun(chat, next);
+        await chat.runPromise;
       }
     })();
     return id;
   }
 
-  private broadcastUser(run: string, stored: MessageRecord, pendingId?: string, live?: LiveRun): void {
-    const root = stored.replyTo ? replyRoots(this.conversation.state).messages.get(stored.id) : undefined;
+  private broadcastUser(chat: AgentChat, run: string, stored: MessageRecord, pendingId?: string, live?: LiveRun): void {
+    const root = stored.replyTo ? replyRoots(chat.conversation.state).messages.get(stored.id) : undefined;
     const item: DisplayItem = { kind: 'user', id: stored.id, seq: stored.seq, time: stored.time, text: stored.content, attachments: (stored.attachments ?? []).map(displayAttachment), ...(root ? { replyTo: root } : {}), ...(stored.view ? { view: stored.view } : {}) };
     // Taken while the run works: it goes after the steps so far, and later steps come after it.
     let segment: LiveSegment | undefined;
@@ -2850,14 +2951,14 @@ export class WebServer {
       segment = { kind: 'user', id: `u${live.segments.length}`, text: stored.content, item };
       live.segments.push(segment);
     }
-    this.broadcast('user', { run, item, ...(segment ? { segment } : {}), ...(pendingId ? { pending: pendingId } : {}) });
+    this.broadcastFor(chat, 'user', { run, item, ...(segment ? { segment } : {}), ...(pendingId ? { pending: pendingId } : {}) });
   }
 
   /** The agent has the message: every page's receipt turns to Read at the same time. */
-  private markRead(id: string): void {
-    if (this.read?.id === id) return;
-    this.read = { id, time: new Date().toISOString() };
-    this.broadcast('read', this.read);
+  private markRead(chat: AgentChat, id: string): void {
+    if (chat.read?.id === id) return;
+    chat.read = { id, time: new Date().toISOString() };
+    this.broadcastFor(chat, 'read', chat.read);
   }
 
   /**
@@ -2933,8 +3034,8 @@ export class WebServer {
    * agent's message is stored before its calls run. The latest match wins,
    * since call ids can repeat across runs.
    */
-  private storedCallId(callId: string): string | undefined {
-    const messages = this.conversation.state.messages;
+  private storedCallId(chat: AgentChat, callId: string): string | undefined {
+    const messages = chat.conversation.state.messages;
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i]!;
       if (m.role === 'assistant' && m.toolCalls?.some((c) => c.id === callId)) return `${m.id}:${callId}`;
@@ -2942,11 +3043,11 @@ export class WebServer {
     return undefined;
   }
 
-  private onEvent(live: LiveRun, event: RuntimeEvent): void {
+  private onEvent(chat: AgentChat, live: LiveRun, event: RuntimeEvent): void {
     const root = event.agentPath.length === 1;
     if ((event.type === 'text' || event.type === 'tool_request') && !live.read) {
       live.read = true;
-      if (live.userId) this.markRead(live.userId);
+      if (live.userId) this.markRead(chat, live.userId);
     }
     switch (event.type) {
       case 'text': {
@@ -2956,7 +3057,7 @@ export class WebServer {
         const last = live.segments[live.segments.length - 1];
         if (last?.kind === 'text' && last.plain) last.text += event.text;
         else live.segments.push({ kind: 'text', id: `t${live.segments.length}`, text: event.text, plain: true });
-        this.broadcast('delta', { run: live.id, text: event.text, plain: true });
+        this.broadcastFor(chat, 'delta', { run: live.id, text: event.text, plain: true });
         return;
       }
       case 'tool_request': {
@@ -2966,14 +3067,14 @@ export class WebServer {
         const effect = root && event.name === 'message' ? chatEffectOf(event.name, JSON.stringify(event.args)) : undefined;
         if (effect && 'reply' in effect && effect.reply.text.trim()) {
           const id = `${event.agentPath.join('/')}:${event.callId}`;
-          const replyTo = replyRoots(this.conversation.state).messages.get(effect.reply.target) ?? effect.reply.target;
+          const replyTo = replyRoots(chat.conversation.state).messages.get(effect.reply.target) ?? effect.reply.target;
           const before: LiveSegment = { kind: 'activity', id: `${id}:before`, text: '', status: 'ok', hidden: true };
-          const msgId = this.storedCallId(event.callId);
+          const msgId = this.storedCallId(chat, event.callId);
           const text: LiveSegment = { kind: 'text', id: `${id}:reply`, text: effect.reply.text, replyTo, ...(msgId ? { msgId } : {}) };
           const step: LiveSegment = { kind: 'activity', id, text: 'Replied inline', status: 'running', hidden: true };
           for (const segment of [before, text, step]) {
             live.segments.push(segment);
-            this.broadcast('activity', { run: live.id, segment });
+            this.broadcastFor(chat, 'activity', { run: live.id, segment });
           }
           return;
         }
@@ -2984,15 +3085,15 @@ export class WebServer {
           const id = `${event.agentPath.join('/')}:${event.callId}`;
           const before: LiveSegment = { kind: 'activity', id: `${id}:before`, text: '', status: 'ok', hidden: true };
           live.segments.push(before);
-          this.broadcast('activity', { run: live.id, segment: before });
+          this.broadcastFor(chat, 'activity', { run: live.id, segment: before });
           if (said.text) {
-            const msgId = this.storedCallId(event.callId);
+            const msgId = this.storedCallId(chat, event.callId);
             live.segments.push({ kind: 'text', id: `t${live.segments.length}`, text: said.text, call: id, ...(msgId ? { msgId } : {}) });
-            this.broadcast('delta', { run: live.id, text: said.text, ...(msgId ? { msgId } : {}) });
+            this.broadcastFor(chat, 'delta', { run: live.id, text: said.text, ...(msgId ? { msgId } : {}) });
           }
           const step: LiveSegment = { kind: 'activity', id, text: 'Sent a message', status: 'running', hidden: true, ...(said.questions ? { questions: said.questions } : {}) };
           live.segments.push(step);
-          this.broadcast('activity', { run: live.id, segment: step });
+          this.broadcastFor(chat, 'activity', { run: live.id, segment: step });
           return;
         }
         const prefix = root ? '' : `${event.agentPath.slice(1).join(' › ')}: `;
@@ -3008,7 +3109,7 @@ export class WebServer {
         }
         if ((event.name === 'update_artifact' || event.name === 'create_artifact') && typeof event.args['id'] === 'string') seg.artifact = event.args['id'];
         live.segments.push(seg);
-        this.broadcast('activity', { run: live.id, segment: seg });
+        this.broadcastFor(chat, 'activity', { run: live.id, segment: seg });
         if (seg.thread) setTimeout(() => this.publishThreads(), 50);
         return;
       }
@@ -3023,7 +3124,7 @@ export class WebServer {
           const said = live.segments.find((s) => s.kind === 'text' && s.call === id);
           if (said) {
             said.hidden = true;
-            this.broadcast('segment_hidden', { run: live.id, id: said.id });
+            this.broadcastFor(chat, 'segment_hidden', { run: live.id, id: said.id });
           }
         }
         const call = this.calls.get(id);
@@ -3035,7 +3136,7 @@ export class WebServer {
           if (seg.artifact) artifact = seg.artifact;
           else {
             // The record this call wrote (an artifact, or an update when the file or app was shown before); call ids can repeat across runs.
-            const records = this.conversation.state.records;
+            const records = chat.conversation.state.records;
             for (let i = records.length - 1; i >= 0; i--) {
               const r = records[i]!;
               if (r.kind === 'artifact' && r.callId === event.callId) artifact = r.id;
@@ -3045,13 +3146,13 @@ export class WebServer {
           }
           if (artifact) seg.artifact = artifact;
         }
-        this.broadcast('activity_end', { run: live.id, id, status, ...(artifact ? { artifact } : {}) });
+        this.broadcastFor(chat, 'activity_end', { run: live.id, id, status, ...(artifact ? { artifact } : {}) });
         this.refreshDiffs();
         this.publishArtifacts();
         this.publishSections();
         if (event.name === 'message') this.publishThreads();
         // The agent's 👍 shows on the message at once (the result is recorded just after this event).
-        if (event.name === 'react_to_message' || event.name === 'message') setTimeout(() => this.broadcast('agent_reactions', { reactions: chatEffects(this.conversation.state).reactions }), 20);
+        if (event.name === 'react_to_message' || event.name === 'message') setTimeout(() => this.broadcastFor(chat, 'agent_reactions', { reactions: chatEffects(chat.conversation.state).reactions }), 20);
         return;
       }
       case 'agent_message': {
@@ -3061,12 +3162,12 @@ export class WebServer {
         const instance = Number(/^\[from [^,\]]*, thread (\d+)/.exec(event.text)?.[1] ?? 1);
         const seg: LiveSegment = { kind: 'activity', id: `mail:${live.segments.length}`, text: `${event.from}: ${text.replace(/\s+/g, ' ').slice(0, 80)}`, status: 'ok', agent: event.from, thread: threadKey(event.agentPath[0]!, event.from, instance) };
         live.segments.push(seg);
-        this.broadcast('activity', { run: live.id, segment: seg });
+        this.broadcastFor(chat, 'activity', { run: live.id, segment: seg });
         return;
       }
       case 'warning':
       case 'error':
-        if (root) this.broadcast('notice', { run: live.id, text: event.message, level: event.type });
+        if (root) this.broadcastFor(chat, 'notice', { run: live.id, text: event.message, level: event.type });
         return;
       default:
         return;
@@ -3102,6 +3203,6 @@ export class WebServer {
 
   /** Waits for the current run to finish (tests). */
   async idle(): Promise<void> {
-    await this.runPromise;
+    for (const chat of this.chats.values()) await chat.runPromise;
   }
 }

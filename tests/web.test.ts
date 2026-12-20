@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { ConversationService, MemorySecretStore, ProviderRegistry, ensureProject, loadAgentTree, parseSetting } from '@sfagents/core';
+import { ConversationDatabase, ConversationService, MemorySecretStore, ProviderRegistry, ensureProject, loadAgentTree, parseSetting } from '@sfagents/core';
 import { WebServer, Up2kStore, up2kChunkSize, chunkHash, describeCall, parsePublicOrigin } from '@sfagents/web';
 import { NO_CONTAINER_TESTS, baseAgent, CLI_ENTRY, REPO_ROOT, lastToolContent, makeTempDir, scriptedFactory, stdioServerConfig, writeJson, type Script, writeAgent, mcpCall } from './helpers.js';
 
@@ -970,6 +970,43 @@ describe('diff pills', () => {
       assert.equal((await request(s.base, '/api/diffs/000000000000')).status, 404);
     } finally {
       await s.stop();
+    }
+  });
+});
+
+describe('a conversation per agent in the web interface', () => {
+  test('switching agents mid-reply: the first keeps working, each conversation keeps its own messages', async () => {
+    const dir = project();
+    writeAgent(dir, baseAgent('bob'));
+    const tree = loadAgentTree(dir);
+    const state = path.join(dir, '.sfagents');
+    fs.mkdirSync(state, { recursive: true });
+    const db = ConversationDatabase.open(path.join(state, 'sfagents.db'));
+    const conversation = ConversationService.open(path.join(state, 'conversation.md'), { configDir: tree.configDir, database: db });
+    const script: Script = (_req, _n, agent) => (agent === 'bob' ? { text: 'bob here' } : { text: 'main done', delayMs: 800 });
+    const server = new WebServer({ tree, conversation, port: 0, providerFactory: scriptedFactory(script).factory, watchAgents: false, auth: false });
+    const base = (await server.start()).replace(/\/$/, '');
+    const texts = async () => (JSON.parse((await request(base, '/api/state')).body.toString()).items as Array<{ text?: string }>).map((i) => i.text);
+    try {
+      assert.equal((await postJson(base, '/api/messages', { text: 'hi main' })).status, 202);
+      const sw = await postJson(base, '/api/agent', { agent: 'bob' });
+      assert.equal(sw.status, 200, 'switching does not wait for the running reply');
+      let shown = await texts();
+      assert.ok(!shown.includes('hi main'), 'bob\'s conversation is shown, not main\'s');
+      assert.equal((await postJson(base, '/api/messages', { text: 'hi bob' })).status, 202);
+      await server.idle();
+      shown = await texts();
+      assert.ok(shown.includes('hi bob') && shown.includes('bob here'));
+      assert.ok(!shown.includes('main done'));
+      assert.equal((await postJson(base, '/api/agent', { agent: 'main' })).status, 200);
+      shown = await texts();
+      assert.ok(shown.includes('hi main') && shown.includes('main done'), 'main finished its reply meanwhile');
+      assert.ok(!shown.includes('hi bob'));
+      assert.deepEqual(db.threads().map((t) => t.id).sort(), ['agent/bob', 'main']);
+    } finally {
+      await server.close();
+      conversation.close();
+      db.close();
     }
   });
 });
