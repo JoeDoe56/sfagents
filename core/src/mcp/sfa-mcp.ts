@@ -19,7 +19,40 @@ export const MCP_USAGE = [
   '  sfa-mcp list <server>                the server\'s tools with descriptions and input schemas',
   '  sfa-mcp call <server> <tool> [json]  calls a tool; the arguments are a JSON object',
   '  sfa-mcp call <server> <tool> --stdin reads the JSON arguments from stdin (for long input)',
+  '  sfa-mcp call <server> <tool> --<arg> <value> ...  the same, with flags named by the tool\'s input schema',
 ].join('\n');
+
+type SchemaProp = { type?: string | string[] };
+
+/** Builds call arguments from `--name value` flags named by a tool's input schema. */
+export function argsFromFlags(flags: readonly string[], schema: Record<string, unknown>): { ok: true; params: Record<string, unknown> } | { ok: false; error: string } {
+  const props = (schema['properties'] ?? {}) as Record<string, SchemaProp>;
+  const params: Record<string, unknown> = {};
+  for (let i = 0; i < flags.length; i++) {
+    const a = flags[i]!;
+    if (!a.startsWith('--')) return { ok: false, error: `Unexpected argument "${a}". Give JSON as one quoted argument, or flags like --name value.` };
+    const name = a.slice(2);
+    const prop = Object.prototype.hasOwnProperty.call(props, name) ? props[name] : undefined;
+    if (!prop) return { ok: false, error: `Unknown flag --${name}. The options are: ${Object.keys(props).map((p) => `--${p}`).join(', ') || 'none'}.` };
+    const type = Array.isArray(prop.type) ? prop.type[0] : prop.type;
+    if (type === 'boolean') {
+      params[name] = true;
+      continue;
+    }
+    const value = flags[++i];
+    if (value === undefined) return { ok: false, error: `--${name} needs a value.` };
+    if (type === 'array') {
+      params[name] = [...((params[name] as unknown[] | undefined) ?? []), value];
+    } else if (type === 'number' || type === 'integer') {
+      const n = Number(value);
+      if (!Number.isFinite(n) || (type === 'integer' && !Number.isInteger(n))) return { ok: false, error: `--${name} must be a ${type} (got "${value}").` };
+      params[name] = n;
+    } else {
+      params[name] = value;
+    }
+  }
+  return { ok: true, params };
+}
 
 /** One MCP server an agent may use in this run. */
 export interface McpServerGrant {
@@ -114,9 +147,17 @@ async function call(grant: McpGrant, args: readonly string[], stdin: string | un
   if (!server || !tool) return { ok: false, error: MCP_USAGE };
   if (!grant.servers.has(server)) return { ok: false, error: `No MCP server "${server}" for this agent. Yours: ${[...grant.servers.keys()].join(', ') || 'none'}.` };
   const fromStdin = rest.includes('--stdin');
+  const flagArgs = rest.filter((a) => a !== '--stdin');
+  const useFlags = !fromStdin && flagArgs[0]?.startsWith('--') === true;
   const raw = fromStdin ? (stdin ?? '') : rest.join(' ');
   let params: Record<string, unknown> = {};
-  if (raw.trim()) {
+  if (useFlags) {
+    const found = (await toolsOf(grant, server)).find((t) => t.name === tool);
+    if (!found) return { ok: false, error: `${server} has no tool "${tool}" for this agent.` };
+    const built = argsFromFlags(flagArgs, found.inputSchema);
+    if (!built.ok) return { ok: false, error: `${built.error}\n${tool} input: ${JSON.stringify(found.inputSchema)}` };
+    params = built.params;
+  } else if (raw.trim()) {
     try {
       params = JSON.parse(raw) as Record<string, unknown>;
     } catch (error) {
