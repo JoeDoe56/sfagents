@@ -106,6 +106,7 @@ import type { LhmReader } from './lhm.js';
 import type { Privileges } from './privileges.js';
 import { runningVersion } from './version.js';
 import { ModelCatalog } from './model-catalog.js';
+import { Scheduler, ScheduleError, parseCron, type ScheduleRow } from '@sfagents/core';
 import { AgentSettingsStore, EFFORT_LEVELS, ModelWindows, parseEffort } from './agent-settings.js';
 import { describeApproval, describeCall, displayArtifact, displayAttachment, displayItems, displaySections, messageToUser, replyRoots, type DisplayApproval, type DisplayQuestion, type DisplayItem } from './display.js';
 import { switchNote, type SwitchSide } from './agent-switch.js';
@@ -179,6 +180,8 @@ export interface WebServerOptions {
   publicOrigins?: string[];
   /** Approve every tool call that would ask (sfagents web --yes). */
   approveAll?: boolean;
+  /** Called for each due scheduled task (the event queue hooks in here). */
+  onScheduleTick?: (schedule: ScheduleRow) => void;
   /** Tests inject a scripted provider. */
   providerFactory?: ProviderFactory;
   /** Providers added in Settings (default: the per-user list, with keys in the OS keyring). */
@@ -475,6 +478,9 @@ export class WebServer {
   private readonly windows = new ModelWindows();
   readonly registry: ProviderRegistry;
   private readonly modelCatalog: ModelCatalog;
+  /** Scheduled tasks (none without a conversation database). */
+  private readonly scheduler: Scheduler | undefined;
+  private readonly onScheduleTick: ((schedule: ScheduleRow) => void) | undefined;
   private projectWatcher: ProjectWatcher | undefined;
   private fileWatch: NodeJS.Timeout | undefined;
   private readonly apps: AppProxy;
@@ -588,6 +594,14 @@ export class WebServer {
       cache: db ? { get: (provider) => db.modelList(provider), put: (provider, at, json) => db.putModelList(provider, at, json) } : undefined,
       listModels: factory.listModels ? (record) => factory.listModels!(record) : undefined,
     });
+    this.onScheduleTick = options.onScheduleTick;
+    this.scheduler = options.conversation.database
+      ? new Scheduler({
+          database: options.conversation.database,
+          onTick: (schedule) => this.scheduleTick(schedule),
+          onError: (error) => this.log(`schedule: ${getErrorMessage(error)}`),
+        })
+      : undefined;
     this.usage.onChange((id, u) => {
       const record = this.registry.list().find((r) => r.id === id);
       this.log(`usage: ${record?.name ?? id}: ${planUsageText(u)}`);
@@ -666,6 +680,7 @@ export class WebServer {
   /** Starts listening; resolves with the URL to open. */
   async start(): Promise<string> {
     this.up2k.init();
+    this.scheduler?.start();
     await new Promise<void>((resolve, reject) => {
       const onError = (error: NodeJS.ErrnoException) => {
         this.server.off('listening', onListening);
@@ -734,12 +749,34 @@ export class WebServer {
     await dictation;
   }
 
+  /** A scheduled task is due: logged and broadcast, then handed to onScheduleTick. */
+  private scheduleTick(schedule: ScheduleRow): void {
+    this.log(`schedule ${schedule.id} for ${schedule.agent} is due (${schedule.cron})`);
+    this.broadcast('schedules', this.schedulesView());
+    this.onScheduleTick?.(schedule);
+  }
+
+  /** Every agent's scheduled tasks: grouped by agent, most frequent first within each. */
+  private schedulesView() {
+    const byAgent = new Map<string, Array<ScheduleRow & { ticksPerDay: number }>>();
+    for (const row of this.scheduler?.list() ?? []) {
+      const list = byAgent.get(row.agent) ?? [];
+      list.push({ ...row, ticksPerDay: parseCron(row.cron).ticksPerDay });
+      byAgent.set(row.agent, list);
+    }
+    const agents = [...byAgent.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([agent, schedules]) => ({ agent, schedules: schedules.sort((x, y) => y.ticksPerDay - x.ticksPerDay) }));
+    return { agents };
+  }
+
   async close(): Promise<void> {
     this.folderDialog?.abort();
     this.closing = true;
     this.pending = [];
     if (this.heartbeat) clearInterval(this.heartbeat);
     if (this.fileWatch) clearInterval(this.fileWatch);
+    this.scheduler?.stop();
     if (this.diffsPoll) clearInterval(this.diffsPoll);
     clearTimeout(this.diffsTimer);
     clearTimeout(this.workspacesTimer);
@@ -1194,6 +1231,24 @@ export class WebServer {
         const values = body['values'] as Record<string, unknown>;
         if ('containers.wslMemoryGb' in values) this.applyWslMemoryCap();
         return sendJson(res, 200, saved);
+      }
+      case 'GET schedules':
+        this.checkFetchSite(req);
+        return sendJson(res, 200, this.schedulesView());
+      case 'POST schedules': {
+        if (!this.scheduler) throw new HttpError(409, 'Scheduled tasks need the conversation database.');
+        const id = parts[1] ?? '';
+        const action = parts[2] ?? '';
+        try {
+          if (action === 'pause') this.scheduler.pause(id);
+          else if (action === 'resume') this.scheduler.resume(id);
+          else if (action === 'delete') this.scheduler.remove(id);
+          else throw new HttpError(404, 'Unknown schedule action.');
+        } catch (error) {
+          if (error instanceof ScheduleError) throw new HttpError(404, error.message);
+          throw error;
+        }
+        return sendJson(res, 200, this.schedulesView());
       }
       case 'GET models': {
         this.checkFetchSite(req);
