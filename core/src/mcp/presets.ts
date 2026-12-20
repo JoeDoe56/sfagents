@@ -15,7 +15,7 @@ export interface McpPreset {
   network: 'off' | 'pkg' | 'on';
 }
 
-const BRIGHT_DATA_TOOLS = ['search_engine', 'search_engine_batch', 'scrape_as_markdown', 'scrape_batch'];
+const BRIGHT_DATA_TOOLS = ['search_engine', 'search_engine_batch', 'web_fetch', 'scrape_batch'];
 
 export const MCP_PRESETS: readonly McpPreset[] = Object.freeze([
   {

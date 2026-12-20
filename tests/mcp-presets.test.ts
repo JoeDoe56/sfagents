@@ -8,5 +8,5 @@ test('the Bright Data preset is an HTTP server on network level "on" with its fo
   assert.equal(bd.network, 'on');
   const url = bd.server.httpUrl ?? '';
   assert.ok(url.startsWith('https://mcp.brightdata.com/mcp?token=${keyring:web:brightdata}&tools='), url);
-  assert.match(url, /scrape_as_markdown/);
+  assert.match(url, /web_fetch/);
 });

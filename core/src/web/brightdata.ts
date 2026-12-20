@@ -47,7 +47,7 @@ export interface WebAccess {
 }
 
 export const BRIGHT_DATA_MCP_URL = 'https://mcp.brightdata.com/mcp';
-const TOOLS = ['search_engine', 'search_engine_batch', 'scrape_as_markdown', 'scrape_batch'];
+const TOOLS = ['search_engine', 'search_engine_batch', 'web_fetch', 'scrape_batch'];
 const CONNECT_TIMEOUT_MS = 30_000;
 
 export class WebAccessError extends Error {}
@@ -179,7 +179,7 @@ export class BrightDataWeb implements WebAccess {
           ? ['search_engine', searchArgs(req.searches[0]!)]
           : ['search_engine_batch', { queries: req.searches.map(searchArgs) }]
         : req.urls.length === 1
-          ? ['scrape_as_markdown', { url: req.urls[0], format: req.format }]
+          ? ['web_fetch', { url: req.urls[0], format: req.format }]
           : ['scrape_batch', { urls: req.urls, format: req.format }];
     let result;
     try {
