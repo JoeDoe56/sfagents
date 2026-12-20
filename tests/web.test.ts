@@ -7,6 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { ConversationDatabase, ConversationService, MemorySecretStore, ProviderRegistry, chatMessage, ensureProject, loadAgentTree, parseSetting } from '@sfagents/core';
+import { displayItems } from '@sfagents/web';
 import { WebServer, Up2kStore, up2kChunkSize, chunkHash, describeCall, parsePublicOrigin } from '@sfagents/web';
 import { NO_CONTAINER_TESTS, baseAgent, CLI_ENTRY, REPO_ROOT, lastToolContent, makeTempDir, scriptedFactory, stdioServerConfig, writeJson, type Script, writeAgent, mcpCall } from './helpers.js';
 
@@ -781,6 +782,13 @@ describe('web server', () => {
       const result = state.messages.find((m) => m.role === 'tool' && m.callId === badCall.id)!;
       assert.equal(chatMessage(state, result.id), undefined, 'a tool result is refused as a reply target');
       assert.ok(chatMessage(state, `${owner.id}:${owner.toolCalls![0]!.id}`), 'the good send is accepted');
+      // A send with no tool result (its outcome unknown) is shown, but the server refuses a reply to it.
+      const orphanRun = 'r-orphan';
+      s.conversation.main.append({ kind: 'message', id: `m${state.nextSeq}`, run: orphanRun, role: 'assistant', agent: 'main', content: '', toolCalls: [{ id: 'c-orphan', name: 'message', arguments: JSON.stringify({ action: 'send', to: 'user', text: 'No result yet.' }) }] });
+      const orphan = state.messages[state.messages.length - 1]!;
+      const orphanItem = (displayItems(state).items as Array<{ id: string; kind: string; replyable?: boolean }>).find((i) => i.id === `${orphan.id}:c-orphan`);
+      assert.ok(orphanItem, 'the unfinished send is shown');
+      assert.equal(orphanItem!.replyable, false, 'a send with no result is not replyable');
     } finally {
       ev.close();
       await s.stop();
