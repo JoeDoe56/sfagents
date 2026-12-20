@@ -16,10 +16,8 @@
  * next use after a transport closes, and no automatic replay of tool calls.
  */
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { Client, StreamableHTTPClientTransport, type Transport } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import fs from 'node:fs';
 import {
   resolveServerConfig,
@@ -226,7 +224,7 @@ export class McpManager {
     const cfg = this.config.servers[server];
     const conn = await this.connection(server);
     if (conn.closed) throw new Error(`MCP server "${server}" connection is closed`);
-    const result = await conn.client.callTool({ name: tool, arguments: args }, undefined, {
+    const result = await conn.client.callTool({ name: tool, arguments: args }, {
       signal,
       timeout: cfg?.timeout ?? DEFAULT_MCP_REQUEST_TIMEOUT_MS,
     });

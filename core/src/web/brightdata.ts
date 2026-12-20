@@ -7,8 +7,7 @@
  * containers reach them only through `sfa-web`.
  */
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { getErrorMessage } from '../utils/errors.js';
 
 export const WEB_FORMATS = ['markdown', 'html', 'text', 'ld_json'] as const;
@@ -183,7 +182,7 @@ export class BrightDataWeb implements WebAccess {
           : ['scrape_batch', { urls: req.urls, format: req.format }];
     let result;
     try {
-      result = await client.callTool({ name, arguments: args }, undefined, { signal });
+      result = await client.callTool({ name, arguments: args }, { signal });
     } catch (error) {
       throw new WebAccessError(`Bright Data ${name} failed: ${hideKey(getErrorMessage(error), key)}`);
     }
