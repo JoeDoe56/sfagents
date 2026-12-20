@@ -104,6 +104,7 @@ import { ProcessError, ProcessMonitor } from './processes.js';
 import type { LhmReader } from './lhm.js';
 import type { Privileges } from './privileges.js';
 import { runningVersion } from './version.js';
+import { ModelCatalog } from './model-catalog.js';
 import { AgentSettingsStore, EFFORT_LEVELS, ModelWindows, parseEffort } from './agent-settings.js';
 import { describeApproval, describeCall, displayArtifact, displayAttachment, displayItems, displaySections, messageToUser, replyRoots, type DisplayApproval, type DisplayQuestion, type DisplayItem } from './display.js';
 import { switchNote, type SwitchSide } from './agent-switch.js';
@@ -472,6 +473,7 @@ export class WebServer {
   private readonly sharedView: SharedViewStore;
   private readonly windows = new ModelWindows();
   readonly registry: ProviderRegistry;
+  private readonly modelCatalog: ModelCatalog;
   private projectWatcher: ProjectWatcher | undefined;
   private fileWatch: NodeJS.Timeout | undefined;
   private readonly apps: AppProxy;
@@ -576,6 +578,12 @@ export class WebServer {
       log: (line) => this.log(line),
     });
     this.accounts = options.accounts ?? new AccountState();
+    // Model lists are kept in the conversation database when there is one (a day each).
+    const db = options.conversation.database;
+    this.modelCatalog = new ModelCatalog({
+      registry: this.registry,
+      cache: db ? { get: (provider) => db.modelList(provider), put: (provider, at, json) => db.putModelList(provider, at, json) } : undefined,
+    });
     this.providerFactory = options.providerFactory ?? createDefaultProviderFactory({ registry: this.registry, accounts: this.accounts, usage: this.usage });
     this.usage.onChange((id, u) => {
       const record = this.registry.list().find((r) => r.id === id);
@@ -1183,6 +1191,16 @@ export class WebServer {
         const values = body['values'] as Record<string, unknown>;
         if ('containers.wslMemoryGb' in values) this.applyWslMemoryCap();
         return sendJson(res, 200, saved);
+      }
+      case 'GET models': {
+        this.checkFetchSite(req);
+        const provider = url.searchParams.get('provider') ?? '';
+        if (!this.registry.find(provider)) throw new HttpError(404, `No provider named "${provider}".`);
+        return sendJson(
+          res,
+          200,
+          await this.modelCatalog.page(provider, { q: url.searchParams.get('q'), cursor: url.searchParams.get('cursor'), limit: url.searchParams.get('limit') }),
+        );
       }
       case 'GET providers':
         this.checkFetchSite(req);

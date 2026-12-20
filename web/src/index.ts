@@ -34,6 +34,8 @@ export { ProcessMonitor, ProcessError, parseProcStat, parsePs, parseEtime, parse
 export type { ProcessRow, ProcessDetail, ServiceRow, StartupRow } from './processes.js';
 export { PowerShell } from './powershell.js';
 export { AgentSettingsStore, EFFORT_LEVELS, ModelWindows, parseEffort } from './agent-settings.js';
+export { ModelCatalog, MODEL_LIST_TTL_MS } from './model-catalog.js';
+export type { CatalogModel, ModelPage, ModelListCache, ModelCatalogOptions } from './model-catalog.js';
 export { Dictation, ASR_MODEL, TTS_MODEL, RUNTIME_RELEASE, DEFAULT_SPEECH_SETTINGS, wavSeconds, detectHardware, runtimeChoices, transcriptFromAnswer, deviceFromList, glossaryContext, speechText, trimReference, llamaLeftovers, SPEECH_RATE, physicalCores, coresFromCpuinfo, isNoRoom, nvidiaFreeMb, placementText } from './dictation.js';
 export type { DictationStatus, VoiceStatus, RuntimeRelease, SpeechSettings, Hardware, Backend, Placement } from './dictation.js';
 export { PushToTalk, Segmenter, joinPiece, hasSpeech, isFiller, KeyboardProcess, windowsHotkeyLine, namedHotkeyLine, KEYBOARD_WORKER, pcmToWav, readWav, windowsVirtualKey, modifierMask, WINDOWS_INPUT_EXE, SOUNDS_DIR } from './push-to-talk.js';
