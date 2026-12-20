@@ -75,6 +75,8 @@ export function providerChoices(definition: Readonly<AgentDefinition>, registry:
 export type ProviderFactory = ((definition: Readonly<AgentDefinition>) => ModelProvider) & {
   /** Reads the plan usage of an added provider now, when its kind can (ChatGPT through Codex). */
   readPlanUsage?: (record: ProviderRecord) => Promise<PlanUsage | undefined>;
+  /** The models an added provider offers, for the Add Models sheet (the sign-in kinds only, for now). */
+  listModels?: (record: ProviderRecord) => Promise<Array<{ id: string; name?: string }>>;
 };
 
 /** Names of environment variables that hold provider credentials for a set of agents. */
@@ -250,8 +252,12 @@ export function createDefaultProviderFactory(envOrOptions: NodeJS.ProcessEnv | F
             await check();
             return codex.readPlanUsage();
           },
+          models: async () => {
+            await check();
+            return codex.models();
+          },
           close: () => codex.close(),
-        } as ModelProvider & { readPlanUsage(): Promise<PlanUsage | undefined>; close(): void };
+        } as ModelProvider & { readPlanUsage(): Promise<PlanUsage | undefined>; models(): Promise<Array<{ id: string; name?: string }>>; close(): void };
         break;
       }
       case 'anthropic': {
@@ -303,6 +309,11 @@ export function createDefaultProviderFactory(envOrOptions: NodeJS.ProcessEnv | F
   factory.readPlanUsage = async (record) => {
     const p = fromRecord(record) as ModelProvider & { readPlanUsage?: () => Promise<PlanUsage | undefined> };
     return p.readPlanUsage ? p.readPlanUsage() : options.usage?.get(record.id);
+  };
+  factory.listModels = async (record) => {
+    const p = fromRecord(record) as ModelProvider & { models?: () => Promise<Array<{ id: string; name?: string }>> };
+    if (!p.models) throw new ProviderError(`${record.name} has no model list.`, 400);
+    return p.models();
   };
   return factory;
 }

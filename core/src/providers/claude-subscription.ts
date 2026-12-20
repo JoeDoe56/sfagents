@@ -484,6 +484,60 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
     }
   }
 
+  /**
+   * The models the account's Claude Code offers, as the SDK lists them. Like the
+   * plan usage, it opens an idle SDK session that sends no prompt (no model call).
+   */
+  async models(): Promise<Array<{ id: string; name?: string }>> {
+    let sdk: any;
+    try {
+      sdk = this.options.sdk ?? (await import('@anthropic-ai/claude-agent-sdk'));
+    } catch (error) {
+      throw new ProviderError(`Claude support is not installed (${getErrorMessage(error)}). Reinstall SF Agents' dependencies.`, 503);
+    }
+    const token = await this.token();
+    const controller = new AbortController();
+    let release: () => void = () => {};
+    const idle = new Promise<void>((r) => (release = r));
+    // A prompt stream that never sends anything: the session stays idle until closed.
+    async function* prompt() {
+      await idle;
+    }
+    let query: any;
+    try {
+      query = sdk.query({
+        prompt: prompt(),
+        options: {
+          cwd: this.configDir,
+          env: claudeEnv(this.configDir, token),
+          pathToClaudeCodeExecutable: this.options.executable ?? claudeExecutable(),
+          abortController: controller,
+          settingSources: [],
+          strictMcpConfig: true,
+          tools: [],
+          persistSession: false,
+        },
+      });
+      const list = (await withTimeout(query.supportedModels(), 20_000)) as Array<{ value?: unknown; displayName?: unknown }>;
+      return list.flatMap((m): Array<{ id: string; name?: string }> => {
+        const id = m?.value;
+        const name = m?.displayName;
+        if (typeof id !== 'string' || !id) return [];
+        return [{ id, ...(typeof name === 'string' && name ? { name } : {}) }];
+      });
+    } catch (error) {
+      throw new ProviderError(`Claude's models could not be read: ${getErrorMessage(error)}`, 502, true);
+    } finally {
+      release();
+      try {
+        query?.close?.();
+      } catch {
+        // already closed
+      }
+      controller.abort();
+    }
+  }
+
   /** A limit error marks the plan as at its limit in the usage bar. */
   private limited(error: ProviderError): ProviderError {
     if (error.status === 429 && this.options.usage) this.options.usage.update(this.options.usageKey ?? this.id, { limitReached: true });

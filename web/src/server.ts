@@ -579,13 +579,15 @@ export class WebServer {
       log: (line) => this.log(line),
     });
     this.accounts = options.accounts ?? new AccountState();
+    this.providerFactory = options.providerFactory ?? createDefaultProviderFactory({ registry: this.registry, accounts: this.accounts, usage: this.usage });
     // Model lists are kept in the conversation database when there is one (a day each).
     const db = options.conversation.database;
+    const factory = this.providerFactory;
     this.modelCatalog = new ModelCatalog({
       registry: this.registry,
       cache: db ? { get: (provider) => db.modelList(provider), put: (provider, at, json) => db.putModelList(provider, at, json) } : undefined,
+      listModels: factory.listModels ? (record) => factory.listModels!(record) : undefined,
     });
-    this.providerFactory = options.providerFactory ?? createDefaultProviderFactory({ registry: this.registry, accounts: this.accounts, usage: this.usage });
     this.usage.onChange((id, u) => {
       const record = this.registry.list().find((r) => r.id === id);
       this.log(`usage: ${record?.name ?? id}: ${planUsageText(u)}`);

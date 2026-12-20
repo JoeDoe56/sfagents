@@ -110,6 +110,40 @@ describe('model catalog', () => {
     assert.equal(retry.models.length, 50);
   });
 
+  test('the sign-in kinds list the models their provider reports: searched, kept a day', async () => {
+    const registry = new ProviderRegistry({ dir: makeTempDir(), secrets: new MemorySecretStore() });
+    const claude = await registry.add({ name: 'Claude', kind: 'anthropic', secret: {} as never });
+    const chatgpt = await registry.add({ name: 'ChatGPT', kind: 'openai', secret: {} as never });
+    const calls: string[] = [];
+    const listModels = async (r: { name: string }) => {
+      calls.push(r.name);
+      return r.name === 'Claude' ? [{ id: 'claude-opus', name: 'Opus' }, { id: 'claude-haiku' }] : [{ id: 'gpt-x', name: 'GPT X' }];
+    };
+    let now = 1_000;
+    const catalog = new ModelCatalog({ registry, listModels, now: () => now });
+    assert.deepEqual(await catalog.page(claude.name, {}), {
+      provider: 'Claude',
+      models: [{ id: 'claude-opus', name: 'Opus' }, { id: 'claude-haiku' }],
+      next: null,
+      manual: false,
+    });
+    assert.deepEqual((await catalog.page(claude.name, { q: 'HAIKU' })).models, [{ id: 'claude-haiku' }]);
+    assert.equal((await catalog.page(chatgpt.name, {})).models[0]!.id, 'gpt-x');
+    assert.deepEqual(calls, ['Claude', 'ChatGPT']);
+    now += 24 * 3600_000 - 1;
+    await catalog.page(claude.name, {});
+    assert.equal(calls.length, 2);
+  });
+
+  test('a sign-in whose models cannot be listed is manual with the error, and tried again next time', async () => {
+    const registry = new ProviderRegistry({ dir: makeTempDir(), secrets: new MemorySecretStore() });
+    const claude = await registry.add({ name: 'Claude', kind: 'anthropic', secret: {} as never });
+    const failing = new ModelCatalog({ registry, listModels: async () => { throw new Error('no answer in 20 s'); } });
+    assert.deepEqual(await failing.page(claude.name, {}), { provider: 'Claude', models: [], next: null, manual: true, error: 'no answer in 20 s' });
+    const ok = new ModelCatalog({ registry, listModels: async () => [{ id: 'claude-opus' }] });
+    assert.equal((await ok.page(claude.name, {})).models.length, 1);
+  });
+
   test('GET /api/models: unknown providers are 404, the Claude sign-in is manual', async () => {
     const dir = makeTempDir('sfagents-models-');
     writeAgent(dir, baseAgent('main'));

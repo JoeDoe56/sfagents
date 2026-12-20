@@ -36,6 +36,8 @@ export interface ModelListCache {
 export interface ModelCatalogOptions {
   registry: ProviderRegistry;
   cache?: ModelListCache;
+  /** Lists the models of a sign-in provider (ChatGPT, Claude). Without it those are manual. */
+  listModels?: (record: ProviderRecord) => Promise<Array<{ id: string; name?: string }>>;
   fetch?: typeof fetch;
   now?: () => number;
 }
@@ -57,7 +59,8 @@ export class ModelCatalog {
     if (!record) throw new Error(`No provider named "${providerName}".`);
     const cursor = Math.max(0, Math.floor(Number(query.cursor ?? 0)) || 0);
     const limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(Number(query.limit ?? DEFAULT_LIMIT)) || DEFAULT_LIMIT));
-    if (record.kind === 'anthropic' || record.kind === 'openai') return { provider: record.name, models: [], next: null, manual: true };
+    // The sign-in kinds are manual unless the factory can list their models.
+    if ((record.kind === 'anthropic' || record.kind === 'openai') && !this.options.listModels) return { provider: record.name, models: [], next: null, manual: true };
 
     let models: CatalogModel[];
     try {
@@ -90,6 +93,11 @@ export class ModelCatalog {
   }
 
   private async fetchList(record: ProviderRecord): Promise<CatalogModel[]> {
+    if (record.kind === 'anthropic' || record.kind === 'openai') {
+      const list = this.options.listModels;
+      if (!list) throw new Error(`${record.name} has no model list.`);
+      return (await list(record)).filter((m) => m.id).map((m) => ({ id: m.id, ...(m.name ? { name: m.name } : {}) }));
+    }
     const fetchImpl = this.options.fetch ?? fetch;
     const headers: Record<string, string> = { Accept: 'application/json' };
     let base: string;
