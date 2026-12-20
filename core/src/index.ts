@@ -68,6 +68,7 @@ export type { Hotkey, HotkeyModifier } from './settings/hotkey.js';
 export type { ProviderFactory } from './providers/factory.js';
 export * from './mcp/config.js';
 export { McpManager } from './mcp/manager.js';
+export { MCP_PRESETS, type McpPreset } from './mcp/presets.js';
 export type { McpServerState, McpToolInfo, McpServerStatus } from './mcp/manager.js';
 export { mcpFunctionName, mcpApprovalKey, transformMcpResult } from './mcp/mcp-tool.js';
 export { MCP_COMMAND, MCP_USAGE, mcpApprover, runMcpCommand, type McpGrant, type McpServerGrant } from './mcp/sfa-mcp.js';
