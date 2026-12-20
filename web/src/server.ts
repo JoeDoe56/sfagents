@@ -590,6 +590,19 @@ export class WebServer {
       cache: db ? { get: (provider) => db.modelList(provider), put: (provider, at, json) => db.putModelList(provider, at, json) } : undefined,
       listModels: factory.listModels ? (record) => factory.listModels!(record) : undefined,
     });
+    // Usage snapshots survive a restart: restored from the database first (before the listener below logs anything), then kept up to date.
+    if (db) {
+      for (const record of this.registry.list()) {
+        const saved = db.usageSnapshot(record.id);
+        if (!saved) continue;
+        try {
+          this.usage.update(record.id, JSON.parse(saved.json) as Partial<PlanUsage>);
+        } catch {
+          // A damaged snapshot is ignored; the next report replaces it.
+        }
+      }
+      this.usage.onChange((id, u) => db.putUsageSnapshot(id, Date.now(), JSON.stringify(u)));
+    }
     this.usage.onChange((id, u) => {
       const record = this.registry.list().find((r) => r.id === id);
       this.log(`usage: ${record?.name ?? id}: ${planUsageText(u)}`);
