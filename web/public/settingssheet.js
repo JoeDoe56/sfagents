@@ -174,13 +174,19 @@ export function openSettingsSheet(device) {
 
   async function loadProviders() {
     try {
-      renderProviders(await getJson('/api/providers'));
+      const [providers, mcp] = await Promise.all([getJson('/api/providers'), getJson('/api/mcp').catch(() => ({ servers: [] }))]);
+      renderProviders(providers, mcp.servers ?? []);
     } catch (error) {
       providersBox.replaceChildren(section('Providers', [createRow({ title: error.message, wrap: true })]));
     }
   }
 
-  function renderProviders(data) {
+  function mcpRows(servers) {
+    if (!servers.length) return [createRow({ title: 'No MCP servers', subtitle: 'Add them in mcp.json', wrap: true })];
+    return servers.map((s) => createRow({ title: s.name, subtitle: `${s.status} · ${s.tools.length} tools${s.error ? ` · ${s.error}` : ''}`, wrap: true }));
+  }
+
+  function renderProviders(data, mcpServers = []) {
     const rows = [];
     for (const p of data?.providers ?? []) {
       const row = providerRow(p.kind, {
@@ -225,6 +231,7 @@ export function openSettingsSheet(device) {
     providersBox.replaceChildren(
       section('Providers', rows, data ? note : ''),
       section('Web Access', [webRow], 'Agents at network level "on" search and fetch pages with `sfa-web` in their shell, through Bright Data. The key stays in the keyring and in SF Agents; agents never see it.'),
+      section('MCP Servers', mcpRows(mcpServers), 'Servers from mcp.json, with their state and tool counts.'),
     );
     ctx.refresh();
   }
