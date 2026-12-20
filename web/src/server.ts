@@ -106,7 +106,7 @@ import type { LhmReader } from './lhm.js';
 import type { Privileges } from './privileges.js';
 import { runningVersion } from './version.js';
 import { ModelCatalog } from './model-catalog.js';
-import { Scheduler, ScheduleError, parseCron, type ScheduleRow } from '@sfagents/core';
+import { Scheduler, ScheduleError, nextCronRun, parseCron, type ScheduleRow } from '@sfagents/core';
 import { AgentSettingsStore, EFFORT_LEVELS, ModelWindows, parseEffort } from './agent-settings.js';
 import { describeApproval, describeCall, displayArtifact, displayAttachment, displayItems, displaySections, messageToUser, replyRoots, type DisplayApproval, type DisplayQuestion, type DisplayItem } from './display.js';
 import { switchNote, type SwitchSide } from './agent-switch.js';
@@ -182,6 +182,8 @@ export interface WebServerOptions {
   approveAll?: boolean;
   /** Called for each due scheduled task (the event queue hooks in here). */
   onScheduleTick?: (schedule: ScheduleRow) => void;
+  /** The clock the schedules run on (tests fix it). */
+  scheduleNow?: () => number;
   /** Tests inject a scripted provider. */
   providerFactory?: ProviderFactory;
   /** Providers added in Settings (default: the per-user list, with keys in the OS keyring). */
@@ -481,6 +483,7 @@ export class WebServer {
   /** Scheduled tasks (none without a conversation database). */
   private readonly scheduler: Scheduler | undefined;
   private readonly onScheduleTick: ((schedule: ScheduleRow) => void) | undefined;
+  private readonly scheduleNow: (() => number) | undefined;
   private projectWatcher: ProjectWatcher | undefined;
   private fileWatch: NodeJS.Timeout | undefined;
   private readonly apps: AppProxy;
@@ -595,11 +598,13 @@ export class WebServer {
       listModels: factory.listModels ? (record) => factory.listModels!(record) : undefined,
     });
     this.onScheduleTick = options.onScheduleTick;
+    this.scheduleNow = options.scheduleNow;
     this.scheduler = options.conversation.database
       ? new Scheduler({
           database: options.conversation.database,
           onTick: (schedule) => this.scheduleTick(schedule),
           onError: (error) => this.log(`schedule: ${getErrorMessage(error)}`),
+          now: options.scheduleNow,
         })
       : undefined;
     this.usage.onChange((id, u) => {
@@ -761,7 +766,10 @@ export class WebServer {
     const byAgent = new Map<string, Array<ScheduleRow & { ticksPerDay: number }>>();
     for (const row of this.scheduler?.list() ?? []) {
       const list = byAgent.get(row.agent) ?? [];
-      list.push({ ...row, ticksPerDay: parseCron(row.cron).ticksPerDay });
+      // The next run is worked out from the cron now, so the sheet never shows a stale time.
+      const spec = parseCron(row.cron);
+      const nextRun = row.paused ? null : (nextCronRun(spec, new Date(this.scheduleNow?.() ?? Date.now()))?.getTime() ?? null);
+      list.push({ ...row, nextRun, ticksPerDay: spec.ticksPerDay });
       byAgent.set(row.agent, list);
     }
     const agents = [...byAgent.entries()]
