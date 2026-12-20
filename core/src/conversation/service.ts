@@ -39,6 +39,13 @@ export function defaultConversationFile(configDir: string): string {
 
 /** The database thread of the main conversation. */
 export const MAIN_THREAD = 'main';
+/** Folder (in the state directory) of each agent's own conversation files: artifacts, uploads, lock. */
+export const AGENT_THREADS_DIR = 'agents';
+
+/** The database thread of an agent's own conversation with the person. */
+export function agentThread(agent: string): string {
+  return `agent/${agent}`;
+}
 
 /**
  * The database that holds a conversation file's threads, next to it: the
@@ -103,6 +110,13 @@ export interface ServiceOptions {
   database?: ConversationDatabase;
   /** Close `database` when the service closes (it was opened for this service). */
   ownsDatabase?: boolean;
+  /**
+   * An agent's own conversation (a conversation per agent): database thread
+   * `agent/<id>`, with its own lock, artifacts and uploads under
+   * `<state dir>/agents/<id>/`. Needs `database`. Without it: the main
+   * conversation (the default agent's, and every conversation from before).
+   */
+  agent?: string;
 }
 
 /** What the runtime needs to know to replay stored provider data safely. */
@@ -214,6 +228,7 @@ export class ConversationService {
 
   /** Opens (or creates) a persistent conversation, taking the writer lock. */
   static open(file: string, options: ServiceOptions): ConversationService {
+    if (options.agent !== undefined) return ConversationService.openAgent(file, options);
     const absolute = path.resolve(file);
     const dir = path.dirname(absolute);
     fs.mkdirSync(dir, { recursive: true });
@@ -244,6 +259,34 @@ export class ConversationService {
     try {
       service.noteOpen(main);
       service.recover(main, 'main conversation');
+    } catch (error) {
+      service.close();
+      throw error;
+    }
+    return service;
+  }
+
+  /** An agent's own conversation in the database (see ServiceOptions.agent). */
+  private static openAgent(file: string, options: ServiceOptions): ConversationService {
+    const agent = options.agent!;
+    if (!/^[A-Za-z0-9_.-]+$/.test(agent)) throw new Error(`"${agent}" is not a valid agent name for a conversation`);
+    const db = options.database;
+    if (!db) throw new Error('A conversation per agent needs the conversation database');
+    const dir = path.join(path.dirname(path.resolve(file)), AGENT_THREADS_DIR, agent);
+    fs.mkdirSync(dir, { recursive: true });
+    const lock = ConversationLock.acquire(path.join(dir, 'conversation.lock'), `${db.file}#${agentThread(agent)}`);
+    let main: ConversationStore;
+    try {
+      main = db.thread(agentThread(agent), { conversationKind: 'main', agent });
+    } catch (error) {
+      lock.release();
+      throw error;
+    }
+    const service = new ConversationService(main, dir, options.configDir, lock, options.io, db);
+    service.ownsDatabase = !!options.ownsDatabase;
+    try {
+      service.noteOpen(main);
+      service.recover(main, `conversation with ${agent}`);
     } catch (error) {
       service.close();
       throw error;

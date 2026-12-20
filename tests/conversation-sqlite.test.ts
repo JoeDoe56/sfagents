@@ -168,3 +168,36 @@ describe('the conversation service on the database', () => {
     db.close();
   });
 });
+
+describe('a conversation per agent', () => {
+  test('each agent has its own thread, lock and files in the same database; the main conversation is separate', () => {
+    const dir = makeTempDir();
+    const configDir = makeTempDir();
+    const file = path.join(dir, 'conversation.md');
+    const db = ConversationDatabase.open(path.join(dir, 'sfagents.db'));
+    const main = ConversationService.open(file, { configDir, database: db });
+    const a = ConversationService.open(file, { configDir, database: db, agent: 'alice' });
+    const b = ConversationService.open(file, { configDir, database: db, agent: 'bob' });
+    const say = (svc: ConversationService, text: string) => svc.main.append({ kind: 'message', id: `m${svc.state.nextSeq}`, run: 'r1', role: 'user', agent: 'main', content: text });
+    say(main, 'to main');
+    say(a, 'to alice');
+    say(b, 'to bob');
+    say(b, 'more to bob');
+    assert.deepEqual(main.state.messages.map((m) => m.content), ['to main']);
+    assert.deepEqual(a.state.messages.map((m) => m.content), ['to alice']);
+    assert.deepEqual(b.state.messages.map((m) => m.content), ['to bob', 'more to bob']);
+    assert.equal(a.dir, path.join(dir, 'agents', 'alice'), 'its own folder for artifacts and uploads');
+    assert.ok(fs.existsSync(path.join(dir, 'agents', 'alice', 'conversation.lock')));
+    assert.throws(() => ConversationService.open(file, { configDir, database: db, agent: 'alice' }), /in use/, 'one writer per agent conversation');
+    assert.throws(() => ConversationService.open(file, { configDir, agent: 'carol' }), /needs the conversation database/);
+    assert.throws(() => ConversationService.open(file, { configDir, database: db, agent: '../x' }), /not a valid agent name/);
+    a.close();
+    const again = ConversationService.open(file, { configDir, database: db, agent: 'alice' });
+    assert.deepEqual(again.state.messages.map((m) => m.content), ['to alice'], 'resumes from the database');
+    again.close();
+    b.close();
+    main.close();
+    assert.deepEqual(db.threads().map((t) => t.id).sort(), ['agent/alice', 'agent/bob', 'main']);
+    db.close();
+  });
+});

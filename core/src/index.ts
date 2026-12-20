@@ -103,6 +103,8 @@ export {
   conversationDatabaseFor,
   readStoredConversation,
   MAIN_THREAD,
+  AGENT_THREADS_DIR,
+  agentThread,
   toChatMessages,
   INTERRUPTED_NOT_STARTED,
   INTERRUPTED_UNKNOWN,
