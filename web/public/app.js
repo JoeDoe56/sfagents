@@ -326,6 +326,36 @@ function openRunStatus(segments, from) {
     from,
     detents: ['medium', 'large'],
     build: (ctx) => {
+      // The plan box: the goal, then the steps with their states; the check is the last step.
+      const plan = state.plan?.plan;
+      if (plan) {
+        const box = document.createElement('div');
+        box.className = 'plan-box';
+        const goal = document.createElement('p');
+        goal.className = 'plan-goal';
+        goal.textContent = plan.goal;
+        box.append(goal);
+        const mark = { todo: '○', doing: '◐', done: '●', skipped: '–' };
+        const walk = (steps, depth) => {
+          for (const s of steps) {
+            const row = document.createElement('div');
+            row.className = `plan-step ${s.state}`;
+            row.style.paddingLeft = `${depth * 14}px`;
+            row.textContent = `${mark[s.state] ?? '○'} ${s.title}${s.state === 'skipped' && s.reason ? ` (${s.reason})` : ''}`;
+            box.append(row);
+            if (s.notes) {
+              const n = document.createElement('div');
+              n.className = 'plan-notes';
+              n.style.paddingLeft = `${depth * 14 + 14}px`;
+              n.textContent = s.notes;
+              box.append(n);
+            }
+            if (s.steps) walk(s.steps, depth + 1);
+          }
+        };
+        walk(plan.steps, 0);
+        ctx.body.append(box);
+      }
       for (const seg of segments) {
         const line = document.createElement('div');
         line.className = `activity ${seg.status || ''}`;
@@ -1370,6 +1400,7 @@ function applySnapshot(s) {
   modes.set(state.mode);
   showModePlaceholder();
   state.live = s.live;
+  state.plan = s.plan ?? null;
   state.approvals = s.approvals;
   if (s.read !== undefined) state.read = s.read;
   if (s.view) fileManager.applyView(s.view.files);

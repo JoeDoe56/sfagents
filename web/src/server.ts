@@ -86,6 +86,8 @@ import {
   GitWorkspaces,
   GitError,
   type WorkspaceInfo,
+  PlanStore,
+  SqliteConversationStore,
 } from '@sfagents/core';
 import { ApiError, ProvidersApi } from './providers-api.js';
 import { pickNativeFolder } from './folder-dialog.js';
@@ -1938,6 +1940,14 @@ export class WebServer {
     return { ...usage, model: account.model, account: account.account, modelWindow: window, running: this.session.running };
   }
 
+  /** The active thread's plan (goal, steps, revision), if the conversation is in the database. */
+  private planView() {
+    const db = this.options.conversation.database;
+    const store = this.conversation.main;
+    if (!db || !(store instanceof SqliteConversationStore)) return undefined;
+    return new PlanStore(db).view(store.thread);
+  }
+
   private snapshot() {
     const { items, more } = displayItems(this.conversation.state, { hideRun: this.live ? this.conversation.activeRootRun : undefined });
     return {
@@ -1959,6 +1969,7 @@ export class WebServer {
       pending: this.displayPending(this.chat),
       seen: this.seen,
       agentReactions: chatEffects(this.conversation.state).reactions,
+      plan: this.planView(),
       view: this.sharedView.get(),
       approvals: [...this.approvals.values()].map((a) => a.display),
       notices: [
