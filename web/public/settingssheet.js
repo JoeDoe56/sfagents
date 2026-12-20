@@ -230,7 +230,7 @@ export function openSettingsSheet(device) {
     });
     providersBox.replaceChildren(
       section('Providers', rows, data ? note : ''),
-      section('Web Access', [webRow], 'Agents at network level "on" search and fetch pages with `sfa-web` in their shell, through Bright Data. The key stays in the keyring and in SF Agents; agents never see it.'),
+      section('Web Access', [webRow], 'Agents at network level "on" search and fetch pages through the Bright Data MCP server (sfa-mcp). The key stays in the keyring and in SF Agents; agents never see it.'),
       section('MCP Servers', mcpRows(mcpServers), 'Servers from mcp.json, with their state and tool counts.'),
     );
     ctx.refresh();
