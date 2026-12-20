@@ -94,6 +94,16 @@ export function withStepContext(messages: readonly ChatMessage[], system: string
   return out;
 }
 
+/** Appends text to the newest message of a request (a copy; the history is left as it is). */
+export function appendToLast(messages: readonly ChatMessage[], text: string | undefined): ChatMessage[] {
+  const out = [...messages];
+  const last = out.at(-1);
+  if (!text || !last || out.length < 2) return out;
+  if (last.role === 'tool' || (last.role === 'user' && typeof last.content === 'string')) out[out.length - 1] = { ...last, content: `${last.content}\n\n${text}` };
+  else if (last.role === 'user' && Array.isArray(last.content)) out[out.length - 1] = { ...last, content: [...last.content, { type: 'text', text }] };
+  return out;
+}
+
 export interface RuntimeOptions {
   /** Detailed lines about model requests and usage (the Logs tab and log file). */
   log?: (line: string) => void;
@@ -147,6 +157,8 @@ interface RunParams {
    * known (root sessions). Replaces `messages` and adds system-prompt text.
    */
   prepareContext?: (fixedText: string) => { messages: ChatMessage[]; systemExtra?: string; report?: ContextReport };
+  /** The one-line usage text for each request (added to the newest message of that request only, never to the history). */
+  usageNote?: () => string | undefined;
   /**
    * Picks the system prompt for this run from the one just built (`full`)
    * and the same without its changing parts (`base`): the session reuses
@@ -735,11 +747,13 @@ export class AgentRuntime implements AgentMessenger {
       let turnText = '';
       const who = agentPath.join(' > ');
       const step = this.fullControl.holds(link) ? this.fullControl.context(link) : undefined;
-      const requestMessages = withStepContext(messages, networkNote(), step);
+      const baseMessages = withStepContext(messages, networkNote(), step);
+      // The usage line rides on the newest message of this request only: it is never stored in the run's history.
+      const requestMessages = appendToLast(baseMessages, params.usageNote?.());
       // The step note stays in the run's history as sent: a message that
       // changed after it was sent would break the provider's prompt cache
       // from that message on, for every later request of the run.
-      if (step && messages.length > 1) messages[messages.length - 1] = requestMessages[requestMessages.length - 1]!;
+      if (step && messages.length > 1) messages[messages.length - 1] = baseMessages[baseMessages.length - 1]!;
       const requestTools = declarations();
       const estimate = estimateRequestTokens(requestMessages, requestTools);
       const requestStarted = Date.now();
@@ -1106,6 +1120,8 @@ export class AgentSession {
   private lastMessages: ChatMessage[] = [];
   /** Reasoning effort chosen for this session (overrides the root agent's setting). */
   reasoning: ReasoningEffort | undefined;
+  /** The one-line usage text added to each request of the root agent (never stored in its history). */
+  usageNote: (() => string | undefined) | undefined;
   /**
    * The model chosen for this session, one of the agent's "models" (by its
    * model id and first provider). Ignored when the agent no longer lists it.
@@ -1400,6 +1416,7 @@ export class AgentSession {
           prepareContext,
           stableSystem,
           role: 'main',
+          ...(this.usageNote ? { usageNote: this.usageNote } : {}),
           ...(inbox ? { inbox } : {}),
           ...(inbox && options.waitForInput ? { waitForPerson: options.waitForInput } : {}),
           ...(this.reasoning ? { reasoning: this.reasoning } : {}),

@@ -57,6 +57,7 @@ import {
   ProviderRegistry,
   PlanUsageStore,
   planUsageText,
+  usageLine,
   AgentMemory,
   MemoryError,
   createDefaultProviderFactory,
@@ -630,6 +631,12 @@ export class WebServer {
     });
     this.chat = this.newChat(this.runtime.tree.root.id, options.conversation, this.runtime.createSession());
     this.chats.set(this.chat.agent, this.chat);
+    // The usage line rides on each request of the root agent (per request only, never stored in its history).
+    this.chat.session.usageNote = () => {
+      const record = this.registry.find(this.agentInfo().account);
+      const plan = record ? this.usage.get(record.id) : undefined;
+      return plan ? usageLine({ plan }) || undefined : undefined;
+    };
     this.agentSettings = new AgentSettingsStore(options.conversation.dir);
     this.sharedView = new SharedViewStore(options.conversation.dir);
     for (const [agent, provider] of Object.entries(this.agentSettings.get().accounts ?? {})) this.accounts.set(agent, provider);
