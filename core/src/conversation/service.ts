@@ -18,7 +18,7 @@ import type { RunRecorder, ViewSource } from '../runtime/recorder.js';
 import { ConversationLock } from './lock.js';
 import { chatMessage } from './chat-tools.js';
 import { FileConversationStore, MemoryConversationStore, readConversation, type ConversationStore, type HeaderInfo, type StoreIO } from './store.js';
-import type { ConversationDatabase } from './sqlite-store.js';
+import { ConversationDatabase } from './sqlite-store.js';
 import { ConversationState as StateClass } from './state.js';
 import type { ConversationState } from './state.js';
 import type { AttachmentRef, MessageRecord, ModeKind, ModeResolution, ToolMessageStatus } from './types.js';
@@ -29,6 +29,8 @@ import { ArtifactError, artifactTypeFor, mimeForFilename, safeFilename } from '.
 
 export const STATE_DIR_NAME = '.sfagents';
 export const CONVERSATION_FILE_NAME = 'conversation.md';
+/** The SQLite conversation database (every thread), next to the conversation file. */
+export const CONVERSATION_DB_NAME = 'sfagents.db';
 
 export function defaultConversationFile(configDir: string): string {
   // In the project's data folder (userdata/), once it has one.
@@ -37,6 +39,41 @@ export function defaultConversationFile(configDir: string): string {
 
 /** The database thread of the main conversation. */
 export const MAIN_THREAD = 'main';
+
+/**
+ * The database that holds a conversation file's threads, next to it: the
+ * default conversation.md uses sfagents.db; another file (--conversation
+ * chat.md) gets its own (chat.db), so two conversations never share a thread.
+ */
+export function conversationDatabaseFor(file: string): string {
+  const abs = path.resolve(file);
+  const base = path.basename(abs, '.md');
+  return path.join(path.dirname(abs), base === 'conversation' ? CONVERSATION_DB_NAME : `${base}.db`);
+}
+
+/**
+ * Reads a stored conversation without locking (inspection): from its
+ * database when it has been moved there, else the Markdown file. Undefined
+ * when neither exists.
+ */
+export function readStoredConversation(file: string): { state: ConversationState; damagedTail?: string; source: string } | undefined {
+  const dbFile = conversationDatabaseFor(file);
+  if (fs.existsSync(dbFile)) {
+    const db = ConversationDatabase.open(dbFile);
+    try {
+      if (db.hasThread(MAIN_THREAD)) {
+        const records = db.records(MAIN_THREAD);
+        const source = `${dbFile}#${MAIN_THREAD}`;
+        return { state: StateClass.from(records, records.map((r) => r.seq), source), source };
+      }
+    } finally {
+      db.close();
+    }
+  }
+  if (!fs.existsSync(file)) return undefined;
+  const { state, damagedTail } = readConversation(file);
+  return { state, ...(damagedTail ? { damagedTail } : {}), source: file };
+}
 
 /** The database thread of a child transcript, from its path (`transcripts/<run>.md`). */
 export function transcriptThread(relPath: string): string {
@@ -64,6 +101,8 @@ export interface ServiceOptions {
    * imported once; artifacts and uploads stay files next to it.
    */
   database?: ConversationDatabase;
+  /** Close `database` when the service closes (it was opened for this service). */
+  ownsDatabase?: boolean;
 }
 
 /** What the runtime needs to know to replay stored provider data safely. */
@@ -142,6 +181,7 @@ export class ConversationService {
   /** Managed files of an in-memory conversation (artifacts, uploads). */
   private readonly memoryFiles = new Map<string, Buffer>();
   private closed = false;
+  private ownsDatabase = false;
   /** Run ID of the root turn in progress (for "current_exchange"). */
   activeRootRun: string | undefined;
   readonly notices: OpenNotice[] = [];
@@ -199,6 +239,7 @@ export class ConversationService {
       throw error;
     }
     const service = new ConversationService(main, dir, options.configDir, lock, options.io, db);
+    service.ownsDatabase = !!options.ownsDatabase;
     if (imported) service.notices.push({ kind: 'resumed', message: `Imported ${absolute} into ${db!.file} (the Markdown file is kept as it was)` });
     try {
       service.noteOpen(main);
@@ -620,7 +661,7 @@ export class ConversationService {
   /** Paths that agent file tools must never read or write. */
   protectedPaths(): string[] {
     if (!this.main.file || !this.dir) return [];
-    const base = path.basename(this.main.file, '.md');
+    const base = path.basename(this.main.file.replace(/#.*$/, ''), path.extname(this.main.file.replace(/#.*$/, '')));
     if (path.basename(this.dir) === STATE_DIR_NAME) return [this.dir];
     return [
       this.main.file,
@@ -629,6 +670,7 @@ export class ConversationService {
       path.join(this.dir, 'recovered'),
       path.join(this.dir, 'artifacts'),
       path.join(this.dir, 'uploads'),
+      ...(this.database ? [this.database.file, `${this.database.file}-wal`, `${this.database.file}-shm`] : []),
     ];
   }
 
@@ -654,6 +696,7 @@ export class ConversationService {
     for (const store of this.transcriptStores.values()) store.close();
     this.transcriptStores.clear();
     this.main.close();
+    if (this.ownsDatabase) this.database?.close();
     this.lock?.release();
   }
 }

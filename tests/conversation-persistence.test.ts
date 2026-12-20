@@ -12,6 +12,7 @@ import {
   INTERRUPTED_UNKNOWN,
   loadAgentTree,
   readConversation,
+  readStoredConversation,
   ToolErrorType,
   type ChatMessage,
 } from '@sfagents/core';
@@ -253,10 +254,10 @@ describe('persistent conversation (CLI)', () => {
     const dir = cliProject();
     const one = await runCli(['start'], { cwd: dir, input: 'My favourite colour is teal.\n/exit\n' });
     assert.equal(one.code, 0, one.stderr);
-    assert.match(one.stdout, /Started a new conversation at .*conversation\.md/);
+    assert.match(one.stdout, /Started a new conversation at .*sfagents\.db#main/);
     const two = await runCli(['start'], { cwd: dir, input: 'What is my favourite colour?\n/exit\n' });
     assert.equal(two.code, 0, two.stderr);
-    assert.match(two.stdout, /Resumed .*conversation\.md \(2 messages\)/);
+    assert.match(two.stdout, /Resumed .*sfagents\.db#main \(2 messages\)/);
     assert.match(two.stdout, /You told me: My favourite colour is teal\./);
     const info = await runCli(['conversation', 'info'], { cwd: dir });
     assert.match(info.stdout, /messages: 4 \(2 from the user\)/);
@@ -274,10 +275,12 @@ describe('persistent conversation (CLI)', () => {
     assert.equal(fs.existsSync(path.join(dir, 'userdata', '.sfagents')), false);
     assert.ok(fs.existsSync(path.join(dir, 'userdata', 'agents')));
     assert.equal((await runCli(['run', '--persist', 'remember this'], { cwd: dir })).code, 0);
-    assert.equal(readConversation(path.join(dir, 'userdata', '.sfagents', 'conversation.md')).state.messages.length, 2);
+    assert.equal(readStoredConversation(path.join(dir, 'userdata', '.sfagents', 'conversation.md'))!.state.messages.length, 2);
     const custom = path.join(dir, 'elsewhere', 'chat.md');
     assert.equal((await runCli(['run', '--conversation', custom, 'x'], { cwd: dir })).code, 0);
-    assert.ok(fs.existsSync(custom));
+    // Another conversation file gets its own database next to it.
+    assert.ok(fs.existsSync(path.join(dir, 'elsewhere', 'chat.db')));
+    assert.equal(readStoredConversation(custom)!.state.messages.length, 2);
     const bad = await runCli(['run', '--ephemeral', '--persist', 'x'], { cwd: dir });
     assert.equal(bad.code, 2);
   });
@@ -325,7 +328,13 @@ describe('persistent conversation (CLI)', () => {
     await new Promise<void>((resolve, reject) => {
       const started = Date.now();
       const t = setInterval(() => {
-        if (fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes('sfa:tool_start')) {
+        let toolStarted = false;
+        try {
+          toolStarted = !!readStoredConversation(file)?.state.records.some((r) => r.kind === 'tool_start');
+        } catch {
+          // the database is being created
+        }
+        if (toolStarted) {
           clearInterval(t);
           resolve();
         } else if (Date.now() - started > 15_000) {

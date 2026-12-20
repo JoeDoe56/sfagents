@@ -9,6 +9,9 @@ import readline from 'node:readline';
 import {
   ConversationFormatError,
   ConversationLockedError,
+  ConversationDatabase,
+  conversationDatabaseFor,
+  readStoredConversation,
   ConversationService,
   ConversationStorageError,
   defaultConversationFile,
@@ -19,7 +22,6 @@ import {
   listSections,
   searchConversation,
   getErrorMessage,
-  readConversation,
   readLock,
   stripAnsiAndControl,
   type AgentTree,
@@ -52,7 +54,15 @@ export function selectConversationFile(mode: 'start' | 'run', flags: Conversatio
 /** Opens the selected conversation or returns a printable error. */
 export function openConversation(file: string, tree: AgentTree): ConversationService | Error {
   try {
-    return ConversationService.open(file, { configDir: tree.configDir });
+    // The conversation database sits next to the conversation file (imported from it once).
+    // Phase 1's per-user-folder step moves both to the SF Agents home.
+    const db = ConversationDatabase.open(conversationDatabaseFor(file));
+    try {
+      return ConversationService.open(file, { configDir: tree.configDir, database: db, ownsDatabase: true });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
   } catch (error) {
     if (error instanceof ConversationLockedError || error instanceof ConversationFormatError || error instanceof ConversationStorageError) return error;
     return new Error(`Could not open the conversation ${file}: ${getErrorMessage(error)}`);
@@ -100,14 +110,16 @@ export async function conversationCommand(
     return 0;
   }
 
-  if (!fs.existsSync(file)) {
-    streams.stderr.write(`No conversation at ${file} yet. "sfagents start" creates it.\n`);
-    return 1;
-  }
   let state: ConversationState;
   let damagedTail: string | undefined;
+  let source: string;
   try {
-    ({ state, damagedTail } = readConversation(file));
+    const stored = readStoredConversation(file);
+    if (!stored) {
+      streams.stderr.write(`No conversation at ${file} yet. "sfagents start" creates it.\n`);
+      return 1;
+    }
+    ({ state, damagedTail, source } = stored);
   } catch (error) {
     streams.stderr.write(`${getErrorMessage(error)}\n`);
     return 2;
@@ -121,7 +133,7 @@ export async function conversationCommand(
       const missing = [...state.artifactViews.values()].filter((a) => a.path && !fs.existsSync(path.resolve(path.dirname(file), a.path)));
       const holder = readLock(lockPathFor(file));
       const lines = [
-        `${style.bold('Conversation')} ${file}`,
+        `${style.bold('Conversation')} ${source}`,
         `  id: ${state.header?.id}   records: ${state.records.length}   last activity: ${state.records[state.records.length - 1]?.time ?? '-'}`,
         `  messages: ${state.messages.length} (${userMsgs} from the user)   sections: ${state.sections.size}   artifacts: ${state.artifacts.length}${missing.length ? style.yellow(` (${missing.length} missing)`) : ''}`,
         `  runs: ${runs.length}   interrupted: ${runs.filter((r) => r.interrupted).length}   unfinished: ${runs.filter((r) => r.start && !r.end && !r.interrupted).length}`,
