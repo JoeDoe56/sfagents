@@ -38,6 +38,12 @@ export interface AgentForm {
   /** "" lets the agent reply with the provider picked in the app (or the first one added). */
   provider: string;
   model: string;
+  /**
+   * Every model the agent can switch between, the default first (its first
+   * entry is provider/model). Each with its accounts in failover order.
+   * Optional on save: without it only provider/model change.
+   */
+  models?: Array<{ providers: string[]; model: string }>;
   maxInputTokens: number;
   oldMessagesPercent: number | null;
   /** Share of the context for the section list and summaries; null keeps the default. */
@@ -166,6 +172,12 @@ export function readAgentForm(tree: AgentEditorContext, name: string): AgentForm
     provider = typeof first === 'string' ? first : first && typeof first === 'object' ? str((first as Record<string, unknown>)['provider']) : '';
     model = first && typeof first === 'object' && typeof (first as Record<string, unknown>)['model'] === 'string' ? str((first as Record<string, unknown>)['model']) : str(raw['model']);
   }
+  const names = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).map((p) => (typeof p === 'string' ? p : p && typeof p === 'object' ? str((p as Record<string, unknown>)['provider']) : '')).filter(Boolean);
+  const models = Array.isArray(raw['models'])
+    ? (raw['models'] as unknown[]).filter((e): e is Record<string, unknown> => !!e && typeof e === 'object').map((e) => ({ providers: names(e['provider']), model: str(e['model']) }))
+    : provider
+      ? [{ providers: names(raw['provider']), model }]
+      : [];
   const prompt = raw['systemPrompt'];
   const tools = (raw['tools'] ?? {}) as Record<string, unknown>;
   const container = (raw['container'] ?? {}) as Record<string, unknown>;
@@ -176,6 +188,7 @@ export function readAgentForm(tree: AgentEditorContext, name: string): AgentForm
     description: str(raw['description']),
     provider,
     model,
+    models,
     maxInputTokens: typeof context['maxInputTokens'] === 'number' ? context['maxInputTokens'] : DEFAULT_MAX_INPUT_TOKENS,
     oldMessagesPercent: typeof context['oldMessagesPercent'] === 'number' ? context['oldMessagesPercent'] : null,
     sectionsPercent: typeof context['sectionsPercent'] === 'number' ? context['sectionsPercent'] : null,
@@ -228,6 +241,21 @@ export function validateAgentForm(tree: AgentEditorContext, form: AgentForm, lim
     }
     if (!form.model.trim()) errors.model = 'Choose a model for this provider.';
   } else if (form.model.trim()) errors.provider = 'Choose the provider this model is from.';
+  if (form.models) {
+    const seen = new Set<string>();
+    for (const m of form.models) {
+      const label = m.model.trim() || '(no model)';
+      if (!m.model.trim()) errors.model ??= 'Every model needs a model id.';
+      if (!m.providers.length) errors.provider ??= `Choose a provider for ${label}.`;
+      for (const p of m.providers) {
+        if (limits.providers && !limits.providers.some((x) => x.toLowerCase() === p.trim().toLowerCase()) && p !== 'openrouter') errors.provider ??= `"${p}" is not a provider in Settings.`;
+      }
+      const key = `${m.providers.map((p) => p.trim().toLowerCase()).join('\0')}\0\0${m.model.trim()}`;
+      if (seen.has(key)) errors.model ??= `${label} is listed twice with the same provider.`;
+      seen.add(key);
+    }
+    if (form.models.length > 20) errors.model ??= 'An agent can have at most 20 models.';
+  }
   if (!Number.isInteger(form.maxInputTokens) || form.maxInputTokens < 2000 || form.maxInputTokens > 10_000_000) errors.maxInputTokens = 'Enter 2,000 to 10,000,000 tokens.';
   if (form.oldMessagesPercent !== null && (!Number.isInteger(form.oldMessagesPercent) || form.oldMessagesPercent < 0 || form.oldMessagesPercent > 100)) errors.oldMessagesPercent = 'Enter a whole percentage from 0 to 100, or leave blank.';
   if (form.sectionsPercent != null && (!Number.isInteger(form.sectionsPercent) || form.sectionsPercent < 0 || form.sectionsPercent > 50)) errors.sectionsPercent = 'Enter a whole percentage from 0 to 50, or leave blank.';
@@ -262,6 +290,29 @@ export function validateAgentForm(tree: AgentEditorContext, form: AgentForm, lim
   return errors;
 }
 
+/**
+ * With a models list, its first entry is the default and provider/model are
+ * that entry. provider/model win: a client that edits only them (the
+ * terminal, older pages) changes the default entry, and clearing them drops
+ * it. Clients that edit the list keep provider/model equal to its first entry.
+ */
+function syncDefaultModel(form: AgentForm): AgentForm {
+  if (!form.models) return form;
+  const models = form.models.map((m) => ({ providers: [...m.providers], model: m.model }));
+  const provider = form.provider.trim();
+  const model = form.model.trim();
+  const first = models[0];
+  if (!provider && !model) {
+    if (first) models.shift();
+  } else if (!first) models.push({ providers: [provider], model });
+  else if (first.providers[0]?.toLowerCase() !== provider.toLowerCase() || first.model !== model) {
+    // Failover accounts after the first stay with the default entry.
+    models[0] = { providers: [provider, ...first.providers.slice(1).filter((p) => p.toLowerCase() !== provider.toLowerCase())], model };
+  }
+  const now = models[0];
+  return { ...form, models, provider: now?.providers[0] ?? '', model: now?.model ?? '' };
+}
+
 /** The agent file's JSON for a form, on top of what the file had (fields the form doesn't show stay). */
 function rawFor(form: AgentForm, before: Record<string, unknown>, renamed: boolean): Record<string, unknown> {
   const raw: Record<string, unknown> = { ...before };
@@ -277,7 +328,17 @@ function rawFor(form: AgentForm, before: Record<string, unknown>, renamed: boole
   set('description', form.description.trim() || undefined);
   const provider = form.provider.trim();
   const model = form.model.trim();
-  if (Array.isArray(raw['models'])) {
+  if (form.models && (form.models.length > 1 || Array.isArray(raw['models']))) {
+    // Several models (or a file that already lists them): written as "models", the default first.
+    const list = form.models.map((m) => {
+      const accounts = m.providers.map((p) => p.trim());
+      return { provider: accounts.length === 1 ? accounts[0] : accounts, model: m.model.trim() };
+    });
+    if (list.length) raw['models'] = list;
+    else delete raw['models'];
+    delete raw['provider'];
+    delete raw['model'];
+  } else if (Array.isArray(raw['models'])) {
     // A file with "models": the form edits the default (first) entry; the others stay.
     const list = [...(raw['models'] as unknown[])];
     if (!provider) list.shift();
@@ -376,6 +437,7 @@ function formField(field: string | undefined): keyof AgentForm | undefined {
  * Returns the agent's file.
  */
 export function saveAgentForm(tree: AgentEditorContext, form: AgentForm, limits: AgentFormLimits, original?: string): string {
+  form = syncDefaultModel(form);
   const errors = validateAgentForm(tree, form, limits, original);
   if (Object.keys(errors).length) throw new AgentFormError(errors);
   const name = form.name.trim();

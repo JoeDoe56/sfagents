@@ -2277,6 +2277,9 @@ export class WebServer {
           description: String(form.description ?? ''),
           provider: String(form.provider ?? ''),
           model: String(form.model ?? ''),
+          ...(Array.isArray(form.models)
+            ? { models: form.models.map((m) => ({ providers: Array.isArray(m?.providers) ? m.providers.map(String) : [], model: String(m?.model ?? '') })) }
+            : {}),
           maxInputTokens: Number(form.maxInputTokens ?? 48000),
           oldMessagesPercent: form.oldMessagesPercent == null ? null : Number(form.oldMessagesPercent),
           sectionsPercent: form.sectionsPercent == null ? null : Number(form.sectionsPercent),

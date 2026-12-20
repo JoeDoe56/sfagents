@@ -141,7 +141,7 @@ describe('the agent editor (core)', () => {
     });
     const t = tree();
     assert.equal(t.byId.get('writer')!.definition.systemPrompt, 'You write.\nBe careful.', 'it loads, with the prompt file filled in');
-    assert.deepEqual(readAgentForm(t, 'writer'), form({ mcpServers: ['files'], memoryMb: 8192, speak: true }));
+    assert.deepEqual(readAgentForm(t, 'writer'), { ...form({ mcpServers: ['files'], memoryMb: 8192, speak: true }), models: [{ providers: ['Claude'], model: 'claude-sonnet-5-5' }] });
     assert.equal(instructionsLength('You write.\n@rules.txt', [{ name: 'rules.txt', chars: 11 }]), 'You write.\nBe careful.'.length);
   });
 
@@ -327,5 +327,32 @@ describe('the agent editor with "models"', () => {
     assert.deepEqual(raw['models'], [{ provider: ['OpenRouter 1', 'Claude'], model: 'a/three' }, { provider: 'Claude', model: 'two' }]);
     assert.equal(raw['provider'], undefined);
     assert.equal(raw['model'], undefined);
+  });
+});
+
+describe('the agent editor: a list of models', () => {
+  test('form.models round trips; one model keeps the old fields, several write "models" with the first as default', () => {
+    const { dir, tree: t } = project([baseAgent('main')]);
+    const f = readAgentForm(t(), 'main');
+    assert.deepEqual(f.models, [{ providers: [f.provider], model: f.model }]);
+    saveAgentForm(t(), { ...f, provider: 'Claude', model: 'opus', models: [{ providers: ['Claude'], model: 'opus' }, { providers: ['OpenRouter 1', 'Claude'], model: 'a/b' }] }, LIMITS, 'main');
+    let raw = agentFile(dir, 'main');
+    assert.deepEqual(raw['models'], [{ provider: 'Claude', model: 'opus' }, { provider: ['OpenRouter 1', 'Claude'], model: 'a/b' }]);
+    assert.equal(raw['provider'], undefined);
+    const back = readAgentForm(t(), 'main');
+    assert.equal(back.provider, 'Claude');
+    assert.equal(back.model, 'opus');
+    assert.equal(back.models!.length, 2);
+    assert.ok(validateAgentForm(t(), { ...back, models: [back.models![0]!, back.models![0]!] }, LIMITS, 'main').model, 'duplicates refused');
+    assert.ok(validateAgentForm(t(), { ...back, models: [{ providers: ['Nope'], model: 'x' }] }, LIMITS, 'main').provider, 'unknown provider refused');
+    saveAgentForm(t(), { ...back, provider: 'OpenRouter 1', model: 'a/b', models: [back.models![1]!] }, LIMITS, 'main');
+    raw = agentFile(dir, 'main');
+    assert.deepEqual(raw['models'], [{ provider: ['OpenRouter 1', 'Claude'], model: 'a/b' }]);
+    // A client that edits only provider/model (the terminal) changes the default entry and keeps its failover.
+    saveAgentForm(t(), { ...readAgentForm(t(), 'main'), model: 'c/d' }, LIMITS, 'main');
+    assert.deepEqual(agentFile(dir, 'main')['models'], [{ provider: ['OpenRouter 1', 'Claude'], model: 'c/d' }]);
+    // A new first account replaces the old first, as with a "provider" list; the other accounts stay.
+    saveAgentForm(t(), { ...readAgentForm(t(), 'main'), provider: 'Claude' }, LIMITS, 'main');
+    assert.deepEqual(agentFile(dir, 'main')['models'], [{ provider: 'Claude', model: 'c/d' }]);
   });
 });
