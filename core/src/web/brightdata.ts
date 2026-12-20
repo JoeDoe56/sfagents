@@ -54,7 +54,8 @@ export class WebAccessError extends Error {}
 
 /** The key travels in the endpoint's address, so errors may repeat it: never pass it on. */
 function hideKey(message: string, key: string): string {
-  return key ? message.split(key).join('[key]').split(encodeURIComponent(key)).join('[key]') : message;
+  const masked = message.replace(/([?&]token=)[^&\s)"'`]+/g, '$1[key]');
+  return key ? masked.split(key).join('[key]').split(encodeURIComponent(key)).join('[key]') : masked;
 }
 
 /**
