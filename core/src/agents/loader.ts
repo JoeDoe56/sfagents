@@ -82,6 +82,48 @@ export function moveUserData(projectDir: string): { moved: string[]; failed: Arr
   }
   return { moved, failed };
 }
+/**
+ * Moves the contents of an older data folder (a checkout's userdata/) into
+ * SF Agents' per-user folder, once: nothing happens when the per-user folder
+ * already has an agents folder. Entries that already exist there, or can't
+ * move (in use), stay where they are and are listed in `failed`.
+ */
+export function migrateUserData(from: string, to: string): { moved: string[]; failed: Array<{ name: string; error: string }> } {
+  const moved: string[] = [];
+  const failed: Array<{ name: string; error: string }> = [];
+  if (!fs.existsSync(from) || !fs.statSync(from).isDirectory()) return { moved, failed };
+  if (fs.existsSync(path.join(to, AGENTS_DIR_NAME))) return { moved, failed };
+  if (path.resolve(from) === path.resolve(to)) return { moved, failed };
+  fs.mkdirSync(to, { recursive: true });
+  for (const name of fs.readdirSync(from)) {
+    const src = path.join(from, name);
+    const dst = path.join(to, name);
+    if (fs.existsSync(dst)) {
+      failed.push({ name, error: `${dst} already exists` });
+      continue;
+    }
+    try {
+      try {
+        fs.renameSync(src, dst);
+      } catch (error) {
+        // Another drive: copy, then remove the original.
+        if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+        fs.cpSync(src, dst, { recursive: true, errorOnExist: true });
+        fs.rmSync(src, { recursive: true, force: true });
+      }
+      moved.push(name);
+    } catch (error) {
+      failed.push({ name, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  try {
+    fs.rmdirSync(from);
+  } catch {
+    // something stayed behind; reported in failed
+  }
+  return { moved, failed };
+}
+
 /** The agent the project starts with when none is chosen: "main", else the first by name. */
 export const DEFAULT_AGENT_NAME = 'main';
 

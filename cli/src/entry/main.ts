@@ -9,7 +9,9 @@
  *   sfagents web                   serve the web interface (default http://127.0.0.1:8093)
  */
 
+import path from 'node:path';
 import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
   AccountState,
@@ -26,6 +28,7 @@ import {
   describeTree,
   ensureProject,
   moveUserData,
+  migrateUserData,
   USER_DATA_DIR_NAME,
   getErrorMessage,
   KeyringUnavailableError,
@@ -88,7 +91,7 @@ Usage:
                                         WSL distro; everywhere: the agent image)
 
 Options:
-  -c, --config <dir|file>   Project directory (holding the agents folder), or one agent file in it (default: .)
+  -c, --config <dir|file>   Project directory (holding the agents folder), or one agent file in it (default: the per-user folder, see SFAGENTS_HOME)
   -a, --agent <name>        The agent that replies (a file in agents/, without ".json"; default: main)
       --mcp <file>          MCP server definitions (default: <config dir>/mcp.json)
   -y, --yes                 Approve every tool call that would ask for confirmation
@@ -111,7 +114,8 @@ Options:
 
 Environment:
   OPENROUTER_API_KEY        API key for provider "openrouter" (may be set in <config dir>/.env)
-  SFAGENTS_HOME             Folder for settings.json and providers.json (default: the per-user app folder)
+  SFAGENTS_HOME             The per-user folder: agents, prompts, conversations, settings.json, providers.json
+                            (default: %APPDATA%\\SF Agents, ~/Library/Application Support/SF Agents, ~/.config/sfagents)
   SFAGENTS_DEBUG=1          Debug logging to stderr`;
 
 export interface Streams {
@@ -214,10 +218,18 @@ export async function main(argv: string[], streams: Streams = { stdout: process.
     // The app starts even when its folders are missing or its files are broken.
     const starting = command === 'web' || command === 'start';
     if (starting) {
-      // Everything of the person's lives in userdata/ (moved there from an older project's top level).
-      const { moved, failed } = moveUserData(location.configDir);
-      if (moved.length) note(`Moved ${moved.join(', ')} into ${USER_DATA_DIR_NAME}/ (everything of yours now lives there; it is the one folder git ignores)`);
-      for (const f of failed) note(`Couldn't move ${f.name} into ${USER_DATA_DIR_NAME}/: ${f.error}. Move it by hand while SF Agents is stopped.`);
+      if (values.config) {
+        // A project named with --config keeps its data in its userdata/ (moved there from an older project's top level).
+        const { moved, failed } = moveUserData(location.configDir);
+        if (moved.length) note(`Moved ${moved.join(', ')} into ${USER_DATA_DIR_NAME}/ (everything of yours now lives there; it is the one folder git ignores)`);
+        for (const f of failed) note(`Couldn't move ${f.name} into ${USER_DATA_DIR_NAME}/: ${f.error}. Move it by hand while SF Agents is stopped.`);
+      } else {
+        // Everything of the person's lives in the per-user folder; the checkout's userdata/ moves there once.
+        const checkoutData = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..'), USER_DATA_DIR_NAME);
+        const { moved, failed } = migrateUserData(checkoutData, location.configDir);
+        if (moved.length) note(`Moved ${moved.join(', ')} from ${checkoutData} into ${location.configDir} (SF Agents now opens the same agents and conversations from any folder)`);
+        for (const f of failed) note(`Couldn't move ${f.name} from ${checkoutData}: ${f.error}. Move it by hand while SF Agents is stopped.`);
+      }
       location = locateConfig(values.config, values.mcp, process.cwd(), values.agent);
     }
     loadEnvFile(location.configDir);

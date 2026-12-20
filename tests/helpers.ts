@@ -321,12 +321,14 @@ export interface CliResult {
   stderr: string;
 }
 
-export function runCli(args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeoutMs?: number } = {}): Promise<CliResult> {
+export function runCli(args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeoutMs?: number; /** Run as the person would: no --config added for cwd. */ noConfig?: boolean } = {}): Promise<CliResult> {
   return new Promise((resolve, reject) => {
     const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: '1', ...options.env };
     delete env['OPENROUTER_API_KEY'];
     if (options.env?.['OPENROUTER_API_KEY']) env['OPENROUTER_API_KEY'] = options.env['OPENROUTER_API_KEY'];
-    const child = spawn(process.execPath, [CLI_ENTRY, ...args], { cwd: options.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    // Without --config SF Agents uses the per-user folder; a test that runs it in a project folder names that folder.
+    const withConfig = options.cwd && !options.noConfig && !args.includes('--config') && !args.includes('-c') ? [...args, '--config', options.cwd] : args;
+    const child = spawn(process.execPath, [CLI_ENTRY, ...withConfig], { cwd: options.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d: Buffer) => (stdout += d.toString()));

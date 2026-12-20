@@ -2,8 +2,8 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadAgentTree, describeTree, ConfigError, ensureProject, locateProject, withRoot, moveUserData, defaultConversationFile } from '@sfagents/core';
-import { baseAgent, makeTempDir, writeJson, writeAgent, stdioServerConfig } from './helpers.js';
+import { loadAgentTree, describeTree, ConfigError, ensureProject, locateProject, withRoot, moveUserData, migrateUserData, defaultConversationFile } from '@sfagents/core';
+import { baseAgent, makeTempDir, writeJson, writeAgent, stdioServerConfig, runCli } from './helpers.js';
 
 /** A project: files are relative to it (agents go in "agents/"). */
 function setup(files: Record<string, unknown>, mcp?: unknown): string {
@@ -277,5 +277,36 @@ describe('prompts folder', () => {
     fs.writeFileSync(path.join(dir, 'prompts', 'coding.txt'), 'mine');
     ensureProject(dir);
     assert.equal(fs.readFileSync(path.join(dir, 'prompts', 'coding.txt'), 'utf8'), 'mine');
+  });
+});
+
+describe('the per-user folder', () => {
+  test('migrateUserData moves a userdata folder once and never over existing data', () => {
+    const from = path.join(makeTempDir(), 'userdata');
+    const to = path.join(makeTempDir(), 'home');
+    writeAgent(from, baseAgent('main'));
+    fs.writeFileSync(path.join(from, 'mcp.json'), '{}');
+    const r = migrateUserData(from, to);
+    assert.deepEqual(r.moved.sort(), ['agents', 'mcp.json']);
+    assert.ok(fs.existsSync(path.join(to, 'agents', 'main.json')));
+    assert.equal(fs.existsSync(from), false, 'the emptied folder is removed');
+    // A second userdata never overwrites a per-user folder that already has agents.
+    const again = path.join(makeTempDir(), 'userdata');
+    writeAgent(again, baseAgent('other'));
+    assert.deepEqual(migrateUserData(again, to), { moved: [], failed: [] });
+    assert.ok(fs.existsSync(path.join(again, 'agents', 'other.json')));
+  });
+
+  test('without --config, start opens the same agents and conversation from any folder', async () => {
+    const home = makeTempDir();
+    const env = { SFAGENTS_HOME: home };
+    const a = await runCli(['start', '--ephemeral'], { cwd: makeTempDir(), env, input: '/exit\n', noConfig: true });
+    assert.match(a.stderr, /Created .*agents/);
+    assert.ok(fs.existsSync(path.join(fs.realpathSync(home), 'agents', 'main.json')), 'agents are created in the per-user folder');
+    const elsewhere = makeTempDir();
+    const b = await runCli(['agents', 'validate'], { cwd: elsewhere, env, noConfig: true });
+    assert.equal(b.code, 0, b.stderr);
+    assert.equal(fs.existsSync(path.join(elsewhere, 'agents')), false, 'nothing is created in the current folder');
+    assert.equal(fs.existsSync(path.join(elsewhere, 'userdata')), false);
   });
 });

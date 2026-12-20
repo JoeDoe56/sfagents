@@ -6,7 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { AGENTS_DIR_NAME, dataDirFor, locateProject, loadAgentTree, type AgentTree } from '@sfagents/core';
+import { AGENTS_DIR_NAME, dataDirFor, locateProject, loadAgentTree, sfagentsHome, type AgentTree } from '@sfagents/core';
 
 export const MCP_CONFIG_FILE = 'mcp.json';
 export const ENV_FILE = '.env';
@@ -20,11 +20,12 @@ export interface ConfigLocation {
 }
 
 /**
- * `--config` names the project directory (default: the current one) or one
+ * `--config` names the project directory (default: the per-user folder) or one
  * agent file in its agents folder; `--agent` names the agent to start with.
  */
 export function locateConfig(configOption: string | undefined, mcpOption: string | undefined, cwd = process.cwd(), agentOption?: string): ConfigLocation {
-  const located = locateProject(path.resolve(cwd, configOption ?? '.'));
+  // Without --config: SF Agents' per-user folder, whatever folder it was started from.
+  const located = locateProject(configOption ? path.resolve(cwd, configOption) : sfagentsHome());
   const configDir = located.projectDir;
   const mcpFile = mcpOption ? path.resolve(cwd, mcpOption) : path.join(dataDirFor(configDir), MCP_CONFIG_FILE);
   const agent = agentOption ?? located.agent;

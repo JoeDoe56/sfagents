@@ -288,7 +288,7 @@ describe('persistent conversation (CLI)', () => {
   test('a second writer is refused while the first is running', async () => {
     handler = () => ({ text: 'ok' });
     const dir = cliProject();
-    const first = spawn(process.execPath, [CLI_ENTRY, 'start'], { cwd: dir, env: { ...process.env, NO_COLOR: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const first = spawn(process.execPath, [CLI_ENTRY, 'start', '--config', dir], { cwd: dir, env: { ...process.env, NO_COLOR: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '';
     first.stdout.on('data', (d: Buffer) => (out += d.toString()));
     await new Promise<void>((resolve) => {
@@ -323,7 +323,7 @@ describe('persistent conversation (CLI)', () => {
     };
     const dir = cliProject({});
     const file = path.join(dir, 'userdata', '.sfagents', 'conversation.md');
-    const child = spawn(process.execPath, [CLI_ENTRY, 'start', '--yes'], { cwd: dir, env: { ...process.env, NO_COLOR: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [CLI_ENTRY, 'start', '--yes', '--config', dir], { cwd: dir, env: { ...process.env, NO_COLOR: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
     child.stdin.write('run the slow command\n');
     await new Promise<void>((resolve, reject) => {
       const started = Date.now();
