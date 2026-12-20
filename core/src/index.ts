@@ -91,6 +91,7 @@ export {
   readConversation,
 } from './conversation/store.js';
 export type { ConversationStore, HeaderInfo, OpenReport, StoreIO } from './conversation/store.js';
+export { ConversationDatabase, SqliteConversationStore, globalMessageId } from './conversation/sqlite-store.js';
 export { ConversationLock, ConversationLockedError, forceUnlock, readLock } from './conversation/lock.js';
 export type { LockInfo } from './conversation/lock.js';
 export {

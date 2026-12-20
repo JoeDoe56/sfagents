@@ -1,0 +1,80 @@
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { ConversationDatabase, ConversationStorageError, InvalidOperationError, parseConversation, serializeConversation, type ConversationStore } from '@sfagents/core';
+import { makeTempDir } from './helpers.js';
+
+const MAIN = { conversationKind: 'main' as const };
+
+function appendUser(store: ConversationStore, content: string) {
+  return store.append({ kind: 'message', id: `m${store.state.nextSeq}`, run: 'r1', role: 'user', agent: 'main', content });
+}
+
+describe('SQLite conversation database', () => {
+  test('creates, appends and reopens a thread with identical state', () => {
+    const file = path.join(makeTempDir(), 'sfagents.db');
+    const db = ConversationDatabase.open(file);
+    const store = db.thread('main', MAIN);
+    appendUser(store, 'first');
+    appendUser(store, 'second\r\nwith CRLF and <!-- sfa:end x --> and \u{1F600}');
+    const before = JSON.stringify(store.state.records);
+    store.close();
+    db.close();
+
+    const again = ConversationDatabase.open(file);
+    const reopened = again.thread('main', MAIN);
+    assert.deepEqual(reopened.state.messages.map((m) => m.content), ['first', 'second\r\nwith CRLF and <!-- sfa:end x --> and \u{1F600}']);
+    assert.equal(JSON.stringify(reopened.state.records), before, 'records come back exactly');
+    // The Markdown export reads back the same (fence markers are random per write, so compare parsed).
+    assert.equal(parseConversation(serializeConversation(reopened.state.records)).records.length, reopened.state.records.length);
+    appendUser(reopened, 'third');
+    assert.equal(again.records('main').length, 4);
+    reopened.close();
+    again.close();
+  });
+
+  test('invalid records are refused before anything is written', () => {
+    const db = ConversationDatabase.open(':memory:');
+    const store = db.thread('main', MAIN);
+    const n = db.records('main').length;
+    assert.throws(() => store.append({ kind: 'message', id: 'm9', run: 'r1', role: 'tool', agent: 'main', callId: 'nope', tool: 'x', content: 'x' }), InvalidOperationError);
+    assert.equal(db.records('main').length, n);
+    appendUser(store, 'still works');
+    db.close();
+  });
+
+  test('threads are separate; messages are found by thread; a thread opens once', () => {
+    const db = ConversationDatabase.open(':memory:');
+    const main = db.thread('main', MAIN);
+    const t = db.thread('main--helper', { conversationKind: 'thread', agent: 'main,helper' });
+    appendUser(main, 'to the person');
+    appendUser(t, 'between agents');
+    appendUser(t, 'more');
+    assert.equal(main.state.messages.length, 1);
+    assert.equal(t.state.messages.length, 2);
+    const list = db.threads();
+    assert.deepEqual(list.map((x) => x.id).sort(), ['main', 'main--helper']);
+    assert.equal(list.find((x) => x.id === 'main--helper')!.messages, 2);
+    assert.equal(db.threadOfMessage('main--helper/m2'), 'main--helper');
+    assert.throws(() => db.thread('main', MAIN), /already open/);
+    assert.throws(() => db.thread('main--helper', MAIN), /already open/);
+    t.close();
+    assert.throws(() => db.thread('main--helper', MAIN), /is a thread, not a main/);
+    db.close();
+  });
+
+  test('a second writer on the same thread is stopped instead of interleaving', () => {
+    const file = path.join(makeTempDir(), 'sfagents.db');
+    const a = ConversationDatabase.open(file);
+    const b = ConversationDatabase.open(file);
+    const sa = a.thread('main', MAIN);
+    const sb = b.thread('main', MAIN);
+    appendUser(sa, 'from a');
+    assert.throws(() => appendUser(sb, 'from b'), (e: unknown) => e instanceof ConversationStorageError && /another writer/.test(e.message));
+    assert.throws(() => appendUser(sb, 'again'), ConversationStorageError, 'writes stay stopped');
+    appendUser(sa, 'a goes on');
+    assert.deepEqual(a.records('main').filter((r) => r.kind === 'message').length, 2);
+    a.close();
+    b.close();
+  });
+});
