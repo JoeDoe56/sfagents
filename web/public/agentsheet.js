@@ -457,28 +457,54 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
   function showMemory() {
     const q = info?.id ? `?agent=${encodeURIComponent(info.id)}` : '';
     let memory = null;
-    const textarea = el('textarea', 'ag-memory');
-    textarea.setAttribute('aria-label', 'Memory');
-    textarea.rows = 16;
+    let alertEl = null;
+    // Same card field as the agent editor's Instructions: full width, monospace, character count in the header.
+    const area = el('textarea', 'ae-instructions');
+    area.setAttribute('aria-label', 'Memory');
+    area.rows = 16;
+    area.spellcheck = true;
+    area.placeholder = 'Lasting facts, preferences and lessons…';
+    const count = el('span', 'ae-count', '');
+    const countLine = () => (count.textContent = `${area.value.length.toLocaleString()} characters`);
+    area.addEventListener('input', countLine);
+    const box = el('div', 'sf-row ae-area');
+    box.append(area);
+    const section = createSection({
+      title: 'Memory',
+      rows: [box],
+      note: 'Kept for every copy of this agent, in every conversation. Lasting facts, your preferences, project conventions and lessons only: not the current task (that goes in the plan) and no secrets. About 8 KB.',
+    });
+    section.el.querySelector('.sf-section-title')?.append(count);
+    // A revision conflict is shown as a destructive sfgl row under the field.
+    const showConflict = (message) => {
+      alertEl?.remove();
+      alertEl = createSection({ rows: [createRow({ title: message, wrap: true, destructive: true })] }).el;
+      section.el.after(alertEl);
+    };
     openSheet({
       title: 'Memory',
       detents: ['large'],
       className: 'ag-memory-sheet',
       onConfirm: async () => {
-        const res = await fetch(`/api/agent-memory${q}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: textarea.value, revision: memory?.revision ?? 0 }) });
+        const res = await fetch(`/api/agent-memory${q}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: area.value, revision: memory?.revision ?? 0 }) });
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
-          showError(body.error || 'Memory could not be saved.');
+          if (res.status === 409) showConflict('Memory changed since you opened it. Reopen it to see the latest, then add your change again.');
+          else showError(body.error || 'Memory could not be saved.');
           return false;
         }
         memory = await res.json();
+        alertEl?.remove();
+        alertEl = null;
         toast('Memory saved');
       },
       build(sheet) {
-        sheet.body.append(textarea);
+        sheet.body.append(section.el);
+        countLine();
         getJson(`/api/agent-memory${q}`).then((m) => {
           memory = m;
-          textarea.value = m.text;
+          area.value = m.text;
+          countLine();
         }).catch((e) => showError(e?.message || 'Memory could not be read.'));
       },
     });
