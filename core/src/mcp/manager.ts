@@ -76,7 +76,7 @@ export interface McpManagerOptions {
   secrets?: SecretStore;
 }
 
-const KEYRING_REF = /\$\{keyring:([A-Za-z0-9_.-]{1,80})\}/g;
+const KEYRING_REF = /\$\{keyring:((?:web:)?[A-Za-z0-9_.-]{1,80})\}/g;
 
 /** Replaces each `${keyring:NAME}` with the secret stored as `mcp:NAME`. Errors name the reference, never the value. */
 async function expandKeyringRefs(cfg: McpServerConfig, secrets: SecretStore | undefined): Promise<McpServerConfig> {
@@ -85,7 +85,8 @@ async function expandKeyringRefs(cfg: McpServerConfig, secrets: SecretStore | un
     let out = value;
     for (const name of names) {
       if (!secrets) throw new Error(`${"${keyring:" + name + "}"} needs the OS keyring, which is not available`);
-      const secret = await secrets.get(`mcp:${name}`);
+      // "web:NAME" names an existing keyring entry as it is; other names are mcp:NAME.
+      const secret = await secrets.get(name.startsWith('web:') ? name : `mcp:${name}`);
       if (secret === null) throw new Error(`keyring entry "${name}" is not set (add it in Settings → MCP Servers)`);
       out = out.split("${keyring:" + name + "}").join(secret);
     }

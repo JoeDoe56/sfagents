@@ -10,8 +10,6 @@ import type { McpServerConfig } from './config.js';
 export interface McpPreset {
   id: string;
   label: string;
-  /** Keyring entry name the preset reads its key from (mcp:NAME). */
-  keyName?: string;
   server: McpServerConfig;
   /** Network level an agent needs to use the server. */
   network: 'off' | 'pkg' | 'on';
@@ -23,9 +21,9 @@ export const MCP_PRESETS: readonly McpPreset[] = Object.freeze([
   {
     id: 'brightdata',
     label: 'Bright Data (web search and pages)',
-    keyName: 'brightdata',
+    // The key is the one Settings → Web Access stores (keyring entry web:brightdata).
     server: {
-      httpUrl: `${BRIGHT_DATA_MCP_URL}?tools=${BRIGHT_DATA_TOOLS.join(',')}`,
+      httpUrl: `${BRIGHT_DATA_MCP_URL}?token=\${keyring:web:brightdata}&tools=${BRIGHT_DATA_TOOLS.join(',')}`,
       description: 'Web search and page scraping through Bright Data',
     },
     network: 'on',
