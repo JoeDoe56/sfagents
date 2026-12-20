@@ -19,7 +19,8 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { ChatMessage } from '../providers/types.js';
 import { FileConversationStore, MemoryConversationStore, readConversation, type ConversationStore, type StoreIO } from '../conversation/store.js';
-import type { ConversationState } from '../conversation/state.js';
+import { ConversationState } from '../conversation/state.js';
+import type { ConversationDatabase } from '../conversation/sqlite-store.js';
 import { toChatMessages, type ReplayTarget } from '../conversation/service.js';
 import { estimateMessages } from '../conversation/context.js';
 import type { MessageRecord, ToolMessageStatus } from '../conversation/types.js';
@@ -86,7 +87,25 @@ export class ThreadService {
     /** The state directory (".sfagents"); undefined keeps threads in memory. */
     readonly stateDir: string | undefined,
     private readonly io?: Partial<StoreIO>,
+    /** When given, threads live in this database; an existing threads/<key>.md is imported once on first open. */
+    private readonly database?: ConversationDatabase,
   ) {}
+
+  /** A thread's state from the database, importing its Markdown file the first time. */
+  private fromDatabase(key: string): ConversationState | undefined {
+    const db = this.database!;
+    this.importMarkdown(key);
+    if (!db.hasThread(key)) return undefined;
+    const records = db.records(key);
+    return ConversationState.from(records, records.map((r) => r.seq), `${db.file}#${key}`);
+  }
+
+  private importMarkdown(key: string): void {
+    const db = this.database;
+    if (!db || !this.stateDir || db.hasThread(key)) return;
+    const file = path.join(this.stateDir, this.relPath(key));
+    if (fs.existsSync(file)) db.importRecords(key, readConversation(file).state.records);
+  }
 
   relPath(key: string): string {
     return `${THREADS_DIR_NAME}/${key}.md`;
@@ -96,7 +115,10 @@ export class ThreadService {
     let store = this.stores.get(key);
     if (store) return store;
     const header = { conversationKind: 'thread' as const, agent: agents.join(','), run: instance > 1 ? `instance-${instance}` : undefined };
-    store = this.stateDir
+    if (this.database) this.importMarkdown(key);
+    store = this.database
+      ? this.database.thread(key, header)
+      : this.stateDir
       ? FileConversationStore.open(path.join(this.stateDir, this.relPath(key)), { header, io: this.io })
       : new MemoryConversationStore(header);
     this.stores.set(key, store);
@@ -184,6 +206,16 @@ export class ThreadService {
       });
     };
     for (const [key, store] of this.stores) add(key, store.state);
+    if (this.database) {
+      for (const t of this.database.threads()) {
+        if (t.kind !== 'thread' || seen.has(t.id)) continue;
+        try {
+          add(t.id, this.fromDatabase(t.id));
+        } catch {
+          // an unreadable thread is not listed
+        }
+      }
+    }
     if (this.stateDir) {
       const dir = path.join(this.stateDir, THREADS_DIR_NAME);
       if (fs.existsSync(dir)) {
@@ -207,6 +239,7 @@ export class ThreadService {
     if (!/^[A-Za-z0-9_.-]+$/.test(key)) return undefined;
     const live = this.stores.get(key);
     if (live) return live.state;
+    if (this.database) return this.fromDatabase(key);
     if (!this.stateDir) return undefined;
     const file = path.join(this.stateDir, this.relPath(key));
     return fs.existsSync(file) ? readConversation(file).state : undefined;

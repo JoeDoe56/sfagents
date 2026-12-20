@@ -1,7 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
-import { ConversationDatabase, ConversationStorageError, FileConversationStore, InvalidOperationError, readConversation, parseConversation, serializeConversation, type ConversationStore } from '@sfagents/core';
+import { ConversationDatabase, ConversationStorageError, FileConversationStore, ThreadService, InvalidOperationError, readConversation, parseConversation, serializeConversation, type ConversationStore } from '@sfagents/core';
 import { makeTempDir } from './helpers.js';
 
 const MAIN = { conversationKind: 'main' as const };
@@ -100,6 +101,44 @@ describe('importing Markdown conversations', () => {
     assert.throws(() => db.importRecords('main', state.records), /already exists/);
     assert.throws(() => db.importRecords('other', state.records.slice(1)), /not a conversation header/);
     assert.equal(db.hasThread('other'), false, 'nothing written for a refused import');
+    db.close();
+  });
+});
+
+describe('agent threads in the database', () => {
+  test('an existing thread file is imported once; new messages go to the database; listing and reading use it', async () => {
+    const stateDir = makeTempDir();
+    // An old Markdown thread, as phase 0 wrote it.
+    const old = new ThreadService(stateDir);
+    const ac = new AbortController();
+    const l1 = await old.acquire('main', 'worker', 1, ac.signal);
+    appendUser(l1.store, 'from the markdown days');
+    l1.release();
+    old.close();
+    const mdFile = path.join(stateDir, old.relPath(l1.key));
+    const mdBefore = fs.readFileSync(mdFile, 'utf8');
+
+    const db = ConversationDatabase.open(path.join(stateDir, 'sfagents.db'));
+    const svc = new ThreadService(stateDir, undefined, db);
+    const l2 = await svc.acquire('main', 'worker', 1, ac.signal);
+    assert.equal(l2.key, l1.key, 'same thread');
+    assert.deepEqual(l2.store.state.messages.map((m) => m.content), ['from the markdown days']);
+    appendUser(l2.store, 'into the database');
+    l2.release();
+    assert.equal(fs.readFileSync(mdFile, 'utf8'), mdBefore, 'the Markdown file is left as it was');
+    assert.deepEqual(db.records(l1.key).filter((r) => r.kind === 'message').length, 2);
+    svc.close();
+
+    // Reopened: read from the database, not imported again.
+    const svc2 = new ThreadService(stateDir, undefined, db);
+    assert.deepEqual(svc2.read(l1.key)?.messages.map((m) => m.content), ['from the markdown days', 'into the database']);
+    const list = svc2.list();
+    assert.equal(list.length, 1);
+    assert.equal(list[0]!.key, l1.key);
+    const l3 = await svc2.acquire('main', 'worker', 1, ac.signal);
+    assert.equal(l3.store.state.messages.length, 2);
+    l3.release();
+    svc2.close();
     db.close();
   });
 });
