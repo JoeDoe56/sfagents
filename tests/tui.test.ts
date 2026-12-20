@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
-import { ConversationService, loadAgentTree } from '@sfagents/core';
+import { ConversationDatabase, ConversationService, loadAgentTree } from '@sfagents/core';
 import { LogBook, WebServer } from '@sfagents/web';
 import { Tui } from '@sfagents/cli/dist/terminal/tui.js';
 import { answerText, numberedAnswer } from '@sfagents/cli/dist/terminal/panes.js';
@@ -358,6 +358,46 @@ describe('terminal interface', () => {
       await done;
       await server.close();
       conversation.close();
+    }
+  });
+
+  test('/agent bob while main replies: bob’s conversation is shown, and main’s reply is there when main is shown again', async () => {
+    const dir = makeTempDir('sfagents-tui-');
+    writeAgent(dir, { ...baseAgent('main') });
+    writeAgent(dir, baseAgent('bob'));
+    const tree = loadAgentTree(dir);
+    const state = path.join(dir, '.sfagents');
+    fs.mkdirSync(state, { recursive: true });
+    const db = ConversationDatabase.open(path.join(state, 'sfagents.db'));
+    const conversation = ConversationService.open(path.join(state, 'conversation.md'), { configDir: tree.configDir, database: db });
+    const script: Script = (_req, _n, agent) => (agent === 'bob' ? { text: 'bob here' } : { text: 'main done', delayMs: 3000 });
+    const server = new WebServer({ tree, conversation, port: 0, providerFactory: scriptedFactory(script).factory, watchAgents: false, auth: false });
+    const url = await server.start();
+    const term = new Terminal();
+    const tui = new Tui({ server, logs: new LogBook(), url, input: term.input, output: term.output, captureOutput: false });
+    const done = tui.run();
+    try {
+      await term.type('hi main');
+      await until('main’s message', () => term.screen().includes('hi main'));
+      await term.type('/agent bob');
+      await until('the switch', () => term.screen().includes('"bob"') && term.screen().includes('replies from now on'));
+      assert.doesNotMatch(term.screen(), /Wait for the current reply/);
+      // Main's reply is still running (3 s delay) while bob is shown: the status must not say replying.
+      assert.doesNotMatch(term.screen(), /● replying/, 'the status is bob’s, not main’s run');
+      assert.ok(!term.screen().includes('hi main'), 'bob’s conversation is shown, not main’s');
+      await term.type('hi bob');
+      await until('bob’s reply', () => term.screen().includes('bob here'));
+      assert.ok(!term.screen().includes('main done'), 'main’s reply is not shown while bob is');
+      await term.type('/agent main');
+      await until('main’s finished reply', () => term.screen().includes('hi main') && term.screen().includes('main done'));
+      assert.ok(!term.screen().includes('hi bob'), 'bob’s messages are gone from main’s screen');
+      assert.deepEqual(db.threads().map((t) => t.id).sort(), ['agent/bob', 'main']);
+    } finally {
+      tui.quit();
+      await done;
+      await server.close();
+      conversation.close();
+      db.close();
     }
   });
 });
