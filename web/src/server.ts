@@ -609,6 +609,7 @@ export class WebServer {
       this.log(`usage: ${record?.name ?? id}: ${planUsageText(u)}`);
       if (this.registry.find(this.agentInfo().account)?.id === id) void this.usageInfo(false).then((u) => this.broadcast('usage', u));
     });
+    this.usage.onChange((id, u) => this.warnUsage(id, u));
     this.runtime = new AgentRuntime({
       log: (line) => this.log(line),
       tree: options.tree,
@@ -1941,6 +1942,24 @@ export class WebServer {
    * ChatGPT's is read from Codex when it is older than a minute; Claude's is
    * what the last request reported.
    */
+  /** Highest warning level (80 or 95) already sent for each plan window of a reset period. */
+  private readonly usageWarned = new Map<string, number>();
+
+  /** At 80% and 95% of a plan window, log and broadcast a warning once per level and reset period. */
+  private warnUsage(id: string, u: PlanUsage): void {
+    const marks: Array<[string, PlanUsage['fiveHour']]> = [['5-hour', u.fiveHour], ['weekly', u.weekly]];
+    for (const [name, w] of marks) {
+      if (!w?.resetsAt) continue;
+      const level = w.usedPercent >= 95 ? 95 : w.usedPercent >= 80 ? 80 : 0;
+      if (!level) continue;
+      const key = `${id}:${name}:${w.resetsAt}`;
+      if (level <= (this.usageWarned.get(key) ?? 0)) continue;
+      this.usageWarned.set(key, level);
+      this.log(`usage warning: ${name} window at ${Math.round(w.usedPercent)}%`);
+      this.broadcast('usage-warning', { provider: id, window: name, percent: Math.round(w.usedPercent), level });
+    }
+  }
+
   private async usageInfo(refresh: boolean): Promise<{ account: string; kind: string | null; supported: boolean; usage: PlanUsage | null; error?: string }> {
     const account = this.agentInfo().account;
     const record = this.registry.find(account);
