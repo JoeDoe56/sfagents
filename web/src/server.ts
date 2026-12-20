@@ -1899,6 +1899,8 @@ export class WebServer {
       accounts,
       models: node.definition.models.map((m, i) => ({ provider: m.providers[0]?.provider ?? '', providers: m.providers.map((p) => p.provider), model: m.model, default: i === 0 })),
       modelChoice: this.session.modelChoice() ? { provider: this.session.model!.provider, model: this.session.model!.model } : null,
+      // The MCP servers this agent is granted (tools.mcpServers), for the agent sheet.
+      mcpServers: (node.definition.tools?.mcpServers ?? []) as Array<string | { server: string; tools?: string[] }>,
       reasoning: this.session.reasoning ?? node.definition.reasoning ?? null,
       levels: EFFORT_LEVELS,
     };
