@@ -19,10 +19,8 @@ export interface DisplayAttachment {
 export type DisplayItem =
   | { kind: 'user'; id: string; seq: number; time: string; text: string; attachments: DisplayAttachment[]; /** In a thread: the agent that wrote it. */ agent?: string; /** An inline reply: the first message of its reply thread. */ replyTo?: string; /** Sent from this GenUI view (an artifact id). */ view?: string; /** Reply works on it: false where the server refuses a reply. */ replyable?: boolean }
   | { kind: 'assistant'; id: string; seq: number; time: string; text: string; agent: string; /** The answer to an inline reply: the first message of its reply thread. */ replyTo?: string; /** Reply works on it: false where the server refuses a reply. */ replyable?: boolean }
-  | { kind: 'activity'; id: string; seq: number; time: string; text: string; status?: string; /** A message to another agent: the thread it went to. */ thread?: string; agent?: string; /** The artifact a call created or updated. */ artifact?: string; /** The run that made the call. */ run?: string }
+  | { kind: 'activity'; id: string; seq: number; time: string; text: string; status?: string; /** A message to another agent: the thread it went to. */ thread?: string; agent?: string; /** The artifact a call created or updated. */ artifact?: string; /** The run that made the call, and when it started and ended (the status line). */ run?: string; runStart?: string; runEnd?: string }
   | { kind: 'notice'; id: string; seq: number; time: string; text: string }
-  /** One agent run: its steps fold into one status line ("Working for" / "Worked for"). `end` is set when the run has ended. */
-  | { kind: 'run'; id: string; seq: number; time: string; end?: string; steps: DisplayItem[] }
   /** A temporary mode started or ended (a divider); messages written in between carry `mode` (its id) and `modeKind`. */
   | { kind: 'mode'; id: string; seq: number; time: string; op: 'start' | 'end'; modeId: string; modeKind: string; resolution?: string }
   /** Questions an agent asked the person; answered once the person has written since. */
@@ -288,26 +286,6 @@ export function replyRoots(state: ConversationState): { messages: Map<string, st
   return { messages, runs };
 }
 
-/** Folds each run's steps into one run item at the run's first step; the steps stay in it. */
-function foldRuns(items: DisplayItem[], state: ConversationState): DisplayItem[] {
-  const out: DisplayItem[] = [];
-  const at = new Map<string, number>();
-  for (const it of items) {
-    const run = it.kind === 'activity' ? it.run : undefined;
-    if (!run) {
-      out.push(it);
-      continue;
-    }
-    const i = at.get(run);
-    if (i === undefined) {
-      const rs = state.runs.get(run);
-      at.set(run, out.length);
-      out.push({ kind: 'run', id: `r:${run}`, seq: it.seq, time: rs?.start?.time ?? it.time, ...(rs?.end ? { end: rs.end.time } : {}), steps: [it] });
-    } else (out[i] as Extract<DisplayItem, { kind: 'run' }>).steps.push(it);
-  }
-  return out;
-}
-
 export function displayItems(
   state: ConversationState,
   options: { before?: number; limit?: number; /** A run in progress, shown live instead. */ hideRun?: string; /** A thread between agents: user messages carry who wrote them. */ thread?: boolean } = {},
@@ -374,7 +352,7 @@ export function displayItems(
             if (said.questions) items.push({ kind: 'questions', id: `${m.id}:${c.id}:q`, seq: m.seq, time: m.time, agent: m.agent, questions: said.questions, answered: false });
             continue;
           }
-          items.push({ kind: 'activity', id: `${m.id}:${c.id}`, seq: m.seq, time: m.time, run: m.run, text: describeCall(c.name, c.arguments), status: results.get(`${m.run}:${c.id}`) ?? 'unknown', ...threadOf(c.name, c.arguments, m.agent), ...artifactOf(c.name, c.arguments, created.get(`${m.run}:${c.id}`)) });
+          items.push({ kind: 'activity', id: `${m.id}:${c.id}`, seq: m.seq, time: m.time, run: m.run, runStart: state.runs.get(m.run)?.start?.time, runEnd: state.runs.get(m.run)?.end?.time, text: describeCall(c.name, c.arguments), status: results.get(`${m.run}:${c.id}`) ?? 'unknown', ...threadOf(c.name, c.arguments, m.agent), ...artifactOf(c.name, c.arguments, created.get(`${m.run}:${c.id}`)) });
         }
       }
     } else if (record.kind === 'run_start' && record.parentRun === undefined) {
@@ -416,8 +394,7 @@ export function displayItems(
   }
   const limit = options.limit ?? 300;
   const more = items.length > limit;
-  const folded = foldRuns(items, state);
-  return { items: more ? folded.slice(folded.length - limit) : folded, more };
+  return { items: more ? items.slice(items.length - limit) : items, more };
 }
 
 export function displayArtifact(v: ArtifactView, file?: string, stat?: { mtimeMs: number; size: number } | null): DisplayArtifact {

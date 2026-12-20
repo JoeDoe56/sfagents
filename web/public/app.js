@@ -454,6 +454,10 @@ const msgEntry = (it, side) => ({
 function entries() {
   const out = [];
   let lastTime = 0;
+  // A run's steps fold into one status line at its first step; the steps stay in the status sheet.
+  const runSteps = new Map();
+  const seenRuns = new Set();
+  for (const it of state.items) if (it.kind === 'activity' && it.run) runSteps.set(it.run, [...(runSteps.get(it.run) ?? []), it]);
   const push = (e) => out.push(e);
   if (state.more) push({ key: 'more', type: 'more' });
   for (const it of state.items) {
@@ -464,8 +468,12 @@ function entries() {
     if (Number.isFinite(t) && (it.kind === 'user' || it.kind === 'assistant')) lastTime = t;
     if (it.kind === 'user') pushUser(push, msgEntry(it, 'out'));
     else if (it.kind === 'assistant') push(msgEntry(it, 'in'));
-    else if (it.kind === 'activity') pushActivity(push, it.id, it);
-    else if (it.kind === 'run') push({ key: it.id, type: 'runstatus', run: it.id, since: Date.parse(it.time), end: it.end ? Date.parse(it.end) : null, segments: it.steps });
+    else if (it.kind === 'activity' && it.run) {
+      if (!seenRuns.has(it.run)) {
+        seenRuns.add(it.run);
+        push({ key: `run:${it.run}`, type: 'runstatus', run: it.run, since: Date.parse(it.runStart ?? it.time), end: it.runEnd ? Date.parse(it.runEnd) : null, segments: runSteps.get(it.run) ?? [] });
+      }
+    } else if (it.kind === 'activity') pushActivity(push, it.id, it);
     else if (it.kind === 'questions') push({ key: it.id, type: 'questions', questions: it.questions, answered: it.answered });
     else if (it.kind === 'mode') push({ key: it.id, type: 'modeline', op: it.op, mode: it.modeKind, resolution: it.resolution, text: modeLineText(it) });
     else push({ key: it.id, type: 'notice', text: it.text, level: /^Error/.test(it.text) ? 'error' : '' });
