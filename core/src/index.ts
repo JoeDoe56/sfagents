@@ -15,7 +15,7 @@ export type { ProjectWatcher } from './agents/watch.js';
 export { ThreadService, ThreadRecorder, ThreadBusyError, threadKey, threadPair, threadMessages, THREADS_DIR_NAME } from './agents/threads.js';
 export type { ThreadInfo, ThreadLease } from './agents/threads.js';
 export * from './runtime/events.js';
-export { AgentRuntime, AgentSession, withModel, COMPLETION_CONTINUE, COMPLETION_QUESTION, buildSystemPrompt, withStepContext } from './runtime/runtime.js';
+export { AgentRuntime, AgentSession, withModel, COMPLETION_CONTINUE, COMPLETION_QUESTION, buildSystemPrompt, withStepContext, appendToLast } from './runtime/runtime.js';
 export type { InboxItem, SendOptions } from './runtime/runtime.js';
 export type { RuntimeOptions } from './runtime/runtime.js';
 export * from './providers/types.js';
@@ -57,10 +57,13 @@ export {
   toCodexItems,
 } from './providers/codex.js';
 export type { CodexConnection, CodexProviderOptions, CodexSignInResult } from './providers/codex.js';
-export { PlanUsageStore, planUsageText, toPercent, toEpochMs } from './providers/usage.js';
+export { PlanUsageStore, planUsageText, creditsText, toPercent, toEpochMs } from './providers/usage.js';
+export { UsageWarnings, type UsageWarning } from './providers/usage-warnings.js';
+export { usageReport, usageLine, type ContextFigures, type UsageReportInput } from './usage/usage-report.js';
 export type { PlanUsage, UsageWindow } from './providers/usage.js';
 export { ClaudeSignIn, ClaudeSubscriptionProvider, CLAUDE_MODELS, CLAUDE_MODEL_ALIASES, claudeExecutable, claudePlanUsage, claudeUsageResponse, readClaudeUsage, CLAUDE_USAGE_METHOD, findAuthUrl, prepareClaudeRequest } from './providers/claude-subscription.js';
 export { sfagentsHome, writeFileAtomic, readJsonFile } from './settings/home.js';
+export { AgentMemory, MemoryError, memoryBlock, MEMORY_CAP_BYTES, type MemorySnapshot } from './memory/memory.js';
 export { AppSettings, SETTINGS, SettingsError, parseOrigin, parseSetting, settingSpec } from './settings/settings.js';
 export type { SettingSpec, SettingValue } from './settings/settings.js';
 export { HOTKEY_KEYS, HOTKEY_MODIFIERS, HOTKEY_OFF, formatHotkey, parseHotkey } from './settings/hotkey.js';

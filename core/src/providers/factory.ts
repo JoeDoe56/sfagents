@@ -370,5 +370,11 @@ export async function openRouterCredits(baseUrl: string, apiKey: string, fetcher
   }
   const daily = n(key['usage_daily']);
   if (daily !== undefined) out.today = daily;
+  const weekly = n(key['usage_weekly']);
+  if (weekly !== undefined) out.weekly = weekly;
+  const monthly = n(key['usage_monthly']);
+  if (monthly !== undefined) out.monthly = monthly;
+  // The key's limit resets on this period (daily, weekly, monthly), or null for a lifetime limit.
+  if (typeof key['limit_reset'] === 'string' && key['limit_reset']) out.limitReset = key['limit_reset'];
   return out;
 }

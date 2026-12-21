@@ -22,7 +22,7 @@ export interface PlanUsage {
   /** The plan's name as the provider reports it ("plus", "pro", "max"…). */
   plan?: string;
   /** Pay-as-you-go credits in US dollars (OpenRouter): spent, the limit and what is left when there is one, and today's spend. */
-  credits?: { used: number; limit?: number; remaining?: number; today?: number };
+  credits?: { used: number; limit?: number; remaining?: number; today?: number; limitReset?: string; weekly?: number; monthly?: number };
   /** The provider said the account is at a limit now. */
   limitReached?: boolean;
   /** When this was reported (ms since the epoch). */
@@ -50,9 +50,17 @@ export function planUsageText(u: PlanUsage | undefined): string {
   if (u.weekly) parts.push(`week ${Math.round(u.weekly.usedPercent)}%${when(u.weekly.resetsAt)}`);
   if (u.weeklyOpus) parts.push(`week Opus ${Math.round(u.weeklyOpus.usedPercent)}%`);
   if (u.weeklySonnet) parts.push(`week Sonnet ${Math.round(u.weeklySonnet.usedPercent)}%`);
-  if (u.credits) parts.push(`credits $${u.credits.used.toFixed(2)} spent${u.credits.limit !== undefined ? ` of $${u.credits.limit.toFixed(2)}` : ''}${u.credits.today !== undefined ? `, $${u.credits.today.toFixed(2)} today` : ''}`);
+  if (u.credits) parts.push(creditsText(u.credits));
   if (u.limitReached) parts.push('limit reached');
   return parts.join(' · ') || 'nothing reported';
+}
+
+/** "$6.80 left this week" for a key with a limit that resets; "$3.20 spent of $10.00" otherwise. */
+export function creditsText(c: NonNullable<PlanUsage['credits']>): string {
+  const money = (v: number) => `$${v.toFixed(2)}`;
+  const period = c.limitReset ? ` this ${c.limitReset === 'daily' ? 'day' : c.limitReset === 'weekly' ? 'week' : c.limitReset === 'monthly' ? 'month' : c.limitReset}` : '';
+  if (c.limit !== undefined && c.remaining !== undefined) return `OpenRouter key: ${money(c.remaining)} left${period} of ${money(c.limit)}, ${money(c.used)} spent${c.today !== undefined ? `, ${money(c.today)} today` : ''}`;
+  return `OpenRouter: ${money(c.used)} spent${c.limit !== undefined ? ` of ${money(c.limit)}` : ''}${c.weekly !== undefined ? `, ${money(c.weekly)} this week` : ''}${c.monthly !== undefined ? `, ${money(c.monthly)} this month` : ''}${c.today !== undefined ? `, ${money(c.today)} today` : ''}`;
 }
 
 export class PlanUsageStore {

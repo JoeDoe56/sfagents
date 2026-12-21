@@ -56,7 +56,11 @@ import {
   type ProjectWatcher,
   ProviderRegistry,
   PlanUsageStore,
+  UsageWarnings,
   planUsageText,
+  usageLine,
+  AgentMemory,
+  MemoryError,
   createDefaultProviderFactory,
   DEFAULT_MODELS,
   contextStops,
@@ -589,11 +593,25 @@ export class WebServer {
       cache: db ? { get: (provider) => db.modelList(provider), put: (provider, at, json) => db.putModelList(provider, at, json) } : undefined,
       listModels: factory.listModels ? (record) => factory.listModels!(record) : undefined,
     });
+    // Usage snapshots survive a restart: restored from the database first (before the listener below logs anything), then kept up to date.
+    if (db) {
+      for (const record of this.registry.list()) {
+        const saved = db.usageSnapshot(record.id);
+        if (!saved) continue;
+        try {
+          this.usage.update(record.id, JSON.parse(saved.json) as Partial<PlanUsage>);
+        } catch {
+          // A damaged snapshot is ignored; the next report replaces it.
+        }
+      }
+      this.usage.onChange((id, u) => db.putUsageSnapshot(id, Date.now(), JSON.stringify(u)));
+    }
     this.usage.onChange((id, u) => {
       const record = this.registry.list().find((r) => r.id === id);
       this.log(`usage: ${record?.name ?? id}: ${planUsageText(u)}`);
       if (this.registry.find(this.agentInfo().account)?.id === id) void this.usageInfo(false).then((u) => this.broadcast('usage', u));
     });
+    this.usage.onChange((id, u) => this.warnUsage(id, u));
     this.runtime = new AgentRuntime({
       log: (line) => this.log(line),
       tree: options.tree,
@@ -616,6 +634,12 @@ export class WebServer {
     });
     this.chat = this.newChat(this.runtime.tree.root.id, options.conversation, this.runtime.createSession());
     this.chats.set(this.chat.agent, this.chat);
+    // The usage line rides on each request of the root agent (per request only, never stored in its history).
+    this.chat.session.usageNote = () => {
+      const record = this.registry.find(this.agentInfo().account);
+      const plan = record ? this.usage.get(record.id) : undefined;
+      return plan ? usageLine({ plan }) || undefined : undefined;
+    };
     this.agentSettings = new AgentSettingsStore(options.conversation.dir);
     this.sharedView = new SharedViewStore(options.conversation.dir);
     for (const [agent, provider] of Object.entries(this.agentSettings.get().accounts ?? {})) this.accounts.set(agent, provider);
@@ -1019,6 +1043,22 @@ export class WebServer {
       }
       case 'GET full-control-diff':
         return sendJson(res, 200, { files: this.runtime.fullControl.journal.diff(url.searchParams.get('id') || '') });
+      case 'GET agent-memory':
+      case 'PUT agent-memory': {
+        // The agent's long-term memory file (the agent sheet's Memory editor). Writes carry the revision last read.
+        const agent = url.searchParams.get('agent') || this.session.node.id;
+        if (!this.runtime.tree.byId.has(agent)) throw new HttpError(404, `No agent ${agent}.`);
+        const memory = new AgentMemory(this.runtime.tree.dataDir, agent);
+        if (route === 'GET agent-memory') return sendJson(res, 200, { agent, ...memory.show() });
+        const body = await readJson(req) as { text?: unknown; revision?: unknown };
+        if (typeof body.text !== 'string' || typeof body.revision !== 'number') throw new HttpError(400, 'Send the text and the revision last read.');
+        try {
+          return sendJson(res, 200, { agent, ...memory.write(body.text, body.revision) });
+        } catch (error) {
+          if (error instanceof MemoryError) throw new HttpError(error.message.startsWith('Memory changed') ? 409 : 400, error.message);
+          throw error;
+        }
+      }
       case 'GET state':
         return sendJson(res, 200, this.snapshot());
       case 'GET activity':
@@ -1921,6 +1961,16 @@ export class WebServer {
    * ChatGPT's is read from Codex when it is older than a minute; Claude's is
    * what the last request reported.
    */
+  private readonly usageWarnings = new UsageWarnings();
+
+  /** At 80% and 95% of a plan window, log and broadcast a warning once per level and reset period. */
+  private warnUsage(id: string, u: PlanUsage): void {
+    for (const w of this.usageWarnings.check(id, u)) {
+      this.log(`usage warning: ${w.window} window at ${w.percent}%`);
+      this.broadcast('usage-warning', { provider: id, ...w });
+    }
+  }
+
   private async usageInfo(refresh: boolean): Promise<{ account: string; kind: string | null; supported: boolean; usage: PlanUsage | null; error?: string }> {
     const account = this.agentInfo().account;
     const record = this.registry.find(account);

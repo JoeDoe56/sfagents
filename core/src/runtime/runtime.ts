@@ -50,6 +50,7 @@ import { DEFAULT_MAX_OUTPUT_CHARS, DEFAULT_SHELL_TIMEOUT_MS, type ToolContext } 
 import { ShellTool } from '../tools/shell.js';
 import { AppSettings } from '../settings/settings.js';
 import { sfagentsHome } from '../settings/home.js';
+import { memoryBlock } from '../memory/memory.js';
 import { BrightDataWeb, type WebAccess } from '../web/brightdata.js';
 import { ProviderRegistry } from '../providers/registry.js';
 import { patchFormatFor, type PatchFormat } from '../tools/sfa-patch.js';
@@ -90,6 +91,16 @@ export function withStepContext(messages: readonly ChatMessage[], system: string
   const note = `[SF Agents] ${step}`;
   if (last.role === 'tool') out[out.length - 1] = { ...last, content: `${last.content}\n\n${note}` };
   else if (last.role === 'user') out[out.length - 1] = { ...last, content: typeof last.content === 'string' ? `${last.content}\n\n${note}` : [...last.content, { type: 'text', text: note }] };
+  return out;
+}
+
+/** Appends text to the newest message of a request (a copy; the history is left as it is). */
+export function appendToLast(messages: readonly ChatMessage[], text: string | undefined): ChatMessage[] {
+  const out = [...messages];
+  const last = out.at(-1);
+  if (!text || !last || out.length < 2) return out;
+  if (last.role === 'tool' || (last.role === 'user' && typeof last.content === 'string')) out[out.length - 1] = { ...last, content: `${last.content}\n\n${text}` };
+  else if (last.role === 'user' && Array.isArray(last.content)) out[out.length - 1] = { ...last, content: [...last.content, { type: 'text', text }] };
   return out;
 }
 
@@ -146,6 +157,8 @@ interface RunParams {
    * known (root sessions). Replaces `messages` and adds system-prompt text.
    */
   prepareContext?: (fixedText: string) => { messages: ChatMessage[]; systemExtra?: string; report?: ContextReport };
+  /** The one-line usage text for each request (added to the newest message of that request only, never to the history). */
+  usageNote?: () => string | undefined;
   /**
    * Picks the system prompt for this run from the one just built (`full`)
    * and the same without its changing parts (`base`): the session reuses
@@ -661,6 +674,10 @@ export class AgentRuntime implements AgentMessenger {
       const index = artifactIndex(params.conversation);
       if (index) systemExtra = systemExtra ? `${systemExtra}\n\n${index}` : index;
     }
+    // The agent's long-term memory goes right after the system prompt in every request.
+    // Incognito (a conversation with no file, kept in memory) neither reads nor writes it.
+    const memory = params.conversation?.file ? memoryBlock(this.tree.dataDir, node.id) : '';
+    if (memory) systemExtra = systemExtra ? `${memory}\n\n${systemExtra}` : memory;
     const fullSystem = buildSystemPrompt(node, activeNames(), systemExtra, link, features(tools));
     const systemPrompt = params.stableSystem ? params.stableSystem({ base: buildSystemPrompt(node, activeNames(), undefined, link, features(tools)), full: fullSystem }) : fullSystem;
     if (messages[0]?.role === 'system') messages[0] = { role: 'system', content: systemPrompt };
@@ -743,11 +760,13 @@ export class AgentRuntime implements AgentMessenger {
       let turnText = '';
       const who = agentPath.join(' > ');
       const step = this.fullControl.holds(link) ? this.fullControl.context(link) : undefined;
-      const requestMessages = withStepContext(messages, networkNote(), step);
+      const baseMessages = withStepContext(messages, networkNote(), step);
+      // The usage line rides on the newest message of this request only: it is never stored in the run's history.
+      const requestMessages = appendToLast(baseMessages, params.usageNote?.());
       // The step note stays in the run's history as sent: a message that
       // changed after it was sent would break the provider's prompt cache
       // from that message on, for every later request of the run.
-      if (step && messages.length > 1) messages[messages.length - 1] = requestMessages[requestMessages.length - 1]!;
+      if (step && messages.length > 1) messages[messages.length - 1] = baseMessages[baseMessages.length - 1]!;
       const requestTools = declarations();
       const estimate = estimateRequestTokens(requestMessages, requestTools);
       const requestStarted = Date.now();
@@ -1114,6 +1133,8 @@ export class AgentSession {
   private lastMessages: ChatMessage[] = [];
   /** Reasoning effort chosen for this session (overrides the root agent's setting). */
   reasoning: ReasoningEffort | undefined;
+  /** The one-line usage text added to each request of the root agent (never stored in its history). */
+  usageNote: (() => string | undefined) | undefined;
   /**
    * The model chosen for this session, one of the agent's "models" (by its
    * model id and first provider). Ignored when the agent no longer lists it.
@@ -1408,6 +1429,7 @@ export class AgentSession {
           prepareContext,
           stableSystem,
           role: 'main',
+          ...(this.usageNote ? { usageNote: this.usageNote } : {}),
           ...(inbox ? { inbox } : {}),
           ...(inbox && options.waitForInput ? { waitForPerson: options.waitForInput } : {}),
           ...(this.reasoning ? { reasoning: this.reasoning } : {}),

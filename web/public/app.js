@@ -29,6 +29,7 @@ import { openSearch } from './searchsheet.js';
 import { openApp } from './appview.js';
 import { openRemoteDesktop, remoteEvent } from './remotesheet.js';
 import { goToSignIn, getJson } from './api.js';
+import { toast } from './dialogs.js';
 import { setupDictation, dictationEvent } from './dictation.js';
 import { createGradientUnderlay } from './vendor/sfgl/src/underlay/gradient.js';
 import { onHold } from './menu.js';
@@ -184,6 +185,8 @@ function layoutAboveBar(next = clearance) {
   const key = `${Math.round(next)}|${covered}|${dockSpace.height}|${dockSpace.pills}`;
   if (key === aboveBarLayout) return;
   aboveBarLayout = key;
+  // Toasts sit above the bar and the dock, from the same clearance the dock uses.
+  document.documentElement.style.setProperty('--toast-bottom', `${Math.round(next + 10 + (covered ? 0 : dockSpace.height) + 8)}px`);
   railEl.style.bottom = `${Math.round(next + 12 + (covered ? 0 : dockSpace.height))}px`;
   railEl.classList.toggle('covered', covered);
   gitRailEl.style.bottom = railEl.style.bottom;
@@ -1546,6 +1549,10 @@ function listen() {
   stream.addEventListener('files', () => fileManager.filesChanged());
   stream.addEventListener('view', (e) => fileManager.applyView(JSON.parse(e.data).files));
   stream.addEventListener('usage', (e) => agentSheet?.setUsage?.(JSON.parse(e.data)));
+  stream.addEventListener('usage-warning', (e) => {
+    const w = JSON.parse(e.data);
+    toast(`Plan usage: ${w.window} window at ${w.percent}%`);
+  });
   stream.addEventListener('dictation', (e) => dictationEvent(JSON.parse(e.data)));
   stream.addEventListener('screen', (e) => remoteEvent(JSON.parse(e.data)));
   stream.addEventListener('notice', (e) => {
