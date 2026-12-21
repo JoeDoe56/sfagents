@@ -135,8 +135,23 @@ function create({ host, chat, thread, quality }) {
     return items;
   }
 
+  /**
+   * Whether something in the thread moves without a DOM change the observers
+   * see: a bubble's arrival (Web Animations: it rises from the text field, blue
+   * fading in) or rows trailing a scroll (springyScroll's translate).
+   * Positions and colours measured then are mid-motion; cached, they stayed
+   * in the backdrop after the motion ended, so the glass showed blue where
+   * there was none and missed the bubble where it really was.
+   */
+  function moving() {
+    if (thread.getAnimations?.({ subtree: true }).some((a) => a.playState === 'running')) return true;
+    for (const el of thread.children) if (el.style.translate) return true;
+    return false;
+  }
+  let wasMoving = false;
+
   /** Positions of every thread element relative to the scroll content; text is measured only when an element changed. */
-  function measure() {
+  function measure(fresh = false) {
     const chatRect = chat.getBoundingClientRect();
     const originTop = chatRect.top - chat.scrollTop;
     const originLeft = chatRect.left;
@@ -146,6 +161,11 @@ function create({ host, chat, thread, quality }) {
       if (!r.height) continue;
       const key = `${el.dataset.sig || el.textContent.length}|${Math.round(r.width)}x${Math.round(r.height)}`;
       let entry = elementCache.get(el);
+      if (fresh && el.getAnimations?.({ subtree: true }).length) {
+        // Mid-animation: measured for this frame only, never kept.
+        placed.push({ x: r.left - originLeft, y: r.top - originTop, h: r.height, items: measureElement(el, r) });
+        continue;
+      }
       if (!entry || entry.key !== key) {
         entry = { key, items: measureElement(el, r) };
         elementCache.set(el, entry);
@@ -199,7 +219,10 @@ function create({ host, chat, thread, quality }) {
       canvas.width = cw;
       canvas.height = ch;
     }
-    if (!cache || cache.width !== chat.clientWidth) cache = measure();
+    // While bubbles move, measure every frame; once they stop, once more at rest.
+    const now = moving();
+    if (now || wasMoving || !cache || cache.width !== chat.clientWidth) cache = measure(now);
+    wasMoving = now;
     // Paint in the glass canvas' own coordinates: it is not always at the
     // viewport's top-left (an iOS keyboard pans the visual viewport), and the
     // sheet rect is relative to the stage, which follows the visible area.
@@ -263,6 +286,8 @@ function create({ host, chat, thread, quality }) {
     revision++;
     dirty = false;
     painted = { scrollTop: chat.scrollTop, chatTop: chatRect.top, originTop: origin.top, width: W, height: H };
+    // Keep frames coming until the motion has ended and been painted at rest.
+    if (wasMoving) schedule();
   }
 
   addEventListener('resize', invalidateLayout);
