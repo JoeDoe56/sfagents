@@ -216,3 +216,40 @@ describe('budgets', () => {
     }
   });
 });
+
+describe('usage warnings to agents', () => {
+  test('context near its budget: the agent reads a warning on its next turn, once per level', async () => {
+    const dir = makeTempDir('sfagents-warn-');
+    writeAgent(dir, { ...baseAgent('main'), context: { maxInputTokens: 50000 } });
+    const tree = loadAgentTree(dir);
+    // Each turn reports 42k input tokens: 84% of the 50k budget.
+    const { factory, providers } = scriptedFactory((_r, n) => (n < 2 ? { toolCalls: [{ name: 'shell', args: { command: 'sfa-msg plan show' } }], promptTokens: 42000 } : { text: 'done', promptTokens: 42000 }));
+    const runtime = new AgentRuntime({ tree, providerFactory: factory });
+    try {
+      await runtime.createSession().run('go');
+      const reqs = providers.get('main')!.requests;
+      const warned = reqs.map((r) => (JSON.stringify(r.messages).match(/\[usage warning\] Context is at/g) ?? []).length);
+      assert.equal(warned[0], 0);
+      assert.equal(warned[1], 1, 'the second request carries the warning');
+      assert.equal(warned[2], 1, 'and it is not repeated at the same level');
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  test('plan window past 80%: warned once', async () => {
+    const dir = makeTempDir('sfagents-warn-');
+    writeAgent(dir, baseAgent('main'));
+    const tree = loadAgentTree(dir);
+    const { factory, providers } = scriptedFactory((_r, n) => (n < 2 ? { toolCalls: [{ name: 'shell', args: { command: 'sfa-msg plan show' } }] } : { text: 'done' }));
+    const plan = { fiveHour: { usedPercent: 85, resetsAt: Date.now() + 3_600_000 }, updated: Date.now() };
+    const runtime = new AgentRuntime({ tree, providerFactory: factory, usageFor: () => plan as never });
+    try {
+      await runtime.createSession().run('go');
+      const all = JSON.stringify(providers.get('main')!.requests.at(-1)!.messages);
+      assert.equal((all.match(/5-hour usage window is at 85%/g) ?? []).length, 1);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});

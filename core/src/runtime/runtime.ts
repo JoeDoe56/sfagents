@@ -56,6 +56,7 @@ import { PlanStore, commandAllowedBeforePlan, showPlan } from '../conversation/p
 import { statusReport } from '../conversation/status.js';
 import { usageReport } from '../usage/usage-report.js';
 import type { PlanUsage } from '../providers/usage.js';
+import { UsageWarnings } from '../providers/usage-warnings.js';
 import type { Scheduler } from '../schedule/scheduler.js';
 import { runShellCommand, gitIdentityEnv } from '../tools/shell.js';
 import { BrightDataWeb, type WebAccess } from '../web/brightdata.js';
@@ -334,6 +335,8 @@ export class AgentRuntime implements AgentMessenger {
   private readonly scheduler?: Scheduler;
   private readonly requirePlan: boolean;
   private readonly usageFor?: (agent: string) => PlanUsage | undefined;
+  /** Plan-window levels already told to each agent (80%, 95%), per reset period. */
+  private readonly agentUsageWarnings = new UsageWarnings();
   readonly fullControl: FullControlManager;
   readonly ui: UiService;
   private readonly pullRequests: () => boolean;
@@ -887,6 +890,34 @@ export class AgentRuntime implements AgentMessenger {
     const perWake = d.limits?.tokensPerWake;
     const perDay = d.limits?.tokensPerDay;
     let wrapUpSent = false;
+    // Warnings the agent reads as a note on its next turn: context near its budget,
+    // a 5-hour or weekly window past 80% or 95%, an API key's limit running low.
+    const contextBudget = d.context?.maxInputTokens ?? DEFAULT_MAX_INPUT_TOKENS;
+    let contextLevel = 0;
+    let keyWarned = false;
+    const usageWarnings = (requestTokens: number): string[] => {
+      const out: string[] = [];
+      const pct = Math.round((requestTokens / contextBudget) * 100);
+      const level = pct >= 95 ? 95 : pct >= 80 ? 80 : 0;
+      if (level > contextLevel) {
+        contextLevel = level;
+        out.push(`Context is at ${pct}% of your ${contextBudget}-token budget. Keep the plan current (sfa-msg plan update) so nothing is lost when older exchanges drop to section labels.`);
+      }
+      const plan = this.usageFor?.(node.id);
+      if (plan) {
+        for (const w of this.agentUsageWarnings.check(node.id, plan)) {
+          const win = w.window === '5-hour' ? plan.fiveHour : plan.weekly;
+          const reset = win?.resetsAt ? ` (resets ${new Date(win.resetsAt).toISOString().slice(0, 16).replace('T', ' ')} UTC)` : '';
+          out.push(`Your account's ${w.window} usage window is at ${w.percent}%${reset}. Save your state in the plan; wrap up${w.level >= 95 ? ' now' : ' soon'} or wait for the reset.`);
+        }
+        const c = plan.credits;
+        if (!keyWarned && c?.limit !== undefined && c.remaining !== undefined && c.limit > 0 && c.remaining / c.limit <= 0.1) {
+          keyWarned = true;
+          out.push(`The API key's limit is nearly used: $${c.remaining.toFixed(2)} left of $${c.limit.toFixed(2)}. Save your state in the plan and wrap up.`);
+        }
+      }
+      return out;
+    };
     const countBudget = (spent?: TokenUsage): string | undefined => {
       const t = budgetTokens(spent);
       if (budgetDb && t > 0) budgetDb.addAgentUsage(node.id, budgetDay(), t);
@@ -966,6 +997,7 @@ export class AgentRuntime implements AgentMessenger {
       addUsage(usage, done.usage);
       if (done.usage) emit({ type: 'model_usage', agentPath, usage: done.usage, estimatedTokens: estimate });
       const overBudget = countBudget(done.usage);
+      const warnings = usageWarnings(done.usage?.promptTokens ?? estimate);
       this.log(`model: ${who} turn ${turns}: ${done.finishReason ?? 'done'} in ${Date.now() - requestStarted} ms, ${done.toolCalls.length ? `tool calls ${done.toolCalls.map((c) => c.name).join(', ')}` : 'no tool calls'}; ${usageText(done.usage)}; run so far ${usageText(usage)}`);
       const assistantMessage = done.message;
       const finishReason = done.finishReason;
@@ -1048,6 +1080,10 @@ export class AgentRuntime implements AgentMessenger {
         });
       }
       if (shown.length) messages.push(toolImagesMessage(shown));
+      if (warnings.length) {
+        for (const w of warnings) emit({ type: 'warning', agentPath, message: w });
+        messages.push({ role: 'user', content: `[usage warning] ${warnings.join(' ')}` });
+      }
       if (overBudget) {
         if (wrapUpSent) {
           const message = `Stopped: ${overBudget}.`;
