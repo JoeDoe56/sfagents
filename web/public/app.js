@@ -24,6 +24,7 @@ import { createFileManager } from './files.js';
 import { sheetOpen, openSheet } from './modalsheet.js';
 import { openAgentSheet, agentSheetOpen } from './agentsheet.js';
 import { openAgentTree } from './agenttree.js';
+import { openAgentEditor } from './agenteditor.js';
 import { openSettingsSheet, settingsEvent } from './settingssheet.js';
 import { openTerminal, terminalsChanged } from './terminal.js';
 import { openTasks } from './tasks.js';
@@ -1910,6 +1911,10 @@ function showAgentTree() {
   agentTree = openAgentTree({
     current: state.agent?.id,
     onEditFile: (file) => fileManager.quickLookFile(file, { edit: true }).catch((error) => notice(error.message, 'error')),
+    onEditAgent: (id) => openAgentEditor({ agent: id, onEditFile: (file) => fileManager.quickLookFile(file, { edit: true }).catch((error) => notice(error.message, 'error')) }),
+    // A thread another agent started: read-only, as a transcript.
+    onOpenThread: (key) => openTranscript(key),
+    onStopThread: (key) => postJson(`/api/threads/${encodeURIComponent(key)}/stop`, {}).catch((error) => notice(error.message, 'error')),
     onUseAgent: async (id) => {
       try {
         const info = await postJson('/api/agent', { agent: id });

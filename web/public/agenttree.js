@@ -1,10 +1,10 @@
 /**
- * The agent tree: a sheet opened from the agent sheet that draws who can
- * message whom. The agent replying now is the root; each agent's grants are
- * its children, with the number of threads it may run with each. An agent
- * reached a second time (a cycle, or two parents) shows as a short link back
- * to where it is drawn. Agents the root cannot reach are listed after it.
- * Agents working in a thread right now pulse; the sheet follows the threads
+ * The agent tree: "You" at the top, each agent the person has messaged under
+ * it, and under every agent the threads it started, down to their real depth
+ * (see treelayout.js). Agents nobody has messaged come last. Tapping one of
+ * your agents switches the chat to it; tapping an agent another agent
+ * started opens their thread read-only, with its agent sheet and a stop
+ * button. Agents working right now pulse; the sheet follows the threads
  * while it is open.
  */
 
@@ -13,6 +13,7 @@ import { openSheet } from './modalsheet.js';
 import { showMenu } from './menu.js';
 import { applySymbol } from './vendor/sfgl/src/symbols.js';
 import { showError } from './dialogs.js';
+import { layoutThreads } from './treelayout.js';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -29,137 +30,92 @@ function hueOf(id) {
 }
 
 /**
- * Lays the graph out as a tree from `rootId`: depth first, in grant order.
- * @returns {{tree: object | null, unreached: object[]}}
- */
-export function layoutTree(agents, rootId) {
-  const byId = new Map(agents.map((a) => [a.id, a]));
-  const drawn = new Set();
-  const build = (id, max, path) => {
-    const agent = byId.get(id);
-    if (!agent) return { id, missing: true, max, children: [] };
-    if (drawn.has(id)) return { id, agent, max, ref: true, cycle: path.includes(id), children: [] };
-    drawn.add(id);
-    return { id, agent, max, children: (agent.grants ?? []).map((g) => build(g.agent, g.max, [...path, id])) };
-  };
-  const tree = byId.has(rootId) ? build(rootId, undefined, []) : null;
-  const unreached = [];
-  for (const a of agents) if (!drawn.has(a.id)) unreached.push(build(a.id, undefined, []));
-  return { tree, unreached };
-}
-
-/**
- * @param {{current?: string, onEditFile?: (file: string) => void, onEditAgent?: (id: string) => void, onUseAgent?: (id: string) => void}} [o]
+ * @param {{current?: string, onEditFile?: (file: string) => void, onEditAgent?: (id: string) => void, onUseAgent?: (id: string) => void,
+ *   onOpenThread?: (key: string, actions: {agent: string, busy: boolean}) => void, onStopThread?: (key: string) => Promise<void>}} [o]
  */
 export function openAgentTree(o = {}) {
   let agents = [];
+  let threads = [];
+  let messaged = [];
   let current = o.current ?? null;
-  let busy = new Map(); // agent id → threads it is working in now
   let root = null;
   let timer = 0;
-  const nodes = new Map(); // agent id → its drawn card (for the live state)
-
-  function busyFrom(threads) {
-    const out = new Map();
-    for (const t of threads ?? []) {
-      if (!t.busy) continue;
-      // The replier works; the writer waits on it or keeps going.
-      const replier = t.agents?.[1];
-      if (replier) out.set(replier, (out.get(replier) ?? 0) + 1);
-    }
-    return out;
-  }
-
-  function showBusy() {
-    for (const [id, cards] of nodes) {
-      const n = busy.get(id) ?? 0;
-      for (const card of cards) {
-        card.classList.toggle('working', n > 0);
-        const badge = card.querySelector('.tree-live');
-        if (badge) badge.textContent = n ? (n > 1 ? `Working in ${n} threads` : 'Working') : '';
-      }
-    }
-  }
+  let lastSig = '';
 
   function menuFor(node, card) {
     const a = node.agent;
     if (!a) return;
+    // Your own agent: switch the chat to it.
+    if (node.yours) {
+      if (a.id !== current && o.onUseAgent) return o.onUseAgent(a.id);
+      return showMenu({
+        anchor: card,
+        align: 'start',
+        title: a.description || undefined,
+        groups: [[
+          o.onEditAgent ? { label: 'Agent Sheet', symbol: 'gear', action: () => o.onEditAgent(a.id) } : null,
+          a.file && o.onEditFile ? { label: 'Edit Agent File', symbol: 'square.and.pencil', action: () => o.onEditFile(a.file) } : null,
+        ].filter(Boolean)],
+      });
+    }
+    // Started by another agent: its thread with that agent, read-only, plus the agent sheet and stop.
+    if (node.thread) {
+      return showMenu({
+        anchor: card,
+        align: 'start',
+        title: a.description || undefined,
+        groups: [[
+          o.onOpenThread ? { label: 'Show Thread', symbol: 'text.alignleft', action: () => o.onOpenThread(node.thread) } : null,
+          o.onEditAgent ? { label: 'Agent Sheet', symbol: 'gear', action: () => o.onEditAgent(a.id) } : null,
+          node.busy && o.onStopThread ? { label: 'Stop', symbol: 'stop.circle', destructive: true, action: () => o.onStopThread(node.thread).then(poll) } : null,
+        ].filter(Boolean)],
+      });
+    }
+    // Not messaged yet: start a conversation with it, or edit it.
     showMenu({
       anchor: card,
       align: 'start',
       title: a.description || undefined,
-      groups: [
-        [
-          a.id !== current && o.onUseAgent ? { label: 'Use This Agent', symbol: 'checkmark.circle', action: () => o.onUseAgent(a.id) } : null,
-          o.onEditAgent ? { label: 'Edit Agent', symbol: 'gear', action: () => o.onEditAgent(a.id) } : null,
-          a.file && o.onEditFile ? { label: 'Edit Agent File', symbol: 'square.and.pencil', action: () => o.onEditFile(a.file) } : null,
-        ].filter(Boolean),
-      ],
+      groups: [[
+        o.onUseAgent ? { label: 'Message This Agent', symbol: 'checkmark.circle', action: () => o.onUseAgent(a.id) } : null,
+        o.onEditAgent ? { label: 'Agent Sheet', symbol: 'gear', action: () => o.onEditAgent(a.id) } : null,
+      ].filter(Boolean)],
     });
   }
 
-  function card(node, isRoot) {
+  function card(node, kind) {
     const a = node.agent;
-    const c = el(node.ref || node.missing ? 'div' : 'button', 'tree-card');
+    const c = el(kind === 'you' || a ? 'button' : 'div', 'tree-card');
     if (c.tagName === 'BUTTON') c.type = 'button';
-    if (isRoot) c.classList.add('root');
-    if (node.ref) c.classList.add('ref');
-    if (node.missing) c.classList.add('missing');
-    const hue = hueOf(node.id);
-    c.style.setProperty('--hue', String(hue));
-    const avatar = el('span', 'tree-avatar', (a?.name ?? node.id).trim().charAt(0).toUpperCase());
+    if (kind === 'you') c.classList.add('root', 'you');
+    if (!a && kind !== 'you') c.classList.add('missing');
+    if (node.busy) c.classList.add('working');
+    c.style.setProperty('--hue', String(hueOf(node.id)));
+    const label = kind === 'you' ? 'You' : (a?.name ?? node.id);
+    const avatar = el('span', 'tree-avatar', label.trim().charAt(0).toUpperCase());
     const text = el('span', 'tree-text');
-    const name = el('span', 'tree-name', a?.name ?? node.id);
-    if (a && a.id === current && !node.ref) name.append(el('span', 'tree-tag', 'Replying'));
+    const name = el('span', 'tree-name', label);
+    if (a && node.yours && a.id === current) name.append(el('span', 'tree-tag', 'Chatting'));
     text.append(name);
     let sub = '';
-    if (node.missing) sub = 'Not loaded: no agent file with this name';
-    else if (node.ref) sub = node.cycle ? 'Messages back up the tree (drawn above)' : 'Also reached from another agent (drawn above)';
-    else sub = [a.model, a.prompts?.length ? a.prompts.map((p) => p.split(/[\\/]/).pop()).join(', ') : null].filter(Boolean).join(' · ');
+    if (kind === 'you') sub = '';
+    else if (!a) sub = 'Not loaded: no agent file with this name';
+    else if (node.thread) sub = [`Thread ${node.instance}`, a.model].filter(Boolean).join(' · ');
+    else sub = a.model ?? '';
     if (sub) text.append(el('span', 'tree-sub', sub));
-    const live = el('span', 'tree-live');
-    text.append(live);
+    text.append(el('span', 'tree-live', node.busy ? 'Working' : ''));
     c.append(avatar, text);
-    if (node.ref) {
-      const back = el('i', 'tree-ref');
-      applySymbol(back, 'arrow.uturn.left', { size: 13 });
-      c.append(back);
-    }
-    if (node.max !== undefined) {
-      const edge = el('span', 'tree-edge', node.max > 1 ? `×${node.max}` : '');
-      edge.title = `Up to ${node.max} thread${node.max === 1 ? '' : 's'} at once`;
-      c.prepend(edge);
-    }
-    if (node.ref) {
-      // A link back: shows where the agent is drawn.
-      c.setAttribute('role', 'button');
-      c.tabIndex = 0;
-      c.style.cursor = 'pointer';
-      const go = () => {
-        const target = nodes.get(node.id)?.[0];
-        if (!target) return;
-        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        target.classList.remove('flash');
-        void target.offsetWidth;
-        target.classList.add('flash');
-      };
-      c.addEventListener('click', go);
-      c.addEventListener('keydown', (e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), go()));
-    }
-    if (c.tagName === 'BUTTON') {
-      c.setAttribute('aria-label', `${a.name ?? a.id}${sub ? `, ${sub}` : ''}`);
+    if (kind === 'you') c.disabled = true;
+    else if (c.tagName === 'BUTTON') {
+      c.setAttribute('aria-label', `${label}${sub ? `, ${sub}` : ''}`);
       c.addEventListener('click', () => menuFor(node, c));
-    }
-    if (a) {
-      if (!nodes.has(a.id)) nodes.set(a.id, []);
-      nodes.get(a.id).push(c);
     }
     return c;
   }
 
-  function branch(node, isRoot = false) {
+  function branch(node, kind) {
     const li = el('li', 'tree-node');
-    li.append(card(node, isRoot));
+    li.append(card(node, kind));
     if (node.children.length) {
       const ul = el('ul', 'tree-children');
       for (const child of node.children) ul.append(branch(child));
@@ -169,37 +125,31 @@ export function openAgentTree(o = {}) {
   }
 
   function render(body) {
-    nodes.clear();
     body.replaceChildren();
-    const { tree, unreached } = layoutTree(agents, current);
-    if (tree) {
-      const ul = el('ul', 'tree-root');
-      ul.append(branch(tree, true));
-      body.append(ul);
-    }
-    if (unreached.length) {
-      body.append(el('h3', 'tree-heading', tree ? `Not reachable from ${tree.agent?.name ?? current}` : 'Agents'));
-      const ul = el('ul', 'tree-root');
-      for (const n of unreached) ul.append(branch(n, !tree));
-      body.append(ul);
+    const { you, others } = layoutThreads(agents, threads, messaged);
+    const ul = el('ul', 'tree-root');
+    ul.append(branch({ id: 'you', agent: null, busy: false, children: you }, 'you'));
+    body.append(ul);
+    if (others.length) {
+      body.append(el('h3', 'tree-heading', 'Not messaged yet'));
+      const rest = el('ul', 'tree-root');
+      for (const n of others) rest.append(branch(n));
+      body.append(rest);
     }
     if (!agents.length) body.append(el('p', 'tree-note', 'No agents are loaded.'));
-    body.append(
-      el(
-        'p',
-        'tree-note',
-        'A line means the agent above may start a conversation with the one below (×N: that many at once). The agent it starts can always write back, and both keep working while they talk.',
-      ),
-    );
-    showBusy();
+    body.append(el('p', 'tree-note', 'A line is a thread: the agent above wrote to the one below. Tap your own agents to chat with them; agents another agent started can be watched or stopped.'));
   }
+
+  const sigOf = () => JSON.stringify([threads.map((t) => [t.key, t.busy, t.parent]), messaged, current]);
 
   async function load(body) {
     try {
-      const [all, threads] = await Promise.all([getJson('/api/agents'), getJson('/api/threads').catch(() => ({ threads: [] }))]);
+      const [all, th] = await Promise.all([getJson('/api/agents'), getJson('/api/threads').catch(() => ({ threads: [], messaged: [] }))]);
       agents = all.agents ?? [];
       current = o.current ?? all.current ?? current;
-      busy = busyFrom(threads.threads);
+      threads = th.threads ?? [];
+      messaged = th.messaged ?? (current ? [current] : []);
+      lastSig = sigOf();
       render(body);
     } catch (error) {
       showError(error.message, "Couldn't load the agents");
@@ -208,9 +158,13 @@ export function openAgentTree(o = {}) {
 
   async function poll() {
     try {
-      const threads = await getJson('/api/threads');
-      busy = busyFrom(threads.threads);
-      showBusy();
+      const th = await getJson('/api/threads');
+      threads = th.threads ?? [];
+      messaged = th.messaged ?? messaged;
+      if (sigOf() !== lastSig && root) {
+        lastSig = sigOf();
+        render(root);
+      }
     } catch {
       // the next poll tries again
     }

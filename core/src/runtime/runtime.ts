@@ -927,6 +927,17 @@ export class AgentRuntime implements AgentMessenger {
    * thread is listed as an artifact of the main conversation the first time
    * it is used there.
    */
+  /** Runs working in a thread now, by thread key: aborting one stops that agent's run (and the agents it started). */
+  private readonly threadStops = new Map<string, AbortController>();
+
+  /** Stops the run working in thread `key`; false when nothing runs there. */
+  stopThread(key: string): boolean {
+    const stopper = this.threadStops.get(key);
+    if (!stopper) return false;
+    stopper.abort(new Error('stopped from the agent tree'));
+    return true;
+  }
+
   /** A thread's records (the message tool's "thread" action). */
   readThread(key: string): ConversationState | undefined {
     return this.threads.read(key);
@@ -973,7 +984,9 @@ export class AgentRuntime implements AgentMessenger {
     try {
       const run = newRunId();
       const store = lease.store;
-      store.append({ kind: 'message', id: `m${store.state.nextSeq}`, run, role: 'user', agent: from.id, content: params.message });
+      // The thread the writer is itself working in (when another agent started it): the tree draws this thread under that one.
+      const parentThread = writer?.partner?.thread;
+      store.append({ kind: 'message', id: `m${store.state.nextSeq}`, run, role: 'user', agent: from.id, content: params.message, ...(parentThread ? { extra: { parentThread } } : {}) });
       params.conversation?.noteThread?.(lease.relPath, `${from.id} ↔ ${to.id}${lease.instance > 1 ? ` (${lease.instance})` : ''}`);
       const recorder = new ThreadRecorder(store, run, to.id, this.tree.configDir);
       const d = to.definition;
@@ -993,7 +1006,10 @@ export class AgentRuntime implements AgentMessenger {
         children: new Map(),
         ...(writer ? { partner: { id: from.id, thread: lease.key, instance: lease.instance, link: writer } } : {}),
       };
-      const runSignal = writer ? writer.signal : signal;
+      // The run stops with its writer, or on its own from the agent tree (stopThread).
+      const stopper = new AbortController();
+      this.threadStops.set(lease.key, stopper);
+      const runSignal = AbortSignal.any([writer ? writer.signal : signal, stopper.signal]);
       const done = this.run({
         node: to,
         agentPath: [...params.fromPath, to.id],
@@ -1032,6 +1048,7 @@ export class AgentRuntime implements AgentMessenger {
           () => undefined,
         )
         .finally(() => {
+          if (this.threadStops.get(c.thread) === stopper) this.threadStops.delete(c.thread);
           writer?.children.delete(c.thread);
           lease.release();
         });

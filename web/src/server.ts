@@ -1392,7 +1392,7 @@ export class WebServer {
       }
       case 'GET threads': {
         this.checkFetchSite(req);
-        if (!parts[1]) return sendJson(res, 200, { threads: this.runtime.threads.list() });
+        if (!parts[1]) return sendJson(res, 200, { threads: this.runtime.threads.list(), messaged: this.messagedAgents() });
         const state = this.runtime.threads.read(parts[1]);
         if (!state) throw new HttpError(404, 'No such thread.');
         const info = this.runtime.threads.list().find((t) => t.key === parts[1]);
@@ -1450,6 +1450,13 @@ export class WebServer {
         this.broadcast('reactions', { reactions });
         if (before !== body.emoji) this.reactionInput(body.id as string, body.emoji);
         return sendJson(res, 200, { reactions });
+      }
+      case 'POST threads': {
+        // POST /api/threads/<key>/stop: stops the agent working in that thread (from the agent tree).
+        if (!parts[1] || parts[2] !== 'stop') throw new HttpError(404, 'Not found.');
+        await readJson(req);
+        if (!this.runtime.stopThread(parts[1])) throw new HttpError(409, 'Nothing is running in that thread.');
+        return sendJson(res, 200, { ok: true });
       }
       case 'POST cancel':
         await readJson(req);
@@ -1939,6 +1946,22 @@ export class WebServer {
       this.chats.set(agent, chat);
     }
     return chat;
+  }
+
+  /** The agents the person has a conversation with (at least one message), the main agent first. */
+  private messagedAgents(): string[] {
+    const db = this.options.conversation.database;
+    const root = this.runtime.tree.root.id;
+    const out = new Set<string>([root]);
+    if (db) {
+      for (const t of db.threads()) {
+        if (t.kind !== 'main' || t.messages === 0) continue;
+        const agent = t.agent ?? root;
+        if (this.runtime.tree.byId.has(agent)) out.add(agent);
+      }
+    }
+    for (const [agent, chat] of this.chats) if (chat.conversation.state.messages.length) out.add(agent);
+    return [...out];
   }
 
   /** Every page shows the conversation now selected (its messages, run and receipts). */

@@ -63,6 +63,10 @@ export interface ThreadInfo {
   updated: string | undefined;
   /** An exchange is running in it now. */
   busy: boolean;
+  /** The agent that wrote the thread's first message (the one that started it). */
+  writer?: string;
+  /** The thread that writer was working in when it started this one (absent: it was talking with the person). */
+  parent?: string;
 }
 
 interface Holder {
@@ -194,6 +198,8 @@ export class ThreadService {
       if (agents.length !== 2) return;
       const instance = Number(/--(\d+)$/.exec(key)?.[1] ?? 1);
       const last = state?.records[state.records.length - 1];
+      const first = state?.messages.find((m) => m.role === 'user');
+      const parent = first ? ((first as { parentThread?: unknown }).parentThread ?? first.extra?.['parentThread']) : undefined;
       infos.push({
         key,
         agents,
@@ -203,6 +209,8 @@ export class ThreadService {
         messages: (state?.messages.filter((m) => m.role === 'user').length ?? 0) + [...(state?.runs.values() ?? [])].filter((r) => r.end).length,
         updated: last?.time ?? mtime?.toISOString(),
         busy: this.holders.has(key),
+        ...(first?.agent ? { writer: first.agent } : {}),
+        ...(typeof parent === 'string' ? { parent } : {}),
       });
     };
     for (const [key, store] of this.stores) add(key, store.state);
