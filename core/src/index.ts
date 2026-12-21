@@ -58,6 +58,7 @@ export {
 } from './providers/codex.js';
 export type { CodexConnection, CodexProviderOptions, CodexSignInResult } from './providers/codex.js';
 export { PlanUsageStore, planUsageText, creditsText, toPercent, toEpochMs } from './providers/usage.js';
+export { UsageWarnings, type UsageWarning } from './providers/usage-warnings.js';
 export { usageReport, usageLine, type ContextFigures, type UsageReportInput } from './usage/usage-report.js';
 export type { PlanUsage, UsageWindow } from './providers/usage.js';
 export { ClaudeSignIn, ClaudeSubscriptionProvider, CLAUDE_MODELS, CLAUDE_MODEL_ALIASES, claudeExecutable, claudePlanUsage, claudeUsageResponse, readClaudeUsage, CLAUDE_USAGE_METHOD, findAuthUrl, prepareClaudeRequest } from './providers/claude-subscription.js';

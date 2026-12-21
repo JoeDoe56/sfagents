@@ -56,6 +56,7 @@ import {
   type ProjectWatcher,
   ProviderRegistry,
   PlanUsageStore,
+  UsageWarnings,
   planUsageText,
   usageLine,
   AgentMemory,
@@ -1942,21 +1943,13 @@ export class WebServer {
    * ChatGPT's is read from Codex when it is older than a minute; Claude's is
    * what the last request reported.
    */
-  /** Highest warning level (80 or 95) already sent for each plan window of a reset period. */
-  private readonly usageWarned = new Map<string, number>();
+  private readonly usageWarnings = new UsageWarnings();
 
   /** At 80% and 95% of a plan window, log and broadcast a warning once per level and reset period. */
   private warnUsage(id: string, u: PlanUsage): void {
-    const marks: Array<[string, PlanUsage['fiveHour']]> = [['5-hour', u.fiveHour], ['weekly', u.weekly]];
-    for (const [name, w] of marks) {
-      if (!w?.resetsAt) continue;
-      const level = w.usedPercent >= 95 ? 95 : w.usedPercent >= 80 ? 80 : 0;
-      if (!level) continue;
-      const key = `${id}:${name}:${w.resetsAt}`;
-      if (level <= (this.usageWarned.get(key) ?? 0)) continue;
-      this.usageWarned.set(key, level);
-      this.log(`usage warning: ${name} window at ${Math.round(w.usedPercent)}%`);
-      this.broadcast('usage-warning', { provider: id, window: name, percent: Math.round(w.usedPercent), level });
+    for (const w of this.usageWarnings.check(id, u)) {
+      this.log(`usage warning: ${w.window} window at ${w.percent}%`);
+      this.broadcast('usage-warning', { provider: id, ...w });
     }
   }
 
