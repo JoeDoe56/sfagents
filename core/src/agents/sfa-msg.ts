@@ -24,19 +24,116 @@ export const MSG_USAGE = [
   '  sfa-msg output <call id> [--grep <regex>] [--page <n>]',
   '  sfa-msg thread <agent> [--thread <n>] [--limit <n>]',
   '  sfa-msg control request                                      full control: JSON {reason, plan, folders} on stdin',
+  '  sfa-msg plan show|set|update|none [--revision <n>] [--reason <text>]   set: {goal, steps} JSON on stdin (last step: {"title": "Check", "command": "sfa-msg done --verify"}); update: {goal?, steps?} on stdin with --revision',
+  '  sfa-msg done [--verify "<command>"]                          finish the task; --verify runs the command (the plan\'s check) and refuses if it fails',
+  '  sfa-msg memory show|add|edit|write [--revision <n>]          add/write: text on stdin; edit: {"old": "...", "new": "..."} on stdin',
+  '  sfa-msg usage                                                context, account limits and spend',
+  '  sfa-msg schedule "<cron>" [--script]                         a note (or with --script, a script run in your container) on stdin; a script wakes you only when it prints',
+  '  sfa-msg schedules | sfa-msg unschedule <id>',
   'Section choices: "keep", an existing ID such as "s3", or "new: <title>" / "new under <parent ID>: <title>".',
 ].join('\n');
+
+/**
+ * The rest of sfa-msg (plans, memory, usage, schedules, done): each returns
+ * the text for the agent and throws a readable error. Absent parts are
+ * refused with the reason (incognito has no memory, plans need the database).
+ */
+export interface MsgExtras {
+  plan?: { show(): string; set(text: string, revision?: number): string; update(text: string, revision: number): string; none(reason: string): string };
+  memory?: { show(): string; add(text: string, revision?: number): string; edit(oldText: string, newText: string, revision?: number): string; write(text: string, revision: number): string };
+  usage?: () => Promise<string>;
+  schedules?: { add(cron: string, kind: 'note' | 'script', body: string): string; remove(id: string): string; list(): string };
+  done?: (verify: string | undefined, signal: AbortSignal) => Promise<HostCommandReply>;
+}
 
 /** What sfa-msg needs from the run: the agent's message tool. */
 export interface MsgGrant {
   /** Runs one message action with the tool's own checks. Never throws. */
   run(params: MessageParams, signal: AbortSignal): Promise<ToolResult>;
+  extras?: MsgExtras;
+}
+
+const EXTRA_OPS = new Set(['plan', 'done', 'memory', 'usage', 'schedule', 'schedules', 'unschedule']);
+
+/** plan, done, memory, usage and schedules. Throws readable errors. */
+async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin: string, signal: AbortSignal): Promise<HostCommandReply> {
+  const s = split(args);
+  if (typeof s === 'string') return { ok: false, error: s };
+  const { words, flags } = s;
+  const rev = int(flags, '--revision');
+  if (typeof rev === 'string') return { ok: false, error: rev };
+  const body = stdin.replace(/\s+$/, '');
+  const ok = (text: string): HostCommandReply => ({ ok: true, text });
+  switch (op) {
+    case 'plan': {
+      if (!x.plan) return { ok: false, error: 'Plans need the stored conversation; there is none here (incognito or no database).' };
+      const sub = words[0];
+      if (sub === 'show' || sub === undefined) return ok(x.plan.show());
+      if (sub === 'set') {
+        if (!body) return { ok: false, error: 'The plan comes on stdin as JSON: {"goal": "...", "steps": [{"title": "..."}, {"title": "Check", "command": "sfa-msg done --verify"}]}' };
+        return ok(x.plan.set(body, rev));
+      }
+      if (sub === 'update') {
+        if (rev === undefined) return { ok: false, error: 'sfa-msg plan update needs --revision <n> (the one plan show printed).' };
+        if (!body) return { ok: false, error: 'The change comes on stdin as JSON: {"goal": "..."} and/or {"steps": [...]} (the whole list).' };
+        return ok(x.plan.update(body, rev));
+      }
+      if (sub === 'none') {
+        const reason = str(flags, '--reason') ?? body;
+        if (!reason?.trim()) return { ok: false, error: 'sfa-msg plan none --reason "why no plan or check is needed"' };
+        return ok(x.plan.none(reason));
+      }
+      return { ok: false, error: 'sfa-msg plan show|set|update|none' };
+    }
+    case 'done':
+      if (!x.done) return { ok: false, error: 'sfa-msg done is not available here.' };
+      if (flags.has('--verify') && !str(flags, '--verify')?.trim()) return { ok: false, error: 'sfa-msg done --verify "<command>" (for example the tests)' };
+      return x.done(str(flags, '--verify'), signal);
+    case 'memory': {
+      if (!x.memory) return { ok: false, error: 'Memory is not available here (incognito neither reads nor writes it).' };
+      const sub = words[0] ?? 'show';
+      if (sub === 'show') return ok(x.memory.show());
+      if (sub === 'add') return ok(x.memory.add(body, rev));
+      if (sub === 'write') {
+        if (rev === undefined) return { ok: false, error: 'sfa-msg memory write needs --revision <n> (the one memory show printed).' };
+        return ok(x.memory.write(stdin, rev));
+      }
+      if (sub === 'edit') {
+        let e: { old?: unknown; new?: unknown };
+        try {
+          e = JSON.parse(body) as typeof e;
+        } catch {
+          return { ok: false, error: 'sfa-msg memory edit takes {"old": "passage", "new": "replacement"} on stdin.' };
+        }
+        if (typeof e.old !== 'string' || typeof e.new !== 'string') return { ok: false, error: 'sfa-msg memory edit takes {"old": "passage", "new": "replacement"} on stdin.' };
+        return ok(x.memory.edit(e.old, e.new, rev));
+      }
+      return { ok: false, error: 'sfa-msg memory show|add|edit|write' };
+    }
+    case 'usage':
+      if (!x.usage) return { ok: false, error: 'Usage is not available here.' };
+      return ok(await x.usage());
+    case 'schedule': {
+      if (!x.schedules) return { ok: false, error: 'Scheduled tasks need the stored conversation; there is none here.' };
+      if (words.length !== 1) return { ok: false, error: 'sfa-msg schedule "<cron, 5 fields>" [--script], with the note (or script) on stdin' };
+      if (!body) return { ok: false, error: `The ${flags.has('--script') ? 'script' : 'note'} comes on stdin.` };
+      return ok(x.schedules.add(words[0]!, flags.has('--script') ? 'script' : 'note', body));
+    }
+    case 'schedules':
+      if (!x.schedules) return { ok: false, error: 'Scheduled tasks need the stored conversation; there is none here.' };
+      return ok(x.schedules.list());
+    case 'unschedule':
+      if (!x.schedules) return { ok: false, error: 'Scheduled tasks need the stored conversation; there is none here.' };
+      if (words.length !== 1) return { ok: false, error: 'sfa-msg unschedule <id>' };
+      return ok(x.schedules.remove(words[0]!));
+  }
+  return { ok: false, error: MSG_USAGE };
 }
 
 type Parsed = { ok: true; params: MessageParams } | { ok: false; error: string };
 
-const FLAGS_WITH_VALUE = new Set(['--section', '--summary', '--thread', '--timeout', '--reply-to', '--page', '--before', '--limit', '--title', '--parent', '--messages', '--merge', '--revision', '--grep']);
-const BOOLEAN_FLAGS = new Set(['--wait', '--no-wait', '--titles', '--no-current']);
+const FLAGS_WITH_VALUE = new Set(['--reason', '--verify', '--section', '--summary', '--thread', '--timeout', '--reply-to', '--page', '--before', '--limit', '--title', '--parent', '--messages', '--merge', '--revision', '--grep']);
+const BOOLEAN_FLAGS = new Set(['--script', '--wait', '--no-wait', '--titles', '--no-current']);
 
 function split(args: readonly string[]): { words: string[]; flags: Map<string, string | true> } | string {
   const words: string[] = [];
@@ -199,6 +296,7 @@ export async function runMsgCommand(grant: MsgGrant | undefined, args: readonly 
   if (!grant) return { ok: false, error: 'This agent has no sfa-msg here.' };
   if (!args.length) return { ok: false, error: MSG_USAGE };
   if (args.includes('--help') || args.includes('-h')) return { ok: true, text: MSG_USAGE };
+  if (EXTRA_OPS.has(args[0]!)) return runExtra(grant.extras ?? {}, args[0]!, args.slice(1), o.stdin ?? '', o.signal);
   const parsed = parseMsgCommand(args, o.stdin);
   if (!parsed.ok) return parsed;
   const result = await grant.run(parsed.params, o.signal);

@@ -1,0 +1,98 @@
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import fs from 'node:fs';
+import { AgentRuntime, ConversationDatabase, ConversationService, Scheduler, loadAgentTree, runHostCommand, CHECK_COMMAND, type MsgGrant } from '@sfagents/core';
+import { baseAgent, makeTempDir, scriptedFactory, writeAgent } from './helpers.js';
+
+async function setup(opts: { incognito?: boolean } = {}) {
+  const dir = makeTempDir('sfagents-msgx-');
+  writeAgent(dir, baseAgent('main'));
+  const tree = loadAgentTree(dir);
+  const state = path.join(dir, '.sfagents');
+  fs.mkdirSync(state, { recursive: true });
+  const db = ConversationDatabase.open(path.join(state, 'sfagents.db'));
+  const conversation = opts.incognito ? ConversationService.memory(tree.configDir) : ConversationService.open(path.join(state, 'conversation.md'), { configDir: tree.configDir, database: db });
+  const scheduler = new Scheduler({ database: db, onTick: () => {} });
+  const runtime = new AgentRuntime({ tree, providerFactory: scriptedFactory(() => ({ text: 'x' })).factory, conversation, scheduler, usageFor: () => ({ fiveHour: { usedPercent: 42 } }) as never });
+  const tools = await runtime.buildTools(tree.root, ['main'], () => {}, undefined, conversation);
+  const grant = (tools.get('shell') as unknown as { ctx: { commands: { msg: MsgGrant } } }).ctx.commands.msg;
+  const signal = new AbortController().signal;
+  const run = (argv: string[], stdin?: string) => runHostCommand(['sfa-msg', ...argv], { msg: grant }, { signal, ...(stdin !== undefined ? { stdin } : {}) });
+  return { dir, db, run, async close() { await runtime.dispose(); conversation.close(); db.close(); } };
+}
+
+const PLAN = JSON.stringify({ goal: 'Fix it.', steps: [{ title: 'Edit' }, { title: 'Check', command: CHECK_COMMAND }] });
+
+describe('sfa-msg plan, memory, usage, schedules, done', () => {
+  test('plan show, set, update and none, with revisions', async () => {
+    const s = await setup();
+    try {
+      assert.match((await s.run(['plan', 'show'])).ok ? ((await s.run(['plan', 'show'])) as { text: string }).text : '', /No plan yet/);
+      const set = await s.run(['plan', 'set'], PLAN);
+      assert.ok(set.ok && /revision 1/.test(set.text) && /Goal: Fix it\./.test(set.text), JSON.stringify(set));
+      const upd = await s.run(['plan', 'update', '--revision', '1'], JSON.stringify({ goal: 'Fix it now.' }));
+      assert.ok(upd.ok && /revision 2/.test(upd.text));
+      const stale = await s.run(['plan', 'update', '--revision', '1'], JSON.stringify({ goal: 'x' }));
+      assert.ok(!stale.ok && /changed/.test(stale.error));
+      const noRev = await s.run(['plan', 'update'], '{}');
+      assert.ok(!noRev.ok && /--revision/.test(noRev.error));
+      const bad = await s.run(['plan', 'set'], JSON.stringify({ goal: 'x', steps: [{ title: 'a' }] }));
+      assert.ok(!bad.ok && /check/.test(bad.error));
+      const none = await s.run(['plan', 'none', '--reason', 'a quick question']);
+      assert.ok(none.ok);
+      assert.match(((await s.run(['plan', 'show'])) as { text: string }).text, /No plan: a quick question/);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test('memory show, add, edit, write; incognito has none', async () => {
+    const s = await setup();
+    try {
+      assert.match(((await s.run(['memory', 'show'])) as { text: string }).text, /revision 0[\s\S]*\(empty\)/);
+      assert.ok((await s.run(['memory', 'add'], 'Likes tabs.')).ok);
+      assert.ok((await s.run(['memory', 'edit'], JSON.stringify({ old: 'tabs', new: 'spaces' }))).ok);
+      assert.match(((await s.run(['memory', 'show'])) as { text: string }).text, /revision 2[\s\S]*Likes spaces\./);
+      const stale = await s.run(['memory', 'write', '--revision', '1'], 'x');
+      assert.ok(!stale.ok && /changed/.test(stale.error));
+      assert.ok((await s.run(['memory', 'write', '--revision', '2'], 'Fresh.\n')).ok);
+    } finally {
+      await s.close();
+    }
+    const inc = await setup({ incognito: true });
+    try {
+      const r = await inc.run(['memory', 'show']);
+      assert.ok(!r.ok && /incognito/.test(r.error));
+      const p = await inc.run(['plan', 'show']);
+      assert.ok(!p.ok);
+    } finally {
+      await inc.close();
+    }
+  });
+
+  test('usage, schedules and done without --verify', async () => {
+    const s = await setup();
+    try {
+      const u = await s.run(['usage']);
+      assert.ok(u.ok && /Usage for main/.test(u.text) && /5 hours 42%/.test(u.text), JSON.stringify(u));
+      const add = await s.run(['schedule', '0 9 * * *'], 'Do the research.');
+      assert.ok(add.ok && /Scheduled s_/.test(add.text), JSON.stringify(add));
+      const id = /(s_[0-9a-f]+)/.exec(add.ok ? add.text : '')![1]!;
+      assert.match(((await s.run(['schedules'])) as { text: string }).text, new RegExp(`${id}.*0 9 \\* \\* \\*.*note`));
+      const badCron = await s.run(['schedule', 'nope'], 'x');
+      assert.ok(!badCron.ok);
+      assert.ok((await s.run(['unschedule', id])).ok);
+      assert.match(((await s.run(['schedules'])) as { text: string }).text, /No scheduled tasks/);
+      // done: needs a plan or plan none first; --verify needs a real plan.
+      const early = await s.run(['done']);
+      assert.ok(!early.ok && /plan/.test(early.error));
+      await s.run(['plan', 'none', '--reason', 'a reply']);
+      assert.ok((await s.run(['done'])).ok);
+      const v = await s.run(['done', '--verify', 'true']);
+      assert.ok(!v.ok && /needs a plan/.test(v.error));
+    } finally {
+      await s.close();
+    }
+  });
+});

@@ -282,7 +282,7 @@ interface PendingInput {
   text: string;
   attachments: AttachmentRef[];
   replyTo?: string;
-  event?: 'reaction' | 'resume';
+  event?: 'reaction' | 'resume' | 'schedule';
   /** A reaction's message. */
   target?: string;
   /** Sent from a GenUI view by one of its buttons. */
@@ -657,6 +657,8 @@ export class WebServer {
       },
       web: new BrightDataWeb(() => this.registry.webKey()),
       git: options.git ?? defaultGitWorkspaces({ onChange: () => this.workspacesChanged() }),
+      ...(this.scheduler ? { scheduler: this.scheduler } : {}),
+      usageFor: (agent) => this.planUsageFor(agent),
     });
     this.chat = this.newChat(this.runtime.tree.root.id, options.conversation, this.runtime.createSession());
     this.chats.set(this.chat.agent, this.chat);
@@ -794,7 +796,34 @@ export class WebServer {
   private scheduleTick(schedule: ScheduleRow): void {
     this.log(`schedule ${schedule.id} for ${schedule.agent} is due (${schedule.cron})`);
     this.broadcast('schedules', this.schedulesView());
-    this.onScheduleTick?.(schedule);
+    if (this.onScheduleTick) return this.onScheduleTick(schedule);
+    void this.wakeForSchedule(schedule).catch((error) => {
+      this.log(`schedule ${schedule.id}: ${getErrorMessage(error)}`);
+      this.scheduler?.recordResult(schedule.id, `failed: ${getErrorMessage(error)}`);
+    });
+  }
+
+  /**
+   * A tick: a note wakes the agent with it; a script runs in the agent's
+   * container and wakes the agent only when it prints something.
+   */
+  private async wakeForSchedule(schedule: ScheduleRow): Promise<void> {
+    if (!this.runtime.tree.byId.has(schedule.agent)) {
+      this.scheduler?.recordResult(schedule.id, 'skipped: the agent no longer exists');
+      return;
+    }
+    let text = schedule.body;
+    if (schedule.kind === 'script') {
+      const out = await this.runtime.runScheduleScript(schedule.agent, schedule.body);
+      if (!out.trim()) {
+        this.scheduler?.recordResult(schedule.id, 'ran, printed nothing');
+        return;
+      }
+      text = `The script printed:\n${out.trim().slice(-8000)}`;
+    }
+    const chat = this.chatFor(schedule.agent);
+    this.deliver(chat, { id: `q${randomBytes(6).toString('hex')}`, time: new Date().toISOString(), text: `[scheduled task ${schedule.id}, ${schedule.cron}] ${text}`, attachments: [], event: 'schedule' });
+    this.scheduler?.recordResult(schedule.id, 'woke the agent');
   }
 
   /** Every agent's scheduled tasks: grouped by agent, most frequent first within each. */
@@ -2641,6 +2670,17 @@ export class WebServer {
   }
 
   /** When the account the agent replies with is expected to be usable again (ms), when the provider said. */
+  /** The 5-hour and weekly windows and key spend of the account an agent replies with now. */
+  private planUsageFor(agent: string): PlanUsage | undefined {
+    const node = this.runtime.tree.byId.get(agent);
+    if (!node) return undefined;
+    const choices = this.accountChoices(node);
+    const picked = this.accounts.get(agent);
+    const name = (choices.find((a) => a.name.toLowerCase() === picked?.toLowerCase()) ?? choices.at(0))?.name;
+    const record = name ? this.registry.find(name) : undefined;
+    return record ? this.usage.get(record.id) : undefined;
+  }
+
   private limitResetFor(agent: string): number | undefined {
     const node = this.runtime.tree.byId.get(agent);
     if (!node) return undefined;

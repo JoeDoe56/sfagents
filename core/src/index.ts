@@ -228,4 +228,4 @@ export { UiService, ContainerUiAdapter, WindowsUiAdapter, runUiCommand, riskyCon
 export { StartLux, type UiDecider, type DecisionQuestion, type DecisionAnswer } from './ui/startlux.js';
 export { shortenToolOutput } from './runtime/tool-executor.js';
 export { CONTEXT_STOPS, contextStops, contextLabel, knownContextWindow, rememberContextWindow, rememberedContextWindow } from './providers/context-windows.js';
-export { MSG_COMMAND, MSG_USAGE, parseMsgCommand, runMsgCommand, type MsgGrant } from './agents/sfa-msg.js';
+export { MSG_COMMAND, MSG_USAGE, parseMsgCommand, runMsgCommand, type MsgGrant, type MsgExtras } from './agents/sfa-msg.js';

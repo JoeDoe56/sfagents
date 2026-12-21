@@ -1,4 +1,5 @@
-import { containerManager } from '../container/containers.js';
+import { containerManager, CONTAINER_WORKSPACES } from '../container/containers.js';
+import type { MsgExtras } from '../agents/sfa-msg.js';
 import { UiService, ContainerUiAdapter, WindowsUiAdapter } from '../ui/ui.js';
 import { FullControlManager, RollbackJournal } from './full-control.js';
 import { GitHubPullRequests } from '../git/github.js';
@@ -50,7 +51,12 @@ import { DEFAULT_MAX_OUTPUT_CHARS, DEFAULT_SHELL_TIMEOUT_MS, type ToolContext } 
 import { ShellTool } from '../tools/shell.js';
 import { AppSettings } from '../settings/settings.js';
 import { sfagentsHome } from '../settings/home.js';
-import { memoryBlock } from '../memory/memory.js';
+import { memoryBlock, AgentMemory } from '../memory/memory.js';
+import { PlanStore } from '../conversation/plans.js';
+import { usageReport } from '../usage/usage-report.js';
+import type { PlanUsage } from '../providers/usage.js';
+import type { Scheduler } from '../schedule/scheduler.js';
+import { runShellCommand, gitIdentityEnv } from '../tools/shell.js';
 import { BrightDataWeb, type WebAccess } from '../web/brightdata.js';
 import { ProviderRegistry } from '../providers/registry.js';
 import { patchFormatFor, type PatchFormat } from '../tools/sfa-patch.js';
@@ -156,6 +162,10 @@ export interface RuntimeOptions {
    * "No" sends it back to work. On unless set to false.
    */
   confirmCompletion?: boolean;
+  /** Scheduled tasks for `sfa-msg schedule` (the web app's scheduler). */
+  scheduler?: Scheduler;
+  /** The 5-hour and weekly windows and key spend of an agent's current account, for `sfa-msg usage`. */
+  usageFor?: (agent: string) => PlanUsage | undefined;
 }
 
 interface RunParams {
@@ -312,6 +322,8 @@ export class AgentRuntime implements AgentMessenger {
   readonly conversation?: ConversationService;
   private readonly web: WebAccess;
   readonly git?: GitWorkspaces;
+  private readonly scheduler?: Scheduler;
+  private readonly usageFor?: (agent: string) => PlanUsage | undefined;
   readonly fullControl: FullControlManager;
   readonly ui: UiService;
   private readonly pullRequests: () => boolean;
@@ -350,6 +362,8 @@ export class AgentRuntime implements AgentMessenger {
     this.threads = new ThreadService(options.conversation?.dir, undefined, options.conversation?.database);
     this.web = options.web ?? new BrightDataWeb(() => new ProviderRegistry().webKey());
     if (options.git) this.git = options.git;
+    if (options.scheduler) this.scheduler = options.scheduler;
+    if (options.usageFor) this.usageFor = options.usageFor;
   }
 
   /**
@@ -455,8 +469,98 @@ export class AgentRuntime implements AgentMessenger {
     const messageTool = new MessageTool(this, node, this.tree.byId, agentPath, emit, conversation, link, toUser, conversation?.file ? conversationAccess(d, depth) : 'none', role === 'main' && agentPath.length === 1 ? { manager: this.fullControl, owner: link } : undefined);
     tools.set(ToolNames.MESSAGE, messageTool);
     // sfa-msg runs the same actions, with the same checks, from the shell.
-    commands.msg = { run: (params, signal) => messageTool.validateBuildAndExecute(params as never, signal) };
+    commands.msg = { run: (params, signal) => messageTool.validateBuildAndExecute(params as never, signal), extras: this.msgExtras(node, conversation, role, link, ctx) };
     return tools;
+  }
+
+  /** Runs a scheduled task's script in the agent's container; returns what it printed (stdout). */
+  async runScheduleScript(agentId: string, script: string, signal: AbortSignal = AbortSignal.timeout(DEFAULT_SHELL_TIMEOUT_MS)): Promise<string> {
+    const node = this.tree.byId.get(agentId);
+    if (!node) throw new Error(`No agent ${agentId}.`);
+    const d = node.definition;
+    const manager = containerManager();
+    const name = await manager.prepare({ agentId, level: d.network ?? 'off', roots: this.projectFolders(agentId), hidden: this.hiddenPaths(), ...(d.container?.memoryMb ? { memoryMb: d.container.memoryMb } : {}), ...(d.container?.cpus ? { cpus: d.container.cpus } : {}) });
+    const timeoutMs = (d.limits?.shellTimeoutSeconds ?? DEFAULT_SHELL_TIMEOUT_MS / 1000) * 1000;
+    const r = await runShellCommand(script, { cwd: CONTAINER_WORKSPACES, env: gitIdentityEnv(), container: { cli: manager.cli, name }, timeoutMs, signal });
+    if (r.exitCode !== 0) throw new Error(`the script failed (${r.timedOut ? 'timed out' : `exit ${r.exitCode ?? r.signal}`}): ${(r.stderr || r.stdout).trim().slice(-500)}`);
+    return r.stdout;
+  }
+
+  /** plan, memory, usage, schedules and done for one agent's sfa-msg. */
+  private msgExtras(node: AgentNode, conversation: ConversationService | undefined, role: 'main' | 'thread', link: RunLink, ctx: ToolContext): MsgExtras {
+    const extras: MsgExtras = {};
+    // Incognito (no file) neither reads nor writes memory, and keeps no plan.
+    if (!conversation?.file) return extras;
+    const db = conversation.database ?? this.conversation?.database;
+    const thread = role === 'thread' ? link.partner?.thread : conversation.threadId;
+    const plans = db && thread ? new PlanStore(db) : undefined;
+    if (plans && thread) {
+      extras.plan = {
+        show: () => plans.show(thread),
+        set: (text, revision) => `Plan saved (revision ${plans.set(thread, text, revision).revision}).\n${plans.show(thread)}`,
+        update: (text, revision) => {
+          let patch: { goal?: string; steps?: unknown };
+          try {
+            patch = JSON.parse(text) as typeof patch;
+          } catch (error) {
+            throw new Error(`The change is not valid JSON: ${getErrorMessage(error)}`);
+          }
+          return `Plan updated (revision ${plans.update(thread, patch, revision).revision}).\n${plans.show(thread)}`;
+        },
+        none: (reason) => `Noted: no plan or check needed (${reason.trim()}). Finish with sfa-msg done when the task is complete.`,
+      };
+      const none = extras.plan.none;
+      extras.plan.none = (reason) => {
+        plans.none(thread, reason);
+        return none(reason);
+      };
+    }
+    const memory = new AgentMemory(this.tree.dataDir, node.id);
+    const snap = (m: { text: string; revision: number; bytes: number; capBytes: number }, verb: string) => `${verb} (revision ${m.revision}, ${m.bytes} of ${m.capBytes} bytes).`;
+    extras.memory = {
+      show: () => {
+        const m = memory.show();
+        return `Memory (revision ${m.revision}, ${m.bytes} of ${m.capBytes} bytes):\n${m.text.trim() || '(empty)'}`;
+      },
+      add: (text, revision) => snap(memory.add(text, revision), 'Added to memory'),
+      edit: (oldText, newText, revision) => snap(memory.edit(oldText, newText, revision), 'Memory edited'),
+      write: (text, revision) => snap(memory.write(text, revision), 'Memory written'),
+    };
+    extras.usage = async () => {
+      const plan = this.usageFor?.(node.id);
+      return usageReport({ agent: node.id, ...(plan ? { plan } : {}) });
+    };
+    const scheduler = this.scheduler;
+    if (scheduler) {
+      const line = (r: { id: string; cron: string; kind: string; body: string; paused: boolean; nextRun: number | null }) =>
+        `${r.id}  ${r.cron}  ${r.kind}${r.paused ? ' (paused)' : ''}  next ${r.nextRun ? new Date(r.nextRun).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'never'}  ${r.body.split('\n')[0]!.slice(0, 80)}`;
+      extras.schedules = {
+        add: (cron, kind, body) => `Scheduled ${line(scheduler.add({ agent: node.id, cron, ...(kind === 'note' ? { note: body } : { script: body }) }))}`,
+        remove: (id) => {
+          scheduler.remove(id, node.id);
+          return `Removed ${id}.`;
+        },
+        list: () => scheduler.list(node.id).map(line).join('\n') || 'No scheduled tasks.',
+      };
+    }
+    extras.done = async (verify, signal) => {
+      const view = plans && thread ? plans.view(thread) : undefined;
+      if (verify !== undefined) {
+        if (!view?.plan) return { ok: false, error: `done --verify needs a plan whose last step is the check. ${view?.none ? 'You said no plan was needed; write one with sfa-msg plan set to add a check.' : 'Write one with sfa-msg plan set.'}` };
+        const manager = containerManager();
+        const c = ctx.container;
+        const name = await manager.prepare({ agentId: node.id, level: c.level, roots: [...c.roots], hidden: [...c.hidden], ...(c.memoryMb ? { memoryMb: c.memoryMb } : {}), ...(c.cpus ? { cpus: c.cpus } : {}) });
+        const r = await runShellCommand(verify, { cwd: CONTAINER_WORKSPACES, env: gitIdentityEnv(), container: { cli: manager.cli, name }, timeoutMs: ctx.shellTimeoutMs, signal });
+        const tail = `${r.stdout}${r.stderr}`.trim().split('\n').slice(-30).join('\n');
+        if (r.exitCode !== 0) return { ok: false, error: `Not done: the check "${verify}" failed (${r.timedOut ? 'timed out' : `exit ${r.exitCode ?? r.signal}`}). Fix it and try again.\n${tail}` };
+        const steps = view.plan.steps.map((s, i, all) => (i === all.length - 1 ? { ...s, state: 'done' as const } : s));
+        plans!.update(thread!, { steps }, view.revision);
+        return { ok: true, text: `Done: the check "${verify}" passed. End your turn now.\n${tail}` };
+      }
+      if (!view?.plan && !view?.none && plans) return { ok: false, error: 'Write a plan first (sfa-msg plan set), or say none is needed: sfa-msg plan none --reason "…".' };
+      return { ok: true, text: 'Done. End your turn now.' };
+    };
+    return extras;
   }
 
   /**
@@ -1121,7 +1225,7 @@ export interface InboxItem {
   content: string;
   attachments?: AttachmentRef[];
   replyTo?: string;
-  event?: 'reaction' | 'resume';
+  event?: 'reaction' | 'resume' | 'schedule';
   /** Sent from a GenUI view. */
   from?: ViewSource;
 }
@@ -1131,7 +1235,7 @@ export interface SendOptions {
   attachments?: AttachmentRef[];
   replyTo?: string;
   /** The input is a note SF Agents wrote (a reaction), not the person's typing. */
-  event?: 'reaction' | 'resume';
+  event?: 'reaction' | 'resume' | 'schedule';
   /** The input was sent from a GenUI view. */
   from?: ViewSource;
   /** Messages that arrived since; the model takes them between its steps. */
