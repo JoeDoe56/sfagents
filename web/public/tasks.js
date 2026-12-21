@@ -51,9 +51,10 @@ export function openTasks() {
                   wrap: true,
                   subtitle: `${s.kind === 'script' ? 'Script' : 'Note'} · ${s.cron} · next ${s.paused ? 'paused' : when(s.nextRun)} · last ${s.lastResult ?? when(s.lastRun)}`,
                   accessory: 'ellipsis',
-                  onTap: (anchor) =>
+                  onTap: () =>
                     showMenu({
-                      anchor: anchor?.el ?? anchor,
+                      // A rect, not the title: sfgl hides its source while the menu is open.
+                      anchor: row.el.getBoundingClientRect(),
                       align: 'end',
                       groups: [
                         [
