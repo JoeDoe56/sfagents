@@ -185,6 +185,8 @@ function layoutAboveBar(next = clearance) {
   const key = `${Math.round(next)}|${covered}|${dockSpace.height}|${dockSpace.pills}`;
   if (key === aboveBarLayout) return;
   aboveBarLayout = key;
+  // Toasts sit above the bar and the dock, from the same clearance the dock uses.
+  document.documentElement.style.setProperty('--toast-bottom', `${Math.round(next + 10 + (covered ? 0 : dockSpace.height) + 8)}px`);
   railEl.style.bottom = `${Math.round(next + 12 + (covered ? 0 : dockSpace.height))}px`;
   railEl.classList.toggle('covered', covered);
   gitRailEl.style.bottom = railEl.style.bottom;
