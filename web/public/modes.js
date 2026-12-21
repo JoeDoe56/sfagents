@@ -1,9 +1,9 @@
 /**
- * Temporary modes ("Aside" and "Fresh"): two small dots at the top of the left
- * edge. Hold them (the top fifth of the edge) to expand them into titles and
- * release on one to start it; the repositories sit below. While a mode is on, one
- * dot shows its colour, a small pill at the top says so, and either opens the menu
- * that ends it (keep, merge or discard what was said in it).
+ * Temporary modes ("Aside", "Fresh" and "Incognito"): three small dots at the
+ * top of the left edge. Hold them (the top fifth of the edge) to expand them into
+ * titles and release on one to start it; the repositories sit below. The dots are
+ * the only sign of a mode: gray when off, the active one in its colour, and while
+ * one is on any of them opens the menu that ends it.
  */
 
 import { createRail } from './rail.js';
@@ -11,8 +11,8 @@ import { showMenu } from './menu.js';
 import { confirmDialog, promptDialog, showError } from './dialogs.js';
 import { postJson } from './api.js';
 
-export const MODE_NAMES = { aside: 'Aside', fresh: 'Fresh' };
-const NOTES = { aside: 'Sees the thread · not kept in it', fresh: 'Blank slate · no thread' };
+export const MODE_NAMES = { aside: 'Aside', fresh: 'Fresh', incognito: 'Incognito' };
+const NOTES = { aside: 'Sees the thread · not kept in it', fresh: 'Blank slate · no thread', incognito: 'Nothing kept at all' };
 
 /** @param {{root: HTMLElement, dots: HTMLElement, list: HTMLElement, pill: HTMLElement, onResult: (result: object) => void}} o */
 export function createModes({ root, dots, list, pill, onResult }) {
@@ -39,6 +39,10 @@ export function createModes({ root, dots, list, pill, onResult }) {
   function endMenu(anchor) {
     if (!mode) return;
     const later = (fn) => () => setTimeout(fn, 160);
+    // Incognito keeps nothing: ending it only discards.
+    if (mode.mode === 'incognito') {
+      return showMenu({ anchor, align: 'start', title: 'End Incognito', groups: [[{ label: 'End and Forget', destructive: true, action: () => call({ action: 'end', resolution: 'discard' }) }]] });
+    }
     showMenu({
       anchor,
       align: 'start',
@@ -59,20 +63,21 @@ export function createModes({ root, dots, list, pill, onResult }) {
     dots,
     list,
     idPrefix: 'moderail',
-    onJump: (entry, row) => (entry.id === 'end' ? endMenu(row ?? root) : call({ action: 'start', mode: entry.id })),
+    // While a mode is on, every dot leads to the menu that ends it.
+    onJump: (entry, row) => (mode ? endMenu(row ?? root) : call({ action: 'start', mode: entry.id })),
   });
-  pill.addEventListener('click', () => endMenu(pill));
 
   function set(next) {
     mode = next ?? null;
+    // The dots are the only sign of a mode: gray, and the active one in its colour.
     rail.setSections(
-      mode
-        ? [{ id: 'end', title: `End ${MODE_NAMES[mode.mode]}`, detail: 'Keep, merge or discard', depth: 0, tone: mode.mode }]
-        : Object.keys(MODE_NAMES).map((id) => ({ id, title: MODE_NAMES[id], detail: NOTES[id], depth: 0, tone: id })),
+      Object.keys(MODE_NAMES).map((id) =>
+        mode?.mode === id
+          ? { id, title: `End ${MODE_NAMES[id]}`, detail: id === 'incognito' ? 'Forget everything' : 'Keep, merge or discard', depth: 0, tone: id }
+          : { id, title: MODE_NAMES[id], detail: mode ? `${MODE_NAMES[mode.mode]} is on` : NOTES[id], depth: 0 },
+      ),
     );
-    pill.hidden = !mode;
-    pill.dataset.mode = mode?.mode ?? '';
-    pill.textContent = mode ? `${MODE_NAMES[mode.mode]} · End` : '';
+    pill.hidden = true;
     document.body.dataset.mode = mode?.mode ?? '';
   }
   set(null);

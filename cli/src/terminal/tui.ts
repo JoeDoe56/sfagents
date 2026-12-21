@@ -148,6 +148,7 @@ const HELP = [
   '  /effort [level]    the reasoning effort (low, medium, high, xhigh, max, or default)',
   '  /clear             reset the working context (the history is kept)',
   '  /aside, /fresh     a temporary mode: Aside sees the thread but is not kept in it; Fresh is a blank slate',
+  '  /incognito         a blank slate where nothing is kept at all (/end forgets it)',
   '  /end [how]         end the mode: keep (default), merge, discard, or summary <text>',
   '  /tree              the agents and what each may use',
   '  /attach <path>     attach a file to your next message (/detach drops them)',
@@ -1142,6 +1143,7 @@ export class Tui {
       }
       case '/aside':
       case '/fresh':
+      case '/incognito':
       case '/end': {
         try {
           if (cmd === '/end') {
@@ -1152,11 +1154,11 @@ export class Tui {
             this.more = result.more;
             this.info([`Ended. Resolution: ${how}.`]);
           } else {
-            if (this.mode) return this.notice(`${this.mode.mode === 'fresh' ? 'Fresh' : 'Aside'} is already on. /end finishes it.`);
+            if (this.mode) return this.notice(`${({ aside: 'Aside', fresh: 'Fresh', incognito: 'Incognito' } as Record<string, string>)[this.mode.mode] ?? 'A mode'} is already on. /end finishes it.`);
             const result = server.setMode({ action: 'start', mode: cmd.slice(1) });
             this.mode = result.mode;
             this.items = result.items as Item[];
-            this.info([cmd === '/aside' ? 'Aside: the agent sees the thread; nothing said here is kept in it. /end to finish.' : 'Fresh: a blank slate. /end to finish.']);
+            this.info([cmd === '/aside' ? 'Aside: the agent sees the thread; nothing said here is kept in it. /end to finish.' : cmd === '/incognito' ? 'Incognito: a blank slate and nothing is kept. /end forgets it.' : 'Fresh: a blank slate. /end to finish.']);
           }
         } catch (error) {
           fail(error);

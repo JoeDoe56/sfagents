@@ -306,7 +306,7 @@ addEventListener('git-repos-changed', refreshGitEdge);
 
 // Temporary modes (Aside, Fresh): the two dots above the repositories.
 const modes = createModes({ root: modeRailEl, dots: $('modeRailDots'), list: $('modeRailList'), pill: $('modePill'), onResult: (d) => applyMode(d) });
-const modePlaceholder = () => (state.mode ? (state.mode.mode === 'fresh' ? 'Fresh' : 'Aside') : 'Message');
+const modePlaceholder = () => (state.mode ? ({ aside: 'Aside', fresh: 'Fresh', incognito: 'Incognito' }[state.mode.mode] ?? 'Message') : 'Message');
 function showModePlaceholder() {
   if (replyView) return;
   input.placeholder = modePlaceholder();
