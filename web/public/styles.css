@@ -1152,6 +1152,10 @@ button.tree-card:active { transform: scale(0.97); background: #3a3a3c; }
   25% { box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.8); }
 }
 
+/* A long row value (the agent sheet's Model row) is cut with an ellipsis; its menu chevrons always stay visible. */
+.sf-row-value > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sf-row-value > i { flex: none; }
+
 /* A tool's definition (agent sheet → Tools) */
 .ag-tool-meta { margin: 4px 4px 8px; color: var(--ink-2); font-size: 13px; }
 .ag-tool-desc { margin: 0 4px 16px; font-size: 15px; line-height: 21px; white-space: pre-wrap; overflow-wrap: anywhere; }
