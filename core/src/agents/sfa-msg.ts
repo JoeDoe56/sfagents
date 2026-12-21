@@ -73,7 +73,7 @@ async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin
   const ok = (text: string): HostCommandReply => ({ ok: true, text });
   switch (op) {
     case 'wait': {
-      if (!x.waits) return { ok: false, error: 'wait --until works in a stored conversation with the person; there is none here (incognito, or a thread with another agent: use sfa-msg wait there).' };
+      if (!x.waits) return { ok: false, error: 'wait --until needs a stored conversation; there is none here (incognito).' };
       const until = str(flags, '--until');
       if (!until) return { ok: false, error: 'sfa-msg wait --until <+30m|09:00|ISO time|job:<id>|file:<path>|reply:<agent>> [--note <text>] [--timeout <s>]' };
       const t = int(flags, '--timeout');

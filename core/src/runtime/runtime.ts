@@ -607,8 +607,9 @@ export class AgentRuntime implements AgentMessenger {
       return lines.join('\n');
     };
     const waits = this.waits;
-    const waitThread = conversation.threadId;
-    if (waits && waitThread && role === 'main') {
+    // In a thread with another agent the wait is kept as "thread:<key>:<partner>": it wakes the agent in that thread.
+    const waitThread = role === 'thread' ? (link.partner ? `thread:${link.partner.thread}:${link.partner.id}` : undefined) : conversation.threadId;
+    if (waits && waitThread) {
       const line = (w: { id: string; kind: string; target: string; firesAt: number | null; note: string }) => `${w.id}  ${describeWait(w as never)}${w.note ? `  ${w.note.split('\n')[0]!.slice(0, 80)}` : ''}`;
       extras.waits = {
         add: (spec, note, timeoutSeconds) => {
@@ -1158,6 +1159,31 @@ export class AgentRuntime implements AgentMessenger {
     return true;
   }
 
+  /**
+   * A wait registered in an agent-to-agent thread fired: `agent` works in its
+   * thread `key` with `partner` again, as if the partner had written `text`.
+   * With the partner's session link, the reply wakes the partner as usual.
+   */
+  wakeThreadAgent(agent: string, partner: string, key: string, text: string, partnerLink?: RunLink): void {
+    const to = this.tree.byId.get(agent);
+    const from = this.tree.byId.get(partner);
+    if (!to || !from) return;
+    const instance = Number(/--(\d+)$/.exec(key)?.[1] ?? 1);
+    void this.messageAgent({
+      from,
+      fromPath: [partner],
+      to,
+      max: Math.max(instance, from.grants.get(agent) ?? 1),
+      message: text,
+      thread: instance,
+      wait: false,
+      signal: new AbortController().signal,
+      emit: () => undefined,
+      ...(this.conversation ? { conversation: this.conversation } : {}),
+      ...(partnerLink ? { link: partnerLink } : {}),
+    }).catch((error) => this.log(`wait: waking ${agent} in ${key} failed: ${getErrorMessage(error)}`));
+  }
+
   /** A thread's records (the message tool's "thread" action). */
   readThread(key: string): ConversationState | undefined {
     return this.threads.read(key);
@@ -1421,6 +1447,10 @@ export class AgentSession {
   onWake: ((item: MailItem) => void) | undefined;
   /** The session's run link, kept across turns: agents started in one turn reach the agent in the next. */
   private readonly link: RunLink;
+  /** The run link other agents reach this session's agent through (across turns). */
+  get runLink(): RunLink {
+    return this.link;
+  }
 
   constructor(
     private readonly runtime: AgentRuntime,

@@ -110,3 +110,47 @@ describe('sfa-msg wait --until', () => {
     }
   });
 });
+
+describe('waits in agent-to-agent threads', () => {
+  test('a worker registers a wait in its thread; when it fires the worker works in that thread again and its reply wakes main', async () => {
+    const dir = makeTempDir('sfagents-twait-');
+    writeAgent(dir, { ...baseAgent('main'), agents: ['1-worker.json'] });
+    writeAgent(dir, baseAgent('worker'));
+    const tree = loadAgentTree(dir);
+    const state = path.join(dir, '.sfagents');
+    fs.mkdirSync(state, { recursive: true });
+    const db = ConversationDatabase.open(path.join(state, 'sfagents.db'));
+    const conversation = ConversationService.open(path.join(state, 'conversation.md'), { configDir: tree.configDir, database: db });
+    let now = Date.now();
+    const fired: WaitRow[] = [];
+    const waits = new WaitWatcher({ database: db, now: () => now, checks: { jobEnded: () => undefined, fileStamp: () => 'x', replyCount: () => 0 }, onFire: (w) => fired.push(w) });
+    const { factory } = scriptedFactory((req, _n, agent) => {
+      const last = String((req.messages.at(-1) as { content?: unknown }).content ?? '');
+      if (agent === 'main') return req.messages.at(-1)?.role === 'tool' ? { text: 'started' } : { toolCalls: [{ name: 'message', args: { to: 'worker', text: 'check later' } }] };
+      if (/\[wait w_/.test(last)) return { text: 'checked after the wait' };
+      return req.messages.at(-1)?.role === 'tool' ? { text: 'will check later' } : { toolCalls: [{ name: 'shell', args: { command: 'sfa-msg wait --until +10m --note again' } }] };
+    });
+    const runtime = new AgentRuntime({ tree, providerFactory: factory, conversation, waits });
+    try {
+      const session = runtime.createSession();
+      const woke: string[] = [];
+      session.onWake = (item) => woke.push(item.content);
+      await session.run('go');
+      for (let i = 0; i < 100 && woke.length < 1; i++) await new Promise((r) => setTimeout(r, 30));
+      const list = waits.list('worker');
+      assert.equal(list.length, 1, 'the worker registered a wait');
+      assert.match(list[0]!.thread, /^thread:main--worker:main$/);
+      now += 11 * 60_000;
+      waits.tick();
+      const w = fired[0]!;
+      const m = /^thread:([^:]+):(.+)$/.exec(w.thread)!;
+      runtime.wakeThreadAgent(w.agent, m[2]!, m[1]!, `[wait ${w.id} fired]`, session.runLink);
+      for (let i = 0; i < 100 && !woke.some((t) => /checked after the wait/.test(t)); i++) await new Promise((r) => setTimeout(r, 30));
+      assert.ok(woke.some((t) => /checked after the wait/.test(t)), woke.join(' | '));
+    } finally {
+      await runtime.dispose();
+      conversation.close();
+      db.close();
+    }
+  });
+});

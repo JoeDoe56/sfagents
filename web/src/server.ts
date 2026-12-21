@@ -845,8 +845,17 @@ export class WebServer {
   private wakeForWait(w: WaitRow, why: string): void {
     this.log(`wait ${w.id} for ${w.agent} fired: ${why}`);
     if (!this.runtime.tree.byId.has(w.agent)) return;
+    const text = `[wait ${w.id} fired: ${why}]${w.note ? ` Your note: ${w.note}` : ''}`;
+    const inThread = /^thread:([^:]+):(.+)$/.exec(w.thread);
+    if (inThread) {
+      // A wait in a thread with another agent: the agent works in that thread again; its reply goes to the partner.
+      const partner = inThread[2]!;
+      const partnerChat = this.runtime.tree.byId.has(partner) ? this.chatFor(partner) : undefined;
+      this.runtime.wakeThreadAgent(w.agent, partner, inThread[1]!, text, partnerChat?.agent === partner ? partnerChat.session.runLink : undefined);
+      return;
+    }
     const chat = this.chatFor(w.agent);
-    this.deliver(chat, { id: `q${randomBytes(6).toString('hex')}`, time: new Date().toISOString(), text: `[wait ${w.id} fired: ${why}]${w.note ? ` Your note: ${w.note}` : ''}`, attachments: [], event: 'schedule' });
+    this.deliver(chat, { id: `q${randomBytes(6).toString('hex')}`, time: new Date().toISOString(), text, attachments: [], event: 'schedule' });
     this.broadcastFor(chat, 'waits', { waits: this.waitsView(chat.agent) });
   }
 
