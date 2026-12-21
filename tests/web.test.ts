@@ -453,7 +453,7 @@ describe('web server', () => {
       assert.equal(reply.replyTo, answer);
       assert.equal(items2[items2.length - 1]!.replyTo, answer);
       assert.equal(items2.find((i) => i.text === 'first question')!.replyTo, undefined);
-      assert.match((seen as { content: string }).content, /^\[Inline reply to this earlier message: "answer"\]\n\nabout that\n\n<receipts>[^<]*<\/receipts>$/);
+      assert.match((seen as { content: string }).content, /^\[Inline reply to this earlier message: "answer"\]\n\nabout that\n\n<receipts>[^<]*<\/receipts>(\n\nNow: [^\n]+)?$/);
       // A reply to a reply stays in the same thread.
       ev.received.length = 0;
       assert.equal((await postJson(s.base, '/api/messages', { text: 'and more', replyTo: reply.id })).status, 202);

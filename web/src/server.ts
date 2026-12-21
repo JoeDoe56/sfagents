@@ -93,6 +93,7 @@ import {
   parseMcpConfig,
   PlanStore,
   SqliteConversationStore,
+  isUsageLimitText,
 } from '@sfagents/core';
 import { ApiError, ProvidersApi } from './providers-api.js';
 import { pickNativeFolder } from './folder-dialog.js';
@@ -281,7 +282,7 @@ interface PendingInput {
   text: string;
   attachments: AttachmentRef[];
   replyTo?: string;
-  event?: 'reaction';
+  event?: 'reaction' | 'resume';
   /** A reaction's message. */
   target?: string;
   /** Sent from a GenUI view by one of its buttons. */
@@ -684,6 +685,10 @@ export class WebServer {
       broadcast: (event, data) => {
         this.broadcast(event, data);
         if (event === 'settings' && this.pushToTalkStarted) this.pushToTalk.setHotkey(this.appSettings.get<string>('dictation.hotkey'));
+        if (event === 'settings') {
+          if (this.appSettings.get<boolean>('agents.autoResume') === false) for (const agent of [...this.resumeTimers.keys()]) this.cancelResume(agent);
+          this.broadcast('agent', this.agentInfo());
+        }
         if (event === 'providers') {
           this.broadcast('agent', this.agentInfo());
           this.refreshMeters(true);
@@ -816,6 +821,8 @@ export class WebServer {
     if (this.heartbeat) clearInterval(this.heartbeat);
     if (this.fileWatch) clearInterval(this.fileWatch);
     this.scheduler?.stop();
+    for (const t of this.resumeTimers.values()) clearTimeout(t.timer);
+    this.resumeTimers.clear();
     if (this.diffsPoll) clearInterval(this.diffsPoll);
     clearTimeout(this.diffsTimer);
     clearTimeout(this.workspacesTimer);
@@ -2039,6 +2046,8 @@ export class WebServer {
       mcpServers: (node.definition.tools?.mcpServers ?? []) as Array<string | { server: string; tools?: string[] }>,
       reasoning: this.session.reasoning ?? node.definition.reasoning ?? null,
       levels: EFFORT_LEVELS,
+      // The checkbox by a usage-limit message: shown while the Settings switch is on.
+      autoResume: { enabled: this.appSettings.get<boolean>('agents.autoResume') !== false, on: !(this.agentSettings.get().autoResumeOff ?? []).includes(node.id), at: this.resumeTimers.get(node.id)?.at ?? null },
     };
   }
 
@@ -2303,7 +2312,7 @@ export class WebServer {
   }
 
   /** Changes the replying agent, its account or reasoning effort, as the agent sheet does. */
-  configureAgent(body: { agent?: unknown; account?: unknown; reasoning?: unknown; model?: unknown }) {
+  configureAgent(body: { agent?: unknown; account?: unknown; reasoning?: unknown; model?: unknown; autoResume?: unknown }) {
     // A new agent first, so a reasoning effort in the same request is that agent's.
     if (body.agent !== undefined) {
       if (typeof body.agent !== 'string' || !this.runtime.tree.byId.has(body.agent)) throw new HttpError(400, `No agent named "${String(body.agent)}".`);
@@ -2360,6 +2369,22 @@ export class WebServer {
       else delete efforts[this.session.node.id];
       this.agentSettings.set({ ...settings, efforts });
       this.session.reasoning = effort ?? undefined;
+    }
+    if (body.autoResume !== undefined) {
+      if (typeof body.autoResume !== 'boolean') throw new HttpError(400, 'autoResume must be true or false.');
+      const id = this.session.node.id;
+      const settings = this.agentSettings.get();
+      const off = new Set(settings.autoResumeOff ?? []);
+      if (body.autoResume) off.delete(id);
+      else off.add(id);
+      this.agentSettings.set({ ...settings, autoResumeOff: [...off] });
+      if (!body.autoResume) this.cancelResume(id);
+      else {
+        // Turned back on after a limit: resume when it resets.
+        const chat = this.chatFor(id);
+        const last = [...chat.conversation.state.runs.values()].reverse().find((r) => r.start?.parentRun === undefined);
+        if (!chat.live && last?.end?.status === 'ERROR' && isUsageLimitText(last.end.error)) this.scheduleResume(chat);
+      }
     }
     const info = this.agentInfo();
     this.broadcast('agent', info);
@@ -2607,6 +2632,63 @@ export class WebServer {
    * chat it replaced, shown again when it ends.
    */
   private incognito: { chat: AgentChat; saved: AgentChat } | undefined;
+  /** Runs stopped at a usage limit that carry on by themselves when it resets, by agent. */
+  private readonly resumeTimers = new Map<string, { timer: NodeJS.Timeout; at: number }>();
+
+  /** Auto-resume is on for this agent: the Settings switch, and the agent's checkbox by the limit message. */
+  private autoResumeFor(agent: string): boolean {
+    return this.appSettings.get<boolean>('agents.autoResume') !== false && !(this.agentSettings.get().autoResumeOff ?? []).includes(agent);
+  }
+
+  /** When the account the agent replies with is expected to be usable again (ms), when the provider said. */
+  private limitResetFor(agent: string): number | undefined {
+    const node = this.runtime.tree.byId.get(agent);
+    if (!node) return undefined;
+    const choices = this.accountChoices(node);
+    const picked = this.accounts.get(agent);
+    const name = (choices.find((a) => a.name.toLowerCase() === picked?.toLowerCase()) ?? choices.at(0))?.name;
+    const record = name ? this.registry.find(name) : undefined;
+    const plan = record ? this.usage.get(record.id) : undefined;
+    if (!plan) return undefined;
+    const full = [plan.fiveHour, plan.weekly, plan.weeklyOpus, plan.weeklySonnet].filter((w) => w?.resetsAt && w.resetsAt > Date.now() && w.usedPercent >= 99);
+    const at = full.length ? Math.max(...full.map((w) => w!.resetsAt!)) : undefined;
+    if (at) return at;
+    const soonest = [plan.fiveHour, plan.weekly].map((w) => w?.resetsAt).filter((t): t is number => !!t && t > Date.now());
+    return plan.limitReached && soonest.length ? Math.min(...soonest) : undefined;
+  }
+
+  /** After a run stopped at a usage limit: try again once the limit resets (or in 15 minutes when nobody said when). */
+  private scheduleResume(chat: AgentChat): void {
+    this.cancelResume(chat.agent);
+    if (this.closing || chat === this.incognito?.chat || !this.autoResumeFor(chat.agent)) return;
+    const runs = chat.conversation.state.runs.size;
+    const at = Math.max(Date.now() + 60_000, (this.limitResetFor(chat.agent) ?? Date.now() + 15 * 60_000) + 30_000);
+    // setTimeout holds at most about 24.8 days; a weekly reset is well within it.
+    const timer = setTimeout(() => {
+      this.resumeTimers.delete(chat.agent);
+      // Something happened since (the person wrote, or it was resumed by hand): nothing to resume.
+      if (this.closing || chat.live || chat.pending.length || chat.conversation.state.runs.size !== runs || !this.autoResumeFor(chat.agent)) return this.broadcastResume(chat.agent);
+      this.log(`auto-resume: ${chat.agent} carries on after its usage limit`);
+      this.deliver(chat, { id: `q${randomBytes(6).toString('hex')}`, time: new Date().toISOString(), text: 'The usage limit has reset. Carry on with the work the limit interrupted; if it was already finished, do nothing.', attachments: [], event: 'resume' });
+      this.broadcastResume(chat.agent);
+    }, Math.min(at - Date.now(), 2 ** 31 - 1));
+    timer.unref?.();
+    this.resumeTimers.set(chat.agent, { timer, at });
+    this.log(`auto-resume: ${chat.agent} resumes at ${new Date(at).toISOString()}`);
+    this.broadcastResume(chat.agent);
+  }
+
+  private cancelResume(agent: string): void {
+    const t = this.resumeTimers.get(agent);
+    if (!t) return;
+    clearTimeout(t.timer);
+    this.resumeTimers.delete(agent);
+    this.broadcastResume(agent);
+  }
+
+  private broadcastResume(agent: string): void {
+    if (agent === this.session.node.id) this.broadcast('agent', this.agentInfo());
+  }
 
   /** The temporary mode that is on ("aside", "fresh" or "incognito"), as the pages show it. */
   private modeInfo() {
@@ -3196,6 +3278,8 @@ export class WebServer {
         agentReactions: chatEffects(chat.conversation.state).reactions,
       });
       this.sectionSignature = this.sectionsKey();
+      if ((result?.status ?? AgentTerminateMode.ERROR) === AgentTerminateMode.ERROR && isUsageLimitText(failure ? getErrorMessage(failure) : result?.error)) this.scheduleResume(chat);
+      else this.cancelResume(chat.agent);
       this.refreshDiffs(0);
       // OpenRouter credits move with every reply; the context figures now reflect real counts.
       this.refreshMeters(this.registry.find(this.agentInfo().account)?.kind === 'openrouter');

@@ -122,6 +122,11 @@ interface FactoryOptions {
   usage?: PlanUsageStore;
 }
 
+/** A run error that says the account is at its usage limit (it can go on once the limit resets). */
+export function isUsageLimitText(text: string | undefined): boolean {
+  return !!text && /usage limit|rate limit|limit reached|out of extra usage|weekly limit|5-hour limit|session limit|opus limit|hit your (?:\w+ )?limit|quota|insufficient (?:credits|quota|balance)|\b429\b/i.test(text);
+}
+
 /** Errors after which another account may succeed. */
 export function shouldFailOver(error: unknown): boolean {
   if (isAbortError(error)) return false;

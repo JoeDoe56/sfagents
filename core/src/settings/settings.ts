@@ -30,6 +30,7 @@ export interface SettingSpec {
 }
 
 export const SETTINGS: readonly SettingSpec[] = [
+  { key: 'agents.autoResume', label: 'Resume After Usage Limits', hint: 'When an agent stops at a usage limit, it carries on by itself once the limit resets. Each agent can still turn this off with the checkbox by the limit message.', group: 'Agents', type: 'boolean', default: true, restart: false },
   { key: 'agents.pullRequests', label: 'Pull Requests', hint: 'Draft GitHub pull requests from task branches, read checks and review comments, and merge from the review sheet.', group: 'Agents', type: 'boolean', default: false, restart: false },
   {
     key: 'agents.fullControlMinutes',

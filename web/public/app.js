@@ -514,8 +514,11 @@ function entries() {
     } else if (it.kind === 'activity') pushActivity(push, it.id, it);
     else if (it.kind === 'questions') push({ key: it.id, type: 'questions', questions: it.questions, answered: it.answered });
     else if (it.kind === 'mode') push({ key: it.id, type: 'modeline', op: it.op, mode: it.modeKind, resolution: it.resolution, text: modeLineText(it) });
-    else push({ key: it.id, type: 'notice', text: it.text, level: /^Error/.test(it.text) ? 'error' : '' });
+    else push({ key: it.id, type: 'notice', text: it.text, level: /^Error/.test(it.text) ? 'error' : '', ...(it.limit ? { limit: true } : {}) });
   }
+  // Only the newest usage-limit message carries the auto-resume checkbox.
+  const limits = out.filter((e) => e.type === 'notice' && e.limit);
+  for (const e of limits.slice(0, -1)) delete e.limit;
   // Sent but not yet taken by the agent (Delivered): at the very end, under the
   // live run's steps so far, where they stay once the agent reads them.
   const pushWaiting = () => {
@@ -861,6 +864,7 @@ function buildEntry(e) {
       el = document.createElement('div');
       el.className = `notice ${e.level || ''}`;
       el.textContent = e.text;
+      if (e.limit && state.agent?.autoResume?.enabled) el.append(autoResumeBox());
       break;
     case 'approval':
       el = buildApproval(e.approval, e.decision);
@@ -878,6 +882,30 @@ const RESOLVED = { keep: 'kept out of context', merge: 'merged into the thread',
 function modeLineText(it) {
   const name = it.modeKind === 'fresh' ? 'Fresh' : 'Aside';
   return it.op === 'start' ? `${name} · ${it.modeKind === 'fresh' ? 'blank slate' : 'not kept in the thread'}` : `${name} ended · ${RESOLVED[it.resolution] ?? ''}`;
+}
+
+/** The checkbox by a usage-limit message: this agent carries on by itself when the limit resets. */
+function autoResumeBox() {
+  const r = state.agent.autoResume;
+  const label = document.createElement('label');
+  label.className = 'auto-resume';
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = r.on;
+  box.addEventListener('change', () => {
+    postJson('/api/agent', { autoResume: box.checked })
+      .then((info) => {
+        state.agent = { ...(state.agent ?? {}), ...info };
+        render();
+      })
+      .catch((error) => {
+        box.checked = !box.checked;
+        notice(error.message, 'error');
+      });
+  });
+  const when = r.on && r.at ? ` at ${new Date(r.at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : '';
+  label.append(box, document.createTextNode(` Resume when the limit resets${when}`));
+  return label;
 }
 
 function signature(e) {
@@ -913,6 +941,10 @@ function baseSignature(e) {
       return `ask|${e.answered || answeredAsks.has(e.key) ? 1 : 0}|${askKey(e.questions)}`;
     case 'stamp':
       return `stamp|${e.time}`;
+    case 'notice': {
+      const r = e.limit ? state.agent?.autoResume : null;
+      return `notice|${e.text || ''}|${r ? `${r.enabled ? 1 : 0}${r.on ? 1 : 0}${r.at || ''}` : ''}`;
+    }
     default:
       return `${e.type}|${e.text || ''}`;
   }
@@ -1628,6 +1660,7 @@ function listen() {
     state.agent = { ...(state.agent ?? {}), ...info };
     setGradientSeed(info.model);
     agentSheet?.setAgent?.(info);
+    render();
   });
   stream.addEventListener('agents', (e) => {
     state.speechAgents = (JSON.parse(e.data).agents ?? []).filter((a) => a.speak).map((a) => a.id);

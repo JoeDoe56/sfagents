@@ -6,7 +6,7 @@
  */
 
 import path from 'node:path';
-import { ChatToolNames, chatEffectOf, chatEffects, chatMessage, threadKey, type ArtifactView, type AttachmentRef, type ConfirmationRequest, type ConversationState, type MessageRecord } from '@sfagents/core';
+import { isUsageLimitText, ChatToolNames, chatEffectOf, chatEffects, chatMessage, threadKey, type ArtifactView, type AttachmentRef, type ConfirmationRequest, type ConversationState, type MessageRecord } from '@sfagents/core';
 
 export interface DisplayAttachment {
   id: string;
@@ -20,7 +20,7 @@ export type DisplayItem =
   | { kind: 'user'; id: string; seq: number; time: string; text: string; attachments: DisplayAttachment[]; /** In a thread: the agent that wrote it. */ agent?: string; /** An inline reply: the first message of its reply thread. */ replyTo?: string; /** Sent from this GenUI view (an artifact id). */ view?: string; /** Reply works on it: false where the server refuses a reply. */ replyable?: boolean }
   | { kind: 'assistant'; id: string; seq: number; time: string; text: string; agent: string; /** The answer to an inline reply: the first message of its reply thread. */ replyTo?: string; /** Reply works on it: false where the server refuses a reply. */ replyable?: boolean }
   | { kind: 'activity'; id: string; seq: number; time: string; text: string; status?: string; /** A message to another agent: the thread it went to. */ thread?: string; agent?: string; /** The artifact a call created or updated. */ artifact?: string; /** The run that made the call, and when it started and ended (the status line). */ run?: string; runStart?: string; runEnd?: string }
-  | { kind: 'notice'; id: string; seq: number; time: string; text: string }
+  | { kind: 'notice'; id: string; seq: number; time: string; text: string; /** The run stopped at a usage limit (the auto-resume checkbox goes by it). */ limit?: boolean }
   /** A temporary mode started or ended (a divider); messages written in between carry `mode` (its id) and `modeKind`. */
   | { kind: 'mode'; id: string; seq: number; time: string; op: 'start' | 'end'; modeId: string; modeKind: string; resolution?: string }
   /** Questions an agent asked the person; answered once the person has written since. */
@@ -355,7 +355,7 @@ export function displayItems(
       items.push({ kind: 'notice', id: `n${record.seq}`, seq: record.seq, time: record.time, text: 'Context cleared' });
     } else if (record.kind === 'run_end' && record.status !== 'GOAL' && state.runs.get(record.run)?.start?.parentRun === undefined) {
       const why = record.status === 'CANCELLED' ? 'Stopped' : record.status === 'MAX_TURNS' ? 'Stopped: turn limit reached' : record.status === 'TIMEOUT' ? 'Stopped: time limit reached' : `Error${record.error ? `: ${clip(record.error, 160)}` : ''}`;
-      items.push({ kind: 'notice', id: `n${record.seq}`, seq: record.seq, time: record.time, text: why });
+      items.push({ kind: 'notice', id: `n${record.seq}`, seq: record.seq, time: record.time, text: why, ...(record.status === 'ERROR' && isUsageLimitText(record.error) ? { limit: true } : {}) });
     } else if (record.kind === 'interrupted') {
       items.push({ kind: 'notice', id: `n${record.seq}`, seq: record.seq, time: record.time, text: 'A previous run was interrupted; nothing was retried' });
     }

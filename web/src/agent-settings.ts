@@ -21,6 +21,8 @@ export interface AgentSettings {
   accounts?: Record<string, string>;
   /** The model each agent replies with, when not its default (one of its "models"). */
   models?: Record<string, { provider: string; model: string }>;
+  /** Agents that do not resume by themselves after a usage limit (checked by default, so only "off" is kept). */
+  autoResumeOff?: string[];
 }
 
 export class AgentSettingsStore {
@@ -51,6 +53,10 @@ export class AgentSettingsStore {
           if (o && typeof o.provider === 'string' && typeof o.model === 'string') models[k] = { provider: o.provider, model: o.model };
         }
         if (Object.keys(models).length) this.value.models = models;
+      }
+      if (Array.isArray(raw.autoResumeOff)) {
+        const off = raw.autoResumeOff.filter((a): a is string => typeof a === 'string');
+        if (off.length) this.value.autoResumeOff = off;
       }
     } catch {
       // none saved yet

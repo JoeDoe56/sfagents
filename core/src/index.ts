@@ -25,6 +25,7 @@ export {
   credentialEnvNames,
   checkProviders,
   shouldFailOver,
+  isUsageLimitText,
   AccountState,
   FailoverProvider,
   MissingCredentialError,

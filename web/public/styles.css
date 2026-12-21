@@ -216,6 +216,8 @@ html {
   text-align: center;
 }
 .notice.error { color: #ff6961; }
+.notice .auto-resume { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 6px; color: #8e8e93; cursor: pointer; }
+.notice .auto-resume input { margin: 0; accent-color: var(--accent, #0a84ff); }
 
 /* Typing indicator */
 .typing {
