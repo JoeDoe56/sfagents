@@ -325,6 +325,18 @@ function run(name) {
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', (c) => (input += c));
     process.stdin.on('end', () => send(input));
+  } else if (name === 'sfa-msg' && !process.stdin.isTTY) {
+    // sfa-msg takes its text from stdin (heredoc, pipe, file) without a flag.
+    // When nothing is piped in and nothing arrives soon, it runs without input.
+    let input = '';
+    let got = false;
+    let sent = false;
+    const go = (v) => { if (!sent) { sent = true; send(v); } };
+    const idle = setTimeout(() => { if (!got) { process.stdin.destroy(); go(undefined); } }, 1500);
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (c) => { got = true; input += c; });
+    process.stdin.on('end', () => { clearTimeout(idle); go(got ? input : undefined); });
+    process.stdin.on('error', () => { clearTimeout(idle); go(got ? input : undefined); });
   } else send();
 }
 module.exports = run;
