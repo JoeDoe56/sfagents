@@ -28,6 +28,7 @@ export const MSG_USAGE = [
   '  sfa-msg done [--verify "<command>"]                          finish the task; --verify runs the command (the plan\'s check) and refuses if it fails',
   '  sfa-msg memory show|add|edit|write [--revision <n>]          add/write: text on stdin; edit: {"old": "...", "new": "..."} on stdin',
   '  sfa-msg usage                                                context, account limits and spend',
+  '  sfa-msg status <agent> [--thread <n>]                        an agent you started or may message: state, plan, latest steps',
   '  sfa-msg schedule "<cron>" [--script|--note <text>]                       a note (or with --script, a script run in your container) on stdin; a script wakes you only when it prints',
   '  sfa-msg schedules | sfa-msg unschedule <id>',
   'Section choices: "keep", an existing ID such as "s3", or "new: <title>" / "new under <parent ID>: <title>".',
@@ -44,6 +45,8 @@ export interface MsgExtras {
   usage?: () => Promise<string>;
   schedules?: { add(cron: string, kind: 'note' | 'script', body: string): string; remove(id: string): string; list(): string };
   done?: (verify: string | undefined, signal: AbortSignal) => Promise<HostCommandReply>;
+  /** A child's (or granted agent's) state, plan, latest steps and section summary. */
+  status?: (agent: string, thread?: number) => string;
 }
 
 /** What sfa-msg needs from the run: the agent's message tool. */
@@ -53,7 +56,7 @@ export interface MsgGrant {
   extras?: MsgExtras;
 }
 
-const EXTRA_OPS = new Set(['plan', 'done', 'memory', 'usage', 'schedule', 'schedules', 'unschedule']);
+const EXTRA_OPS = new Set(['status', 'plan', 'done', 'memory', 'usage', 'schedule', 'schedules', 'unschedule']);
 
 /** plan, done, memory, usage and schedules. Throws readable errors. */
 async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin: string, signal: AbortSignal): Promise<HostCommandReply> {
@@ -65,6 +68,13 @@ async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin
   const body = stdin.replace(/\s+$/, '');
   const ok = (text: string): HostCommandReply => ({ ok: true, text });
   switch (op) {
+    case 'status': {
+      if (!x.status) return { ok: false, error: 'sfa-msg status is not available here.' };
+      if (words.length !== 1) return { ok: false, error: 'sfa-msg status <agent> [--thread <n>]' };
+      const t = int(flags, '--thread');
+      if (typeof t === 'string') return { ok: false, error: t };
+      return ok(x.status(words[0]!, t));
+    }
     case 'plan': {
       if (!x.plan) return { ok: false, error: 'Plans need the stored conversation; there is none here (incognito or no database).' };
       const sub = words[0];

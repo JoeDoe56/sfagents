@@ -41,7 +41,7 @@ import {
   type RunLink,
 } from '../agents/message-agent.js';
 import { Mailbox } from '../agents/mailbox.js';
-import { ThreadRecorder, ThreadService, threadMessages } from '../agents/threads.js';
+import { ThreadRecorder, ThreadService, threadMessages, threadKey } from '../agents/threads.js';
 import { newRunId, toChatMessages } from '../conversation/service.js';
 import { TURN_RESERVE, DEFAULT_MAX_INPUT_TOKENS } from '../conversation/context.js';
 import { sectionEntries, summaryDue } from '../conversation/sections.js';
@@ -52,7 +52,8 @@ import { ShellTool } from '../tools/shell.js';
 import { AppSettings } from '../settings/settings.js';
 import { sfagentsHome } from '../settings/home.js';
 import { memoryBlock, AgentMemory } from '../memory/memory.js';
-import { PlanStore, commandAllowedBeforePlan } from '../conversation/plans.js';
+import { PlanStore, commandAllowedBeforePlan, showPlan } from '../conversation/plans.js';
+import { statusReport } from '../conversation/status.js';
 import { usageReport } from '../usage/usage-report.js';
 import type { PlanUsage } from '../providers/usage.js';
 import type { Scheduler } from '../schedule/scheduler.js';
@@ -563,6 +564,25 @@ export class AgentRuntime implements AgentMessenger {
         list: () => scheduler.list(node.id).map(line).join('\n') || 'No scheduled tasks.',
       };
     }
+    extras.status = (agent, instance) => {
+      const child = [...link.children.values()].find((c) => c.agent === agent && (instance === undefined || c.instance === instance));
+      if (!child && !node.grants.has(agent)) return `You did not start "${agent}" and may not message it, so its status is not yours to read.`;
+      const key = child?.thread ?? threadKey(node.id, agent, instance ?? 1);
+      const state = this.threads.read(key);
+      if (!state) return `${agent}: no thread ${key} yet (it has not been messaged).`;
+      const running = child || this.threadStops.has(key);
+      const tdb = db ?? this.conversation?.database;
+      const plan = tdb ? new PlanStore(tdb).view(key) : undefined;
+      const r = statusReport({ agent, state, ...(running ? { running: { since: state.records.at(-1)?.time ?? new Date().toISOString() } } : {}), ...(plan && plan.revision > 0 ? { plan } : {}) });
+      const lines = [`${agent} (thread ${key}): ${r.state}${r.since ? ` since ${r.since}` : ''}`];
+      lines.push(r.plan ? showPlan(r.plan) : 'Plan: none written.');
+      if (r.steps.length) {
+        lines.push('Latest steps:');
+        for (const st of r.steps) lines.push(`  ${st.time.slice(11, 19)} ${st.status ?? ''} ${st.text.replace(/\s+/g, ' ').slice(0, 160)}`);
+      }
+      if (r.section) lines.push(`Section: ${r.section.title}${r.section.summary ? ` — ${r.section.summary.slice(0, 400)}` : ''}`);
+      return lines.join('\n');
+    };
     extras.done = async (verify, signal) => {
       const view = plans && thread ? plans.view(thread) : undefined;
       if (verify !== undefined) {

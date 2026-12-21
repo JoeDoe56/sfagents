@@ -139,3 +139,36 @@ describe('the plan gate on the shell', () => {
     }
   });
 });
+
+describe('sfa-msg status', () => {
+  test('a granted agent: its state, or "no thread yet"; others are refused', async () => {
+    const dir = makeTempDir('sfagents-status-');
+    writeAgent(dir, { ...baseAgent('main'), agents: ['1-worker.json'] });
+    writeAgent(dir, baseAgent('worker'));
+    writeAgent(dir, baseAgent('other'));
+    const tree = loadAgentTree(dir);
+    const state = path.join(dir, '.sfagents');
+    fs.mkdirSync(state, { recursive: true });
+    const db = ConversationDatabase.open(path.join(state, 'sfagents.db'));
+    const conversation = ConversationService.open(path.join(state, 'conversation.md'), { configDir: tree.configDir, database: db });
+    const runtime = new AgentRuntime({ tree, providerFactory: scriptedFactory(() => ({ text: 'x' })).factory, conversation });
+    try {
+      const tools = await runtime.buildTools(tree.byId.get('main')!, ['main'], () => {}, undefined, conversation);
+      const grant = (tools.get('shell') as unknown as { ctx: { commands: { msg: MsgGrant } } }).ctx.commands.msg;
+      const signal = new AbortController().signal;
+      const run = (argv: string[]) => runHostCommand(['sfa-msg', ...argv], { msg: grant }, { signal });
+      const none = await run(['status', 'worker']);
+      assert.ok(none.ok && /no thread/.test(none.text), JSON.stringify(none));
+      const denied = await run(['status', 'other']);
+      assert.ok(denied.ok && /not yours to read/.test(denied.text), JSON.stringify(denied));
+      const usage = await run(['status']);
+      assert.ok(!usage.ok && /status <agent>/.test(usage.error));
+      const { commandAllowedBeforePlan } = await import('@sfagents/core');
+      assert.equal(commandAllowedBeforePlan('sfa-msg status worker').allowed, true, 'status runs before a plan');
+    } finally {
+      await runtime.dispose();
+      conversation.close();
+      db.close();
+    }
+  });
+});
