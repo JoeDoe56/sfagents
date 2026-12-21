@@ -995,10 +995,11 @@ test("model windows come from the provider's model list, cached", async () => {
 
 describe('diff pills', () => {
   test('lists repositories with uncommitted changes and serves their diff', async () => {
-    const s = await startServer(() => ({ text: 'ok' }));
+    // Since 1707fee only folders attached to an agent are searched for repositories.
+    const repo = path.join(makeTempDir('sfagents-diffs-'), 'service');
+    fs.mkdirSync(repo);
+    const s = await startServer(() => ({ text: 'ok' }), { folders: [repo] });
     try {
-      const repo = path.join(s.dir, 'service');
-      fs.mkdirSync(repo);
       const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
       git('init', '-q', '-b', 'trunk');
       git('config', 'user.email', 't@example.com');

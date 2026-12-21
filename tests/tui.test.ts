@@ -338,8 +338,9 @@ describe('terminal interface', () => {
       // Name: Enter asks for it.
       await term.keys('\r');
       await term.type('tester');
-      // Tab down to the instructions (name, description, provider, model, instructions).
-      await term.keys(TAB, TAB, TAB, TAB, '\r');
+      // Tab down to the instructions (past description, provider, model and the context fields).
+      for (let i = 0; i < 12 && !/› +Instructions\b/.test(term.screen()); i++) await term.keys(TAB);
+      await term.keys('\r');
       await term.type('You test.');
       for (let i = 0; i < 8 && !/› +● Off|› +○ Off/.test(term.screen()); i++) await term.keys(TAB);
       await term.keys('\r', '\u001b[C');
