@@ -10,6 +10,7 @@ import { openSheet } from './modalsheet.js';
 import { createRow, createSection } from './vendor/sfgl/src/ui/index.js';
 import { confirmDialog, showError } from './dialogs.js';
 import { showMenu } from './menu.js';
+import { taskToggleLabel } from './taskmenu.js';
 
 const when = (t) => (t == null ? 'never' : new Date(t).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }));
 
@@ -58,7 +59,7 @@ export function openTasks() {
                       align: 'end',
                       groups: [
                         [
-                          { label: s.paused ? 'Resume' : 'Pause', action: () => act(s, s.paused ? 'resume' : 'pause') },
+                          { label: taskToggleLabel(s.paused), action: () => act(s, s.paused ? 'resume' : 'pause') },
                           { label: 'Delete', action: () => remove(s) },
                         ],
                       ],
