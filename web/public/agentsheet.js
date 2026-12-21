@@ -15,7 +15,6 @@ import { createRow, createSection, createGroup, createButton, icon as sfIcon } f
 import { applySymbol } from './vendor/sfgl/src/symbols.js';
 import { showError, confirmDialog, toast, alertDialog } from './dialogs.js';
 import { showMenu } from './menu.js';
-import { openAgentTree } from './agenttree.js';
 import { openAgentEditor } from './agenteditor.js';
 import { openWorkspaces } from './workspaces.js';
 
@@ -523,25 +522,6 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
     });
   }
 
-  function showTree() {
-    const tree = openAgentTree({
-      current: staged.agent ?? info?.id,
-      onEditFile,
-      onEditAgent: (id) => editAgent(id),
-      // Picking an agent in the tree stages it here, as the menu does.
-      onUseAgent: (id) => {
-        const a = agentById(id);
-        if (!a) return;
-        staged.agent = a.id;
-        staged.account = a.id === saved.agent ? saved.account : null;
-        staged.reasoning = a.id === saved.agent ? saved.reasoning : (a.reasoning ?? null);
-        staged.model = a.id === saved.agent ? saved.model : null;
-        showStaged();
-        tree.close();
-      },
-    });
-  }
-
   // The gear opens the agent editor.
   const gear = createButton({
     symbol: 'gear',
@@ -565,15 +545,13 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
       parts.accountRow.el.hidden = true;
       parts.modelRow = createRow({ title: 'Model', value: '', accessory: 'menu', onTap: pickModel });
       parts.modelRow.el.hidden = true;
-      // Who can message whom: a sheet of its own.
-      parts.treeRow = createRow({ icon: 'person.2', iconTint: '#5e5ce6', title: 'Agent Tree', accessory: 'chevron', onTap: showTree });
       parts.mcpRow = createRow({ icon: 'server.rack', iconTint: '#30b0c7', title: 'MCP Servers', value: String((info?.mcpServers ?? []).length), accessory: 'chevron', onTap: showMcp });
       parts.agentSection = createSection({ rows: [parts.agentRow, parts.accountRow, parts.modelRow, parts.mcpRow], note: info?.model ?? '' });
       const line = parts.agentSection.el;
       const workspacesRow = createRow({ icon: 'folder', iconTint: '#ff9f0a', title: 'Workspaces', accessory: 'chevron', onTap: () => openWorkspaces() });
       const fullControlRow = createRow({ icon: 'clock', iconTint: '#ff9f0a', title: 'Full Control Files', accessory: 'chevron', onTap: () => openFullControlJournal() });
       const memoryRow = createRow({ icon: 'doc.text', iconTint: '#30b0c7', title: 'Memory', accessory: 'chevron', onTap: () => showMemory() });
-      const treeSection = createSection({ rows: [parts.treeRow, workspacesRow, fullControlRow, memoryRow] }).el;
+      const treeSection = createSection({ rows: [workspacesRow, fullControlRow, memoryRow] }).el;
 
       const effort = el('div', 'ag-effort');
       const label = el('p', 'ag-label ag-unit');

@@ -59,6 +59,12 @@ export function createComposer() {
   stopDisc.append(stopGlyph);
   send.el.append(agentIcon, sendIcon, stopDisc);
 
+  // The agent tree opens straight from its own circle, right of the agent button: same size and glass.
+  const tree = createButton({ symbol: 'person.2', aria: 'Agent Tree', glass: 'control' });
+  tree.el.id = 'treeBtn';
+  tree.el.classList.add('composer-tree');
+  tree.el.setAttribute('aria-haspopup', 'dialog');
+
   const attachments = document.createElement('div');
   attachments.className = 'attachments';
   attachments.id = 'attachments';
@@ -70,6 +76,7 @@ export function createComposer() {
     const row = [
       { id: 'field', node: field.el, size: 'fill', height: h },
       { id: 'send', node: send.el, size: 44, height: 44, align: 'end' },
+      { id: 'tree', node: tree.el, size: 44, height: 44, align: 'end' },
     ];
     return { main: [row], attach: [[{ id: 'attachments', node: attachments, size: 'fill', height: 84, glass: false }], row] };
   };
@@ -89,6 +96,7 @@ export function createComposer() {
     field,
     input: field.input,
     send,
+    tree,
     attach,
     mic,
     attachments,

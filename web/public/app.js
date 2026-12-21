@@ -23,6 +23,7 @@ import { peekOpen } from './peek.js';
 import { createFileManager } from './files.js';
 import { sheetOpen, openSheet } from './modalsheet.js';
 import { openAgentSheet, agentSheetOpen } from './agentsheet.js';
+import { openAgentTree } from './agenttree.js';
 import { openSettingsSheet, settingsEvent } from './settingssheet.js';
 import { openTerminal, terminalsChanged } from './terminal.js';
 import { openTasks } from './tasks.js';
@@ -1902,6 +1903,26 @@ send.addEventListener('click', () => {
 });
 // Holding the circle (or right-clicking it) opens the agent sheet even when it would send or stop.
 onHold(send, () => showAgentSheet());
+
+// The tree button opens the agent tree directly.
+let agentTree = null;
+function showAgentTree() {
+  agentTree = openAgentTree({
+    current: state.agent?.id,
+    onEditFile: (file) => fileManager.quickLookFile(file, { edit: true }).catch((error) => notice(error.message, 'error')),
+    onUseAgent: async (id) => {
+      try {
+        const info = await postJson('/api/agent', { agent: id });
+        state.agent = { ...(state.agent ?? {}), ...info };
+        setGradientSeed(info.model);
+        agentTree?.close();
+      } catch (error) {
+        notice(error.message, 'error');
+      }
+    },
+  });
+}
+composer.tree.el.addEventListener('click', () => showAgentTree());
 
 function submitFromComposer() {
   const text = input.value;
