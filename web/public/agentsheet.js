@@ -13,7 +13,7 @@ import { getJson, postJson } from './api.js';
 import { openSheet } from './modalsheet.js';
 import { createRow, createSection, createGroup, createButton, icon as sfIcon } from './vendor/sfgl/src/ui/index.js';
 import { applySymbol } from './vendor/sfgl/src/symbols.js';
-import { showError, confirmDialog, toast } from './dialogs.js';
+import { showError, confirmDialog, toast, alertDialog } from './dialogs.js';
 import { showMenu } from './menu.js';
 import { openAgentTree } from './agenttree.js';
 import { openAgentEditor } from './agenteditor.js';
@@ -457,7 +457,6 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
   function showMemory() {
     const q = info?.id ? `?agent=${encodeURIComponent(info.id)}` : '';
     let memory = null;
-    let alertEl = null;
     // Same card field as the agent editor's Instructions: full width, monospace, character count in the header.
     const area = el('textarea', 'ae-instructions');
     area.setAttribute('aria-label', 'Memory');
@@ -475,12 +474,8 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
       note: 'Kept for every copy of this agent, in every conversation. Lasting facts, your preferences, project conventions and lessons only: not the current task (that goes in the plan) and no secrets. About 8 KB.',
     });
     section.el.querySelector('.sf-section-title')?.append(count);
-    // A revision conflict is shown as a destructive sfgl row under the field.
-    const showConflict = (message) => {
-      alertEl?.remove();
-      alertEl = createSection({ rows: [createRow({ title: message, wrap: true, destructive: true })] }).el;
-      section.el.after(alertEl);
-    };
+    // A revision conflict is shown as an sfgl alert.
+    const showConflict = (message) => alertDialog({ title: 'Memory changed', message, actions: [{ label: 'OK', role: 'default' }] });
     openSheet({
       title: 'Memory',
       detents: ['large'],
@@ -494,8 +489,6 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
           return false;
         }
         memory = await res.json();
-        alertEl?.remove();
-        alertEl = null;
         toast('Memory saved');
       },
       build(sheet) {
