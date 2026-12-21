@@ -50,7 +50,7 @@ import {
   AccountState,
   AppSettings,
   credentialEnvNames,
-  searchConversation,
+  searchThreads,
   loadAgentTree,
   watchProject,
   type ProjectWatcher,
@@ -1335,7 +1335,7 @@ export class WebServer {
         return sendJson(res, 200, await this.providersApi.handle('POST', parts, ((await readJson(req)) ?? {}) as Record<string, unknown>));
       case 'GET search':
         this.checkFetchSite(req);
-        return sendJson(res, 200, this.search(url.searchParams.get('q') ?? ''));
+        return sendJson(res, 200, await this.search(url.searchParams.get('q') ?? ''));
       case 'GET terminals':
         this.checkFetchSite(req);
         return sendJson(res, 200, { terminals: this.terminals.list() });
@@ -1944,6 +1944,8 @@ export class WebServer {
     let chat = this.chats.get(agent);
     if (!chat) {
       const conversation = ConversationService.open(this.options.conversation.file!, { configDir: this.runtime.tree.configDir, database: db, agent });
+      // Every agent's conversation shares the database, so one embedder (and indexer) serves all of them.
+      conversation.embedder = main.conversation.embedder;
       chat = this.newChat(agent, conversation, this.runtime.createAgentSession(agent, conversation));
       this.chats.set(agent, chat);
     }
@@ -2765,14 +2767,21 @@ export class WebServer {
   }
 
   /** The search sheet: words in the conversation's messages, and in the artifacts' titles and text. */
-  private search(query: string) {
+  private async search(query: string) {
     const q = query.trim().slice(0, 200);
-    if (!q) return { query: q, messages: [], artifacts: [] };
+    if (!q) return { query: q, messages: [], artifacts: [], semantic: false };
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    const result = searchConversation(this.conversation.state, q, { pageSize: 50 });
+    // The same search the agents run (sfa-msg search): words and, once the model is ready, meaning.
+    const conv = this.conversation;
+    const result = await searchThreads([{ id: conv.threadId ?? 'main', label: 'user', state: conv.state }], q, {
+      pageSize: 50,
+      kinds: ['message'],
+      database: conv.threadId ? conv.database : undefined,
+      embedder: conv.embedder,
+    });
     const messages = result.hits
       .filter((h) => h.role === 'user' || h.role === 'assistant')
-      .map((h) => ({ id: h.messageId, seq: h.seq, role: h.role, agent: h.agent, time: h.time, excerpt: h.excerpt, section: h.sectionTitle ?? null }));
+      .map((h) => ({ id: h.messageId, seq: h.seq, role: h.role, agent: h.agent, time: h.time, excerpt: h.excerpt, section: h.sectionTitle ?? null, via: h.via }));
     const artifacts: Array<{ id: string; title: string; type: string; excerpt: string }> = [];
     for (const a of this.displayArtifacts()) {
       const title = a.title.toLowerCase();
@@ -2792,7 +2801,7 @@ export class WebServer {
       artifacts.push({ id: a.id, title: a.title, type: a.type, excerpt });
       if (artifacts.length >= 30) break;
     }
-    return { query: q, messages, artifacts };
+    return { query: q, messages, artifacts, semantic: result.semantic };
   }
 
   /** The conversation's artifacts as the page shows them (threads between agents are listed apart). */

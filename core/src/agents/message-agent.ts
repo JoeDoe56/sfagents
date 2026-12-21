@@ -27,6 +27,7 @@ import type { ConversationState } from '../conversation/state.js';
 import { conversationActions, SECTION_CHOICE_HELP, toolOutput, type ConversationAccess, type ConversationActions, type SectionsParams } from '../conversation/tools.js';
 import { MAX_SECTION_SUMMARY_CHARS, SectionOperationError } from '../conversation/sections.js';
 import { threadKey } from './threads.js';
+import { formatThreadSearch, searchThreads, type SearchThread } from '../conversation/search.js';
 
 /** Upper bound on one message. */
 export const MAX_AGENT_MESSAGE_CHARS = 32_000;
@@ -94,6 +95,8 @@ export interface MessageParams extends SectionsParams {
   query?: string;
   /** search: section titles only. */
   sections?: boolean;
+  /** search: one thread instead of all you take part in: "user", an agent's name, or "<agent>#<n>". */
+  scope?: string;
   /** history: messages before this id. */
   before?: string;
   /** history/thread: how many messages. */
@@ -114,7 +117,7 @@ const ACTION_FIELDS: Record<MessageAction, readonly string[]> = {
   send: ['to', 'text', 'questions', 'reply_to', 'thread', 'wait', 'timeout_seconds', 'section', 'section_summary'],
   react: ['to', 'message_id', 'emoji'],
   wait: ['wait', 'timeout_seconds'],
-  search: ['query', 'sections', 'section', 'page'],
+  search: ['query', 'sections', 'section', 'page', 'scope'],
   history: ['before', 'limit'],
   output: ['call_id', 'grep', 'page'],
   thread: ['agent', 'thread', 'limit'],
@@ -266,7 +269,7 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
       case 'react':
         return this.react();
       case 'search':
-        return conv ? conv.search(p, signal) : invalid('This agent has no access to the conversation.');
+        return this.search(signal);
       case 'history':
         return conv ? conv.history(p) : invalid('This agent has no access to the conversation.');
       case 'output':
@@ -422,6 +425,49 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
     return { llmContent: `Reacted ${p.emoji}; ${p.to} sees it at its next step.`, returnDisplay: `Reacted ${p.emoji}` };
   }
 
+  /**
+   * Search over every thread this agent takes part in (its conversation with
+   * the person when it has access, and its threads with other agents), or
+   * one of them with "scope". Same function as the web search sheet.
+   */
+  private async search(signal: AbortSignal): Promise<ToolResult> {
+    const p = this.params;
+    const conv = this.tool.conversationActions;
+    const query = p.query?.trim();
+    if (!query) return invalid('"query" is required.');
+    const scope = p.scope?.trim();
+    if (p.sections || scope === USER) {
+      return conv ? conv.search({ query, sections: p.sections, section: p.section, page: p.page }, signal) : invalid('This agent has no access to the conversation with the person.');
+    }
+    const me = this.tool.from.id;
+    const partner = this.tool.link?.partner?.id;
+    const threads: SearchThread[] = [];
+    const service = conv?.service ?? this.tool.conversation;
+    if (conv && !scope) threads.push({ id: conv.service.threadId ?? 'main', label: USER, state: conv.service.state });
+    const others = [...this.tool.from.grants.entries()].concat(partner && !this.tool.from.grants.has(partner) ? [[partner, 1]] : []);
+    for (const [agent, max] of others) {
+      for (let n = 1; n <= Math.max(1, max); n++) {
+        const label = n > 1 ? `${agent}#${n}` : agent;
+        if (scope && scope !== label && !(n === 1 && scope === `${agent}#1`)) continue;
+        const key = threadKey(me, agent, n);
+        const state = this.tool.messenger.readThread?.(key);
+        if (state) threads.push({ id: key, label, state });
+      }
+    }
+    if (!threads.length) {
+      if (scope) return invalid(`You have no thread "${scope}". Use "user", an agent's name, or "<agent>#<n>".`);
+      return invalid('There is nothing you can search: no conversation access and no threads with other agents yet.');
+    }
+    if (p.section && threads.length > 1) return invalid('"section" narrows one thread: add "scope" ("user" or an agent).');
+    try {
+      const db = service?.database;
+      const r = await searchThreads(threads, query, { section: p.section, page: p.page, signal, database: db && threads.every((t) => db.hasThread(t.id)) ? db : undefined, embedder: service?.embedder });
+      return { llmContent: formatThreadSearch(query, r, threads.length > 1), returnDisplay: `${r.total} match(es)` };
+    } catch (error) {
+      return invalid(getErrorMessage(error));
+    }
+  }
+
   /** Your thread with an agent, from its file. */
   private readThread(): ToolResult {
     const p = this.params;
@@ -501,7 +547,8 @@ export class MessageTool extends BaseDeclarativeTool<MessageParams, ToolResult> 
       ...(canMessageUser || hasAgents ? (['send'] as const) : []),
       ...(canMessageUser || hasAgents ? (['react'] as const) : []),
       'wait',
-      ...(conv ? (['search', 'history'] as const) : []),
+      ...(conv || hasAgents ? (['search'] as const) : []),
+      ...(conv ? (['history'] as const) : []),
       'output',
       ...(hasAgents ? (['thread'] as const) : []),
       ...(conv ? (['sections'] as const) : []),
@@ -601,6 +648,10 @@ export class MessageTool extends BaseDeclarativeTool<MessageParams, ToolResult> 
     });
     props['page'] ??= { type: 'integer', minimum: 1, description: 'output: the page.' };
     if (hasAgents) props['agent'] = { type: 'string', enum: targets.filter((t) => t !== USER), description: 'thread: the agent the thread is with.' };
+    if (actions.includes('search')) {
+      props['query'] ??= { type: 'string', maxLength: 200, description: 'search: words to find.' };
+      props['scope'] = { type: 'string', maxLength: 100, description: `search: one thread instead of every thread you take part in: ${conv ? '"user" (your conversation with the person), ' : ''}an agent's name, or "<agent>#<n>".` };
+    }
     super(MessageTool.Name, 'Message', `Talks with the person and other agents, and reads the conversation.\n\n${parts.join('\n\n')}`, Kind.Delegate, { type: 'object', properties: props });
     this.conversationActions = conv;
     this.actions = actions;

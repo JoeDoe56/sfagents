@@ -33,7 +33,10 @@ interface Database {
   readonly isTransaction: boolean;
 }
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
+
+/** Dimensions of the stored message vectors (embeddinggemma-2's native size). */
+export const VECTOR_DIMS = 768;
 
 /** A scheduled task as stored. Times are epoch milliseconds (UTC). */
 export interface ScheduleRow {
@@ -50,14 +53,14 @@ export interface ScheduleRow {
 }
 
 function openDatabase(file: string): Database {
-  let sqlite: { DatabaseSync: new (file: string) => Database };
+  let sqlite: { DatabaseSync: new (file: string, options?: { allowExtension?: boolean }) => Database };
   try {
     sqlite = createRequire(import.meta.url)('node:sqlite');
   } catch (error) {
     throw new ConversationStorageError(`SQLite is not available in this Node.js (${process.version}); SF Agents needs Node 22.13 or later.`, error);
   }
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
-  const db = new sqlite.DatabaseSync(file);
+  const db = new sqlite.DatabaseSync(file, { allowExtension: true });
   db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   db.exec(`
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -114,12 +117,58 @@ function openDatabase(file: string): Database {
     );
   `);
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get();
-  if (!row) db.prepare("INSERT INTO meta (key, value) VALUES ('schema', ?)").run(String(SCHEMA_VERSION));
-  else if (Number(row['value']) > SCHEMA_VERSION) {
+  if (row && Number(row['value']) > SCHEMA_VERSION) {
     db.close();
     throw new ConversationStorageError(`${file} was written by a newer SF Agents (schema ${String(row['value'])}); update SF Agents to open it.`);
   }
+  // Schema 2 (search, phase 4): the full-text index over messages. A database
+  // from schema 1 gets it filled from its messages once.
+  const hadFts = !!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'message_fts'").get();
+  db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(content, content='messages', content_rowid='rowid', tokenize='unicode61 remove_diacritics 2')");
+  if (!hadFts) db.exec("INSERT INTO message_fts(message_fts) VALUES ('rebuild')");
+  db.prepare("INSERT INTO meta (key, value) VALUES ('schema', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(SCHEMA_VERSION));
   return db;
+}
+
+/**
+ * Loads sqlite-vec and makes sure the vector table exists. Optional: without
+ * the package (or on a platform it has no build for) search is lexical only.
+ */
+function loadVectors(db: Database & { enableLoadExtension?(on: boolean): void; loadExtension?(file: string): void }, log?: (line: string) => void): boolean {
+  try {
+    const vec = createRequire(import.meta.url)('sqlite-vec') as { getLoadablePath(): string };
+    db.enableLoadExtension?.(true);
+    db.loadExtension!(vec.getLoadablePath());
+    db.enableLoadExtension?.(false);
+    db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS message_vec USING vec0(thread TEXT PARTITION KEY, embedding float[${VECTOR_DIMS}] distance_metric=cosine)`);
+    return true;
+  } catch (error) {
+    try {
+      db.enableLoadExtension?.(false);
+    } catch {
+      // already off
+    }
+    log?.(`search: vectors are not available (${getErrorMessage(error)}); search is lexical only`);
+    return false;
+  }
+}
+
+/** A message the full-text or vector index found. */
+export interface IndexHit {
+  thread: string;
+  /** The message's id within its thread (m12). */
+  id: string;
+  /** Lower is better: BM25 rank, or cosine distance. */
+  score: number;
+}
+
+/** Words → an FTS5 query: every word must appear, each as a prefix, quoted so no word is read as syntax. */
+export function ftsQuery(query: string): string {
+  const words = query
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}_]+/u)
+    .filter(Boolean);
+  return [...new Set(words)].map((w) => `"${w.replace(/"/g, '""')}"*`).join(' ');
 }
 
 /**
@@ -131,14 +180,80 @@ export class ConversationDatabase {
   private readonly db: Database;
   private readonly open = new Set<string>();
   private closed = false;
+  /** sqlite-vec is loaded and message_vec exists. */
+  readonly vectors: boolean;
+  /** Called after a message is written (the background indexer listens). */
+  onMessage: (() => void) | undefined;
 
-  private constructor(readonly file: string, db: Database) {
+  private constructor(readonly file: string, db: Database, log?: (line: string) => void) {
     this.db = db;
+    this.vectors = loadVectors(db, log);
   }
 
   /** Opens (or creates) the database. ":memory:" keeps it in memory (tests, incognito). */
-  static open(file: string): ConversationDatabase {
-    return new ConversationDatabase(file, openDatabase(file));
+  static open(file: string, options: { log?: (line: string) => void } = {}): ConversationDatabase {
+    return new ConversationDatabase(file, openDatabase(file), options.log);
+  }
+
+  /**
+   * Full-text search (FTS5, BM25) over the messages of `threads`, best first.
+   * Every word must appear (as a word or the start of one).
+   */
+  lexicalSearch(query: string, threads: readonly string[], limit = 400): IndexHit[] {
+    const q = ftsQuery(query);
+    if (!q || !threads.length) return [];
+    const marks = threads.map(() => '?').join(', ');
+    return this.db
+      .prepare(`SELECT m.thread AS thread, m.id AS gid, bm25(message_fts) AS rank FROM message_fts JOIN messages m ON m.rowid = message_fts.rowid WHERE message_fts MATCH ? AND m.thread IN (${marks}) ORDER BY rank LIMIT ?`)
+      .all(q, ...threads, limit)
+      .map((r) => ({ thread: String(r['thread']), id: localMessageId(String(r['thread']), String(r['gid'])), score: Number(r['rank']) }));
+  }
+
+  /** The `k` nearest messages to `vector` in each of `threads` (cosine distance, best first). */
+  vectorSearch(vector: Float32Array, threads: readonly string[], k = 50): IndexHit[] {
+    if (!this.vectors || !threads.length) return [];
+    const near = this.db.prepare('SELECT rowid, distance FROM message_vec WHERE embedding MATCH ? AND k = ? AND thread = ?');
+    const byRow = this.db.prepare('SELECT thread, id FROM messages WHERE rowid = ?');
+    const out: IndexHit[] = [];
+    for (const t of threads) {
+      for (const r of near.all(vector, k, t)) {
+        const m = byRow.get(r['rowid']);
+        if (m) out.push({ thread: String(m['thread']), id: localMessageId(String(m['thread']), String(m['id'])), score: Number(r['distance']) });
+      }
+    }
+    return out.sort((a, b) => a.score - b.score);
+  }
+
+  /**
+   * Messages that still need a vector: what the person and the agents wrote
+   * (not tool output), oldest first. Messages of temporary modes are embedded
+   * too; search leaves out the ones that are not part of their thread.
+   */
+  pendingEmbeddings(limit: number): Array<{ rowid: number; thread: string; content: string }> {
+    if (!this.vectors) return [];
+    return this.db
+      .prepare(
+        "SELECT m.rowid AS rowid, m.thread AS thread, m.content AS content FROM messages m WHERE m.role IN ('user', 'assistant') AND length(trim(m.content)) > 0 AND NOT EXISTS (SELECT 1 FROM message_vec v WHERE v.rowid = m.rowid) ORDER BY m.rowid LIMIT ?",
+      )
+      .all(limit)
+      .map((r) => ({ rowid: Number(r['rowid']), thread: String(r['thread']), content: String(r['content']) }));
+  }
+
+  /** How many messages have a vector, and how many could. */
+  embeddingProgress(): { done: number; total: number } {
+    if (!this.vectors) return { done: 0, total: 0 };
+    const total = Number(this.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE role IN ('user', 'assistant') AND length(trim(content)) > 0").get()?.['n'] ?? 0);
+    const done = Number(this.db.prepare('SELECT COUNT(*) AS n FROM message_vec').get()?.['n'] ?? 0);
+    return { done, total };
+  }
+
+  /** Stores message vectors (one transaction). */
+  putEmbeddings(rows: ReadonlyArray<{ rowid: number; thread: string; vector: Float32Array }>): void {
+    if (!this.vectors || !rows.length) return;
+    const ins = this.db.prepare('INSERT OR REPLACE INTO message_vec (rowid, thread, embedding) VALUES (?, ?, ?)');
+    this.transaction(() => {
+      for (const r of rows) ins.run(BigInt(r.rowid), r.thread, r.vector);
+    });
   }
 
   /** The threads in the database, newest first. */
@@ -269,6 +384,7 @@ export class ConversationDatabase {
   /** @internal Writes one record and its derived rows in one transaction. */
   write(thread: string, record: ConversationRecord): void {
     this.transaction(() => this.writeRow(thread, record));
+    if (record.kind === 'message') this.onMessage?.();
   }
 
   /**
@@ -283,6 +399,7 @@ export class ConversationDatabase {
     this.transaction(() => {
       for (const r of records) this.writeRow(thread, r);
     });
+    this.onMessage?.();
   }
 
   private transaction(fn: () => void): void {
@@ -329,6 +446,8 @@ export class ConversationDatabase {
           m.mode ?? null,
           m.content,
         );
+        // The full-text index is written in the same transaction as the message.
+        db.prepare("INSERT INTO message_fts (rowid, content) SELECT rowid, content FROM messages WHERE id = ?").run(globalMessageId(thread, m.id));
       }
     }
   }
@@ -347,6 +466,11 @@ export class ConversationDatabase {
  */
 export function globalMessageId(thread: string, id: string): string {
   return `${thread}/${id}`;
+}
+
+/** The thread-local id (m12) of a messages-table key. */
+export function localMessageId(thread: string, key: string): string {
+  return key.startsWith(`${thread}/`) ? key.slice(thread.length + 1) : key;
 }
 
 export class SqliteConversationStore implements ConversationStore {

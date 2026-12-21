@@ -27,6 +27,8 @@ if (!process.env['SFAGENTS_TEST_HOME_SET']) {
   process.env['SFAGENTS_HOME'] = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sfagents-home-')));
   process.env['SFAGENTS_KEYRING_SERVICE'] = 'SF Agents test';
   process.env['SFAGENTS_TEST_HOME_SET'] = '1';
+  // Tests never download or run the embedding model unless they ask for it.
+  process.env['SFAGENTS_SEMANTIC_SEARCH'] ??= '0';
 }
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');

@@ -18,7 +18,7 @@ export const MSG_USAGE = [
   '  sfa-msg reply <message id>                                   an inline reply to one of the person\'s messages',
   '  sfa-msg react <message id|agent> [emoji]                     no emoji removes your reaction',
   '  sfa-msg wait [--timeout <s>]                                 waits for messages from agents or the person',
-  '  sfa-msg search <words...> [--section <s>] [--titles] [--page <n>]',
+  '  sfa-msg search <words...> [--thread user|<agent>|<agent>#<n>] [--section <s>] [--titles] [--page <n>]   every thread you take part in, or one',
   '  sfa-msg history [--before <id>] [--limit <n>]',
   '  sfa-msg sections list|fetch|add [--section <s>] [--title <t>] [--parent <s|null>] [--messages m1,m2-m5] [--merge s1,s2] [--revision <n>] [--page <n>] [--no-current]   add: a summary on stdin',
   '  sfa-msg output <call id> [--grep <regex>] [--page <n>]',
@@ -78,7 +78,7 @@ export function parseMsgCommand(args: readonly string[], stdin?: string): Parsed
   if (typeof s === 'string') return { ok: false, error: `${s}\n${MSG_USAGE}` };
   const { words, flags } = s;
   const nums: Record<string, number | undefined> = {};
-  for (const k of ['--thread', '--timeout', '--page', '--limit', '--revision']) {
+  for (const k of [...(op === 'search' ? [] : ['--thread']), '--timeout', '--page', '--limit', '--revision']) {
     const n = int(flags, k);
     if (typeof n === 'string') return { ok: false, error: n };
     nums[k] = n;
@@ -138,6 +138,7 @@ export function parseMsgCommand(args: readonly string[], stdin?: string): Parsed
       if (!words.length) return { ok: false, error: 'sfa-msg search <words...>' };
       p.action = 'search';
       p.query = words.join(' ');
+      set('scope', str(flags, '--thread'));
       set('section', str(flags, '--section'));
       set('page', nums['--page']);
       if (flags.has('--titles')) p.sections = true;

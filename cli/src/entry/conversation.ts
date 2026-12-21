@@ -7,6 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import {
+  formatThreadSearch,
+  searchThreads,
+  Embedder,
+  SearchIndexer,
   ConversationFormatError,
   ConversationLockedError,
   ConversationDatabase,
@@ -17,10 +21,8 @@ import {
   defaultConversationFile,
   fetchSection,
   forceUnlock,
-  formatSearchResult,
   formatSectionPage,
   listSections,
-  searchConversation,
   getErrorMessage,
   readLock,
   stripAnsiAndControl,
@@ -58,7 +60,14 @@ export function openConversation(file: string, tree: AgentTree): ConversationSer
     // Phase 1's per-user-folder step moves both to the SF Agents home.
     const db = ConversationDatabase.open(conversationDatabaseFor(file));
     try {
-      return ConversationService.open(file, { configDir: tree.configDir, database: db, ownsDatabase: true });
+      const service = ConversationService.open(file, { configDir: tree.configDir, database: db, ownsDatabase: true });
+      // Semantic search: messages are embedded in the background (SFAGENTS_SEMANTIC_SEARCH=0 turns it off).
+      if (db.vectors && process.env['SFAGENTS_SEMANTIC_SEARCH'] !== '0') {
+        const embedder = new Embedder();
+        service.embedder = embedder;
+        service.indexer = new SearchIndexer(db, embedder);
+      }
+      return service;
     } catch (error) {
       db.close();
       throw error;
@@ -175,8 +184,16 @@ export async function conversationCommand(
         return 2;
       }
       try {
-        const r = searchConversation(state, query, { page: flags.page ? Number(flags.page) : undefined, pageSize: 20 });
-        streams.stdout.write(`${stripAnsiAndControl(formatSearchResult(query, r))}\n`);
+        // The same search the agents run: the database's word index (and vectors when the model is here).
+        const dbFile = conversationDatabaseFor(file);
+        const db = fs.existsSync(dbFile) && source.startsWith(dbFile) ? ConversationDatabase.open(dbFile) : undefined;
+        const embedder = db?.vectors && process.env['SFAGENTS_SEMANTIC_SEARCH'] !== '0' ? new Embedder() : undefined;
+        try {
+          const r = await searchThreads([{ id: 'main', label: 'user', state }], query, { page: flags.page ? Number(flags.page) : undefined, pageSize: 20, database: db, embedder });
+          streams.stdout.write(`${stripAnsiAndControl(formatThreadSearch(query, r, false))}\n`);
+        } finally {
+          db?.close();
+        }
         return 0;
       } catch (error) {
         streams.stderr.write(`${getErrorMessage(error)}\n`);

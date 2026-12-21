@@ -19,10 +19,8 @@ import {
   CURRENT_EXCHANGE,
   editSection,
   fetchSection,
-  formatSearchResult,
   formatSectionPage,
   listSections,
-  searchConversation,
   searchSections,
   SectionOperationError,
   UNASSIGNED,
@@ -31,6 +29,7 @@ import {
   unsummarizedCount,
 } from './sections.js';
 import { InvalidOperationError } from './store.js';
+import { formatThreadSearch, searchThreads, type SearchThread } from './search.js';
 import { getErrorMessage } from '../utils/errors.js';
 
 export type ConversationAccess = 'none' | 'read' | 'organize';
@@ -98,19 +97,25 @@ export class ConversationActions {
     return this.access === 'organize';
   }
 
-  search(p: { query?: string; sections?: boolean; section?: string; page?: number }, signal: AbortSignal): ToolResult {
+  async search(p: { query?: string; sections?: boolean; section?: string; page?: number }, signal: AbortSignal): Promise<ToolResult> {
     const query = p.query?.trim();
     if (!query) return fail(new SectionOperationError('"query" is required'));
-    return guard(() => {
-      const state = this.service.state;
-      if (p.sections) {
+    const state = this.service.state;
+    if (p.sections) {
+      return guard(() => {
         const hits = searchSections(state, query);
         if (hits.length === 0) return ok(`No section titles match "${query}". Search without "sections" for message text.`, 'no matches');
         return ok([`Sections matching "${query}":`, ...hits.map((h) => `- [${h.id}] ${[...h.path, h.title].join(' / ')} (${h.messages} msg)`)].join('\n'), `${hits.length} section(s)`);
-      }
-      const r = searchConversation(state, query, { section: p.section, page: p.page, signal });
-      return ok(formatSearchResult(query, r), `${r.total} match(es)`);
-    });
+      });
+    }
+    try {
+      const svc = this.service;
+      const threads: SearchThread[] = [{ id: svc.threadId ?? 'main', label: 'user', state }];
+      const r = await searchThreads(threads, query, { section: p.section, page: p.page, signal, database: svc.threadId ? svc.database : undefined, embedder: svc.embedder });
+      return ok(formatThreadSearch(query, r, false), `${r.total} match(es)`);
+    } catch (error) {
+      return fail(error);
+    }
   }
 
   /** The latest messages (or those before a message), as the person and the agents wrote them. */

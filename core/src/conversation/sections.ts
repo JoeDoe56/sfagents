@@ -335,7 +335,7 @@ export interface SearchResult {
   truncatedScan: boolean;
 }
 
-function excerptAround(text: string, needles: string[], width = 320): string {
+export function excerptAround(text: string, needles: string[], width = 320): string {
   const lower = text.toLowerCase();
   let at = -1;
   for (const n of needles) {
@@ -414,13 +414,13 @@ export function formatSearchResult(query: string, r: SearchResult): string {
   ].join('\n');
 }
 
-function ownerOfToolResult(state: ConversationState, tool: MessageRecord): MessageRecord | undefined {
+export function ownerOfToolResult(state: ConversationState, tool: MessageRecord): MessageRecord | undefined {
   const req = state.runs.get(tool.run)?.requested.get(tool.callId ?? '');
   return req ? state.messageById.get(req.messageId) : undefined;
 }
 
 /** The section and all its descendants (or the unassigned pseudo-section). */
-function sectionScope(state: ConversationState, requested: string): Set<string> {
+export function sectionScope(state: ConversationState, requested: string): Set<string> {
   if (requested === UNASSIGNED) return new Set([UNASSIGNED]);
   // A merged section's messages are in the one it went into.
   const section = state.liveSection(requested);

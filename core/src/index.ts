@@ -95,7 +95,8 @@ export {
   readConversation,
 } from './conversation/store.js';
 export type { ConversationStore, HeaderInfo, OpenReport, StoreIO } from './conversation/store.js';
-export { ConversationDatabase, SqliteConversationStore, globalMessageId } from './conversation/sqlite-store.js';
+export { ConversationDatabase, SqliteConversationStore, globalMessageId, localMessageId, ftsQuery, VECTOR_DIMS } from './conversation/sqlite-store.js';
+export type { IndexHit } from './conversation/sqlite-store.js';
 export type { ScheduleRow } from './conversation/sqlite-store.js';
 export { PlanStore, PlanError, PlanRevisionError, parsePlan, showPlan, allowedBeforePlan, CHECK_COMMAND } from './conversation/plans.js';
 export { statusReport } from './conversation/status.js';
@@ -148,6 +149,8 @@ export {
   CURRENT_EXCHANGE,
 } from './conversation/sections.js';
 export type { SectionEntry, SectionPage, SearchHit, SearchResult, FetchResult } from './conversation/sections.js';
+export { Embedder, SearchIndexer, searchThreads, formatThreadSearch, EMBEDDING_MODEL } from './conversation/search.js';
+export type { SearchThread, SearchOptions, SearchKind, ThreadSearchHit, ThreadSearchResult } from './conversation/search.js';
 export { ConversationActions, conversationActions, ORGANIZE_GUIDANCE, SECTION_CHOICE_HELP, toolOutput } from './conversation/tools.js';
 export type { ConversationAccess } from './conversation/tools.js';
 export { AGENT_REACTIONS, ChatToolNames, chatEffectOf, chatEffects, chatMessage } from './conversation/chat-tools.js';

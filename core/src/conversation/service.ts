@@ -18,7 +18,8 @@ import type { RunRecorder, ViewSource } from '../runtime/recorder.js';
 import { ConversationLock } from './lock.js';
 import { chatMessage } from './chat-tools.js';
 import { FileConversationStore, MemoryConversationStore, readConversation, type ConversationStore, type HeaderInfo, type StoreIO } from './store.js';
-import { ConversationDatabase } from './sqlite-store.js';
+import { ConversationDatabase, SqliteConversationStore } from './sqlite-store.js';
+import type { Embedder } from './search.js';
 import { ConversationState as StateClass } from './state.js';
 import type { ConversationState } from './state.js';
 import type { AttachmentRef, MessageRecord, ModeKind, ModeResolution, ToolMessageStatus } from './types.js';
@@ -297,6 +298,16 @@ export class ConversationService {
   get file(): string | undefined {
     return this.main.file;
   }
+
+  /** The database thread this conversation is stored in (undefined for files and memory). */
+  get threadId(): string | undefined {
+    return this.main instanceof SqliteConversationStore ? this.main.thread : undefined;
+  }
+
+  /** The local embedding model for semantic search (set by whoever runs the indexer). */
+  embedder: Embedder | undefined;
+  /** The background indexer for this conversation's database, stopped on close. */
+  indexer: { stop(): void } | undefined;
 
   get state(): ConversationState {
     return this.main.state;
@@ -736,6 +747,7 @@ export class ConversationService {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.indexer?.stop();
     for (const store of this.transcriptStores.values()) store.close();
     this.transcriptStores.clear();
     this.main.close();
