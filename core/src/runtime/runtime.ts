@@ -48,13 +48,13 @@ import type { AnyDeclarativeTool } from '../tools/tools.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { DEFAULT_MAX_OUTPUT_CHARS, DEFAULT_SHELL_TIMEOUT_MS, type ToolContext } from '../tools/tool-context.js';
 import { ShellTool } from '../tools/shell.js';
-import { DEFAULT_WEB_REQUESTS } from '../tools/host-commands.js';
 import { AppSettings } from '../settings/settings.js';
 import { sfagentsHome } from '../settings/home.js';
 import { BrightDataWeb, type WebAccess } from '../web/brightdata.js';
 import { ProviderRegistry } from '../providers/registry.js';
 import { patchFormatFor, type PatchFormat } from '../tools/sfa-patch.js';
 import { McpManager, type McpToolInfo } from '../mcp/manager.js';
+import { KeyringSecretStore } from '../providers/secrets.js';
 import { mcpApprover, type McpGrant, type McpServerGrant } from '../mcp/sfa-mcp.js';
 import type { ChatMessage, ModelProvider, ModelStreamEvent, ParsedToolCall, ReasoningEffort, TokenUsage } from '../providers/types.js';
 import { ProviderError, addTokenUsage, usageText } from '../providers/types.js';
@@ -266,6 +266,8 @@ export class AgentRuntime implements AgentMessenger {
   private readonly approveAll: boolean;
   private readonly transcribe?: (wav: Buffer, signal: AbortSignal) => Promise<string>;
   private secretEnvNames: readonly string[];
+  /** Keyring entries for `${keyring:NAME}` references in mcp.json. */
+  private readonly mcpSecrets = new KeyringSecretStore();
   private readonly env: NodeJS.ProcessEnv;
   private readonly ownsMcp: boolean;
   /** MCP managers replaced by reload(), closed once no run uses them. */
@@ -304,7 +306,7 @@ export class AgentRuntime implements AgentMessenger {
     this.env = env;
     this.secretEnvNames = credentialEnvNames([...this.tree.byId.values()].map((n) => n.definition));
     this.ownsMcp = !options.mcpManager;
-    this.mcp = options.mcpManager ?? new McpManager(this.tree.mcp, { secretEnvNames: this.secretEnvNames, env });
+    this.mcp = options.mcpManager ?? new McpManager(this.tree.mcp, { secretEnvNames: this.secretEnvNames, env, secrets: this.mcpSecrets });
     this.providerFactory = options.providerFactory ?? createDefaultProviderFactory(env);
     this.confirmCompletion = options.confirmCompletion !== false;
     this.confirm = options.confirm;
@@ -366,10 +368,9 @@ export class AgentRuntime implements AgentMessenger {
     // Access defaults depend on where the agent works (see conversationAccess).
     const depth = role === 'main' ? 0 : 1;
     const tools = new Map<string, AnyDeclarativeTool>();
-    // SF Agents' own commands: sfa-web (network "on") and sfa-artifact (artifacts.access "create").
+    // SF Agents' own commands: sfa-artifact (artifacts.access "create") and the others in host-commands.ts.
     const commands: HostCommands = {
       networkLevel: level,
-      web: { access: this.web, remaining: d.limits?.webRequests ?? DEFAULT_WEB_REQUESTS, ready: (await this.web.ready?.().catch(() => false)) ?? true },
       ...(conversation?.file ? { artifact: artifactCommand(conversation, artifactAccess(d, depth), role === 'main' ? recorder?.runId : undefined) } : {}),
     };
     if (!commands.artifact) delete commands.artifact;
@@ -435,7 +436,16 @@ export class AgentRuntime implements AgentMessenger {
     for (const [server, grantedTools] of mcpGrants(d)) {
       const cfg = this.tree.mcp.servers[server];
       if (!cfg) continue;
-      servers.set(server, { ...(grantedTools ? { tools: grantedTools } : {}), trusted: cfg.trust === true });
+      const rank: Record<string, number> = { off: 0, pkg: 1, on: 2 };
+      if (cfg.network && rank[d.network]! < rank[cfg.network]!) {
+        emit({ type: 'warning', agentPath, message: `MCP server "${server}" needs network level "${cfg.network}", but this agent has "${d.network}", so it is not available to this agent.` });
+        continue;
+      }
+      servers.set(server, {
+        ...(grantedTools ? { tools: grantedTools } : {}),
+        trusted: cfg.trust === true,
+        ...(cfg.callLimit !== undefined ? { callLimit: cfg.callLimit, used: { calls: 0 } } : {}),
+      });
       if (!grantedTools?.size || !this.mcp.isStarted(server)) continue;
       try {
         const names = new Set((await this.mcp.getTools(server)).map((t) => t.name));
@@ -521,7 +531,7 @@ export class AgentRuntime implements AgentMessenger {
     this.secretEnvNames = credentialEnvNames([...tree.byId.values()].map((n) => n.definition));
     if (mcpChanged && this.ownsMcp) {
       this.retired.push(this.mcp);
-      this.mcp = new McpManager(tree.mcp, { secretEnvNames: this.secretEnvNames, env: this.env });
+      this.mcp = new McpManager(tree.mcp, { secretEnvNames: this.secretEnvNames, env: this.env, secrets: this.mcpSecrets });
       this.closeRetired();
     }
     return { mcpChanged };

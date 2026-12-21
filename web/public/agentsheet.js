@@ -453,6 +453,26 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
     });
   }
 
+  function showMcp() {
+    openSheet({
+      title: 'MCP Servers',
+      detents: ['large'],
+      className: 'st-sheet',
+      build(sheet) {
+        const attached = new Set((info?.mcpServers ?? []).map((s) => (typeof s === 'string' ? s : s.server)));
+        sheet.body.append(el('p', 'sf-section-note', 'Servers from Settings → MCP Servers that this agent may use.'));
+        getJson('/api/mcp')
+          .then(({ servers = [] }) => {
+            const rows = servers.map((s) =>
+              createRow({ title: s.name, subtitle: `${s.status} · ${s.tools.length} tools`, value: attached.has(s.name) ? 'On' : 'Off', wrap: true }),
+            );
+            sheet.body.append(createSection({ rows }).el);
+          })
+          .catch((error) => showError(error.message, "Couldn't load MCP servers"));
+      },
+    });
+  }
+
   function showTree() {
     const tree = openAgentTree({
       current: staged.agent ?? info?.id,
@@ -497,7 +517,8 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
       parts.modelRow.el.hidden = true;
       // Who can message whom: a sheet of its own.
       parts.treeRow = createRow({ icon: 'person.2', iconTint: '#5e5ce6', title: 'Agent Tree', accessory: 'chevron', onTap: showTree });
-      parts.agentSection = createSection({ rows: [parts.agentRow, parts.accountRow, parts.modelRow], note: info?.model ?? '' });
+      parts.mcpRow = createRow({ icon: 'server.rack', iconTint: '#30b0c7', title: 'MCP Servers', value: String((info?.mcpServers ?? []).length), accessory: 'chevron', onTap: showMcp });
+      parts.agentSection = createSection({ rows: [parts.agentRow, parts.accountRow, parts.modelRow, parts.mcpRow], note: info?.model ?? '' });
       const line = parts.agentSection.el;
       const workspacesRow = createRow({ icon: 'folder', iconTint: '#ff9f0a', title: 'Workspaces', accessory: 'chevron', onTap: () => openWorkspaces() });
       const fullControlRow = createRow({ icon: 'clock', iconTint: '#ff9f0a', title: 'Full Control Files', accessory: 'chevron', onTap: () => openFullControlJournal() });
@@ -611,7 +632,7 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
         const meta = el('p', 'ag-tool-meta', item.partOf ? `Counted in ${item.partOf} · ${item.detail}` : `${tokensText(item.tokens)} tokens${item.detail ? ` · ${item.detail}` : ''}`);
         const desc = el('p', 'ag-tool-desc', schema.description || 'No description.');
         if (item.partOf) {
-          // A command run through another tool (sfa-web, sfa-artifact in the shell).
+          // A command run through another tool (sfa-artifact in the shell).
           sheet.body.append(meta, desc, el('h3', 'ag-tool-label', 'Usage'), el('pre', 'ag-tool-json', schema.usage ?? ''));
           return;
         }

@@ -86,6 +86,7 @@ import {
   GitWorkspaces,
   GitError,
   type WorkspaceInfo,
+  parseMcpConfig,
 } from '@sfagents/core';
 import { ApiError, ProvidersApi } from './providers-api.js';
 import { pickNativeFolder } from './folder-dialog.js';
@@ -1205,6 +1206,21 @@ export class WebServer {
           await this.modelCatalog.page(provider, { q: url.searchParams.get('q'), cursor: url.searchParams.get('cursor'), limit: url.searchParams.get('limit') }),
         );
       }
+      case 'GET mcp':
+        // Each mcp.json server with its state and tools, for Settings → MCP Servers.
+        return sendJson(res, 200, { servers: await this.runtime.mcp.statusAll() });
+      case 'POST mcp': {
+        // Adds or replaces one server in mcp.json. The whole file is validated before it is written.
+        const body = ((await readJson(req)) ?? {}) as { name?: unknown; server?: unknown };
+        if (typeof body.name !== 'string' || !body.server || typeof body.server !== 'object') throw new HttpError(400, 'Give a server name and its definition.');
+        const current = readJsonFile<{ mcpServers?: Record<string, unknown> }>(this.mcpFile, {});
+        const mcpServers = { ...(current.mcpServers ?? {}), [body.name]: body.server };
+        const next = { mcpServers };
+        const parsed = parseMcpConfig(next, this.mcpFile);
+        if (parsed.skipped?.length) throw new HttpError(400, `${parsed.skipped[0]!.server}: ${parsed.skipped[0]!.error}`);
+        writeFileAtomic(this.mcpFile, `${JSON.stringify(next, null, 2)}\n`);
+        return sendJson(res, 200, { ok: true });
+      }
       case 'GET providers':
         this.checkFetchSite(req);
         return sendJson(res, 200, await this.providersApi.handle('GET', parts, {}));
@@ -1883,6 +1899,8 @@ export class WebServer {
       accounts,
       models: node.definition.models.map((m, i) => ({ provider: m.providers[0]?.provider ?? '', providers: m.providers.map((p) => p.provider), model: m.model, default: i === 0 })),
       modelChoice: this.session.modelChoice() ? { provider: this.session.model!.provider, model: this.session.model!.model } : null,
+      // The MCP servers this agent is granted (tools.mcpServers), for the agent sheet.
+      mcpServers: (node.definition.tools?.mcpServers ?? []) as Array<string | { server: string; tools?: string[] }>,
       reasoning: this.session.reasoning ?? node.definition.reasoning ?? null,
       levels: EFFORT_LEVELS,
     };

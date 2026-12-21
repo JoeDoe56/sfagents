@@ -29,6 +29,10 @@ export interface McpServerConfig {
   headers?: Record<string, string>;
   /** Connection and per-request timeout in milliseconds. */
   timeout?: number;
+  /** Most calls to this server per agent run (undefined = no limit). */
+  callLimit?: number;
+  /** Network level an agent needs to use this server (undefined = any). */
+  network?: 'off' | 'pkg' | 'on';
   /** When true, this server's tools run without confirmation prompts. */
   trust?: boolean;
   description?: string;
@@ -58,6 +62,8 @@ const SERVER_KEYS = [
   'httpUrl',
   'headers',
   'timeout',
+  'callLimit',
+  'network',
   'trust',
   'description',
   'includeTools',
@@ -163,6 +169,16 @@ function parseServer(name: string, value: unknown, file: string, baseDir: string
       fail(file, `${f}.timeout`, 'must be an integer number of milliseconds between 100 and 3600000');
     }
     cfg.timeout = v['timeout'];
+  }
+  if (v['callLimit'] !== undefined) {
+    if (typeof v['callLimit'] !== 'number' || !Number.isInteger(v['callLimit']) || v['callLimit'] < 1 || v['callLimit'] > 100_000) {
+      fail(file, `${f}.callLimit`, 'must be an integer between 1 and 100000');
+    }
+    cfg.callLimit = v['callLimit'];
+  }
+  if (v['network'] !== undefined) {
+    if (v['network'] !== 'off' && v['network'] !== 'pkg' && v['network'] !== 'on') fail(file, `${f}.network`, 'must be "off", "pkg" or "on"');
+    cfg.network = v['network'] as McpServerConfig['network'];
   }
   if (v['trust'] !== undefined) {
     if (typeof v['trust'] !== 'boolean') fail(file, `${f}.trust`, 'must be true or false');

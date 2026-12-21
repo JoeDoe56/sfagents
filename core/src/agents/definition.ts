@@ -93,7 +93,7 @@ export interface AgentDefinition {
   /**
    * What the agent's shell can reach on the network: "off", "pkg" (package
    * registries), "git" (pkg plus Git hosts) or "on" (the internet, and
-   * sfa-web). Every agent runs its commands in its own container.
+   * sfa-artifact). Every agent runs its commands in its own container.
    */
   network: NetworkLevel;
   /** Host folders mounted read-only in this agent's container under /roots/<name>. */
@@ -137,8 +137,6 @@ export interface AgentDefinition {
     toolTimeoutSeconds?: number;
     shellTimeoutSeconds?: number;
     maxToolOutputChars?: number;
-    /** Web requests (`sfa-web`) per run, for agents at network level "on" (default 25). */
-    webRequests?: number;
     /** Images one shell call may show the model with `sfa-view` (default 8, at most 20). */
     viewImages?: number;
   };
@@ -443,7 +441,7 @@ export function parseAgentDefinition(raw: unknown, file: string, agentName?: str
   if (raw['tools'] !== undefined) {
     const t = raw['tools'];
     if (isPlainObject(t) && (t['allow'] !== undefined || t['ask'] !== undefined)) {
-      c.fail(t['allow'] !== undefined ? 'tools.allow' : 'tools.ask', 'was removed: every agent has the shell and the message tool, sfa-web needs "network": "on", and other agents go in "agents" ("N-name.json")');
+      c.fail(t['allow'] !== undefined ? 'tools.allow' : 'tools.ask', 'was removed: every agent has the shell and the message tool, and other agents go in "agents" ("N-name.json")');
     }
     if (isPlainObject(t) && t['defer'] !== undefined) c.fail('tools.defer', 'was removed: MCP tools are no longer in the tool list, the agent reaches them with the sfa-mcp command');
     const tt = c.object(t, 'tools', ['mcpServers', 'autoApprove']);
@@ -531,7 +529,6 @@ export function parseAgentDefinition(raw: unknown, file: string, agentName?: str
       'toolTimeoutSeconds',
       'shellTimeoutSeconds',
       'maxToolOutputChars',
-      'webRequests',
       'viewImages',
     ]);
     // "maxTurns" and "timeoutSeconds" are still accepted in older agent files, and ignored:
@@ -540,7 +537,6 @@ export function parseAgentDefinition(raw: unknown, file: string, agentName?: str
       toolTimeoutSeconds: c.integer(l['toolTimeoutSeconds'], 'limits.toolTimeoutSeconds', 1, 24 * 3600),
       shellTimeoutSeconds: c.integer(l['shellTimeoutSeconds'], 'limits.shellTimeoutSeconds', 1, 24 * 3600),
       maxToolOutputChars: c.integer(l['maxToolOutputChars'], 'limits.maxToolOutputChars', 1000, 2_000_000),
-      webRequests: c.integer(l['webRequests'], 'limits.webRequests', 1, 10_000),
       viewImages: c.integer(l['viewImages'], 'limits.viewImages', 1, 20),
     };
   }

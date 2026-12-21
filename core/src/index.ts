@@ -68,9 +68,10 @@ export type { Hotkey, HotkeyModifier } from './settings/hotkey.js';
 export type { ProviderFactory } from './providers/factory.js';
 export * from './mcp/config.js';
 export { McpManager } from './mcp/manager.js';
+export { MCP_PRESETS, type McpPreset } from './mcp/presets.js';
 export type { McpServerState, McpToolInfo, McpServerStatus } from './mcp/manager.js';
 export { mcpFunctionName, mcpApprovalKey, transformMcpResult } from './mcp/mcp-tool.js';
-export { MCP_COMMAND, MCP_USAGE, mcpApprover, runMcpCommand, type McpGrant, type McpServerGrant } from './mcp/sfa-mcp.js';
+export { MCP_COMMAND, MCP_USAGE, argsFromFlags, mcpApprover, runMcpCommand, type McpGrant, type McpServerGrant } from './mcp/sfa-mcp.js';
 export * from './tools/tools.js';
 export { ToolErrorType } from './tools/tool-error.js';
 export { ToolNames } from './tools/tool-names.js';
@@ -179,7 +180,7 @@ export {
   validateGenui,
   writeGenuiState,
 } from './conversation/genui.js';
-export { availableHostCommands, DEFAULT_WEB_REQUESTS, HOST_COMMAND_NAMES, MAX_WEB_RESULT_BYTES, runHostCommand, WEB_COMMAND, parseWebCommand } from './tools/host-commands.js';
+export { availableHostCommands, HOST_COMMAND_NAMES, MAX_WEB_RESULT_BYTES, runHostCommand } from './tools/host-commands.js';
 export type { HostCommandReply, HostCommands, WebGrant } from './tools/host-commands.js';
 export {
   IMAGE_TOKEN_ESTIMATE,

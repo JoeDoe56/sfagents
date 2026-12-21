@@ -26,7 +26,7 @@ export interface ToolContext {
   readonly container: { readonly level: NetworkLevel; readonly roots: readonly string[]; readonly hidden: readonly string[]; readonly memoryMb?: number; readonly cpus?: number };
   /** The edit format the shell's description teaches (from the model's family). */
   readonly patchFormat?: PatchFormat;
-  /** SF Agents' own commands this agent may run (`sfa-web`, `sfa-artifact`). */
+  /** SF Agents' own commands this agent may run (`sfa-artifact`, `sfa-mcp`). */
   readonly commands?: HostCommands;
 }
 

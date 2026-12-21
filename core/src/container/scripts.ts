@@ -266,7 +266,7 @@ rm -f "$file"
 `;
 
 /**
- * The client half of SF Agents' commands (sfa-web, sfa-artifact, sfa-git):
+ * The client half of SF Agents' commands (sfa-artifact, sfa-git):
  * it asks SF Agents through the agent's proxy socket, as a CONNECT to the
  * name sfa-host, then sends one JSON line ({argv, cwd, stdin?}) and prints the
  * one JSON line it gets back. SF Agents knows the agent from the socket and

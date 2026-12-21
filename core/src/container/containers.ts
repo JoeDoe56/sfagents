@@ -43,7 +43,7 @@ export const CONTAINER_WORKSPACES = '/workspaces';
 export const CONTAINER_ROOTS = '/roots';
 /** SF Agents' commands inside containers, and the names they run as on the host. */
 /** SF Agents' commands in every container; each hands its call to SF Agents. */
-export const CONTAINER_COMMANDS: readonly string[] = ['sfa-web', 'sfa-artifact', 'sfa-mcp', 'sfa-git', 'sfa-ui', 'sfa-msg'];
+export const CONTAINER_COMMANDS: readonly string[] = ['sfa-artifact', 'sfa-mcp', 'sfa-git', 'sfa-ui', 'sfa-msg'];
 /** Commands that are scripts of their own in the container but also ask SF Agents. */
 const SCRIPT_COMMANDS: readonly string[] = [VIEW_COMMAND];
 /** Capabilities sudo and apt need; everything else (NET_RAW, NET_ADMIN, SYS_*) stays dropped. */

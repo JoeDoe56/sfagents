@@ -12,8 +12,7 @@
  *   git  pkg, plus Git hosts
  *   on   everything except this computer and the local network
  *
- * The name sfa-host is SF Agents itself: SF Agents' commands (sfa-web,
- * sfa-artifact, sfa-git) reach it at every level.
+ * The name sfa-host is SF Agents itself: SF Agents' commands (sfa-artifact, sfa-git) reach it at every level.
  */
 
 import dns from 'node:dns/promises';

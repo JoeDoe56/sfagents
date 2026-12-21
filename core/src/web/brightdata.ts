@@ -4,11 +4,10 @@
  * fetched through its unlocker as Markdown, HTML, plain text or schema.org
  * data (scrape_as_markdown, scrape_batch). The API key is the one added in
  * Settings, kept in the OS keyring. Calls run in the host process; agent
- * containers reach them only through `sfa-web`.
+ * containers reach them only through `sfa-mcp`.
  */
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { getErrorMessage } from '../utils/errors.js';
 
 export const WEB_FORMATS = ['markdown', 'html', 'text', 'ld_json'] as const;
@@ -48,19 +47,20 @@ export interface WebAccess {
 }
 
 export const BRIGHT_DATA_MCP_URL = 'https://mcp.brightdata.com/mcp';
-const TOOLS = ['search_engine', 'search_engine_batch', 'scrape_as_markdown', 'scrape_batch'];
+const TOOLS = ['search_engine', 'search_engine_batch', 'web_fetch', 'scrape_batch'];
 const CONNECT_TIMEOUT_MS = 30_000;
 
 export class WebAccessError extends Error {}
 
 /** The key travels in the endpoint's address, so errors may repeat it: never pass it on. */
 function hideKey(message: string, key: string): string {
-  return key ? message.split(key).join('[key]').split(encodeURIComponent(key)).join('[key]') : message;
+  const masked = message.replace(/([?&]token=)[^&\s)"'`]+/g, '$1[key]');
+  return key ? masked.split(key).join('[key]').split(encodeURIComponent(key)).join('[key]') : masked;
 }
 
 /**
  * Bright Data wraps web content between `=====UNTRUSTED_<nonce>_BEGIN=====`
- * and a matching END line, after a notice for the model. sfa-web gives the
+ * and a matching END line, after a notice for the model. the web tools give the
  * agent the content itself (its own prompt already says pages are untrusted),
  * so keep only what is between the markers.
  */
@@ -107,7 +107,7 @@ function pageNotes(page: Page): string[] {
 }
 
 /**
- * The text sfa-web prints for a request. One page prints as its content (so
+ * The text a web request prints. One page prints as its content (so
  * `> page.md` holds Markdown); several print as a JSON array of
  * {url, title, format, content} or {url, error}. Searches print as JSON.
  */
@@ -179,11 +179,11 @@ export class BrightDataWeb implements WebAccess {
           ? ['search_engine', searchArgs(req.searches[0]!)]
           : ['search_engine_batch', { queries: req.searches.map(searchArgs) }]
         : req.urls.length === 1
-          ? ['scrape_as_markdown', { url: req.urls[0], format: req.format }]
+          ? ['web_fetch', { url: req.urls[0], format: req.format }]
           : ['scrape_batch', { urls: req.urls, format: req.format }];
     let result;
     try {
-      result = await client.callTool({ name, arguments: args }, undefined, { signal });
+      result = await client.callTool({ name, arguments: args }, { signal });
     } catch (error) {
       throw new WebAccessError(`Bright Data ${name} failed: ${hideKey(getErrorMessage(error), key)}`);
     }

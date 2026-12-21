@@ -785,7 +785,7 @@ export function settingsPane(host: PaneHost): Pane {
         { pick: true, value: { add: 'anthropic' }, lines: [`  ${color.cyan('+')} Sign in with Claude`] },
         { pick: true, value: { add: 'openrouter' }, lines: [`  ${color.cyan('+')} Add an OpenRouter key`] },
         { pick: true, value: { add: 'custom' }, lines: [`  ${color.cyan('+')} Add an OpenAI-compatible endpoint`] },
-        { pick: true, value: { web: true }, lines: [`  ${color.bold('Bright Data key')} ${color.dim(d.providers.web.brightData ? 'set (for sfa-web)' : 'not set (sfa-web needs it)')}`] },
+        { pick: true, value: { web: true }, lines: [`  ${color.bold('Bright Data key')} ${color.dim(d.providers.web.brightData ? 'set (for web search)' : 'not set (web search needs it)')}`] },
       );
       rows.push(heading('Speech'));
       const s = d.speech;

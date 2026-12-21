@@ -174,13 +174,36 @@ export function openSettingsSheet(device) {
 
   async function loadProviders() {
     try {
-      renderProviders(await getJson('/api/providers'));
+      const [providers, mcp] = await Promise.all([getJson('/api/providers'), getJson('/api/mcp').catch(() => ({ servers: [] }))]);
+      renderProviders(providers, mcp.servers ?? []);
     } catch (error) {
       providersBox.replaceChildren(section('Providers', [createRow({ title: error.message, wrap: true })]));
     }
   }
 
-  function renderProviders(data) {
+  function mcpRows(servers) {
+    if (!servers.length) return [createRow({ title: 'No MCP servers', subtitle: 'Add them in mcp.json', wrap: true })];
+    return servers.map((s) => createRow({ title: s.name, subtitle: `${s.status} · ${s.tools.length} tools${s.error ? ` · ${s.error}` : ''}`, wrap: true }));
+  }
+
+  async function addBrightData() {
+    try {
+      await postJson('/api/mcp', {
+        name: 'brightdata',
+        server: {
+          httpUrl: 'https://mcp.brightdata.com/mcp?token=${keyring:web:brightdata}&tools=search_engine,search_engine_batch,web_fetch,scrape_batch',
+          description: 'Web search and page scraping through Bright Data',
+          network: 'on',
+        },
+      });
+      toast('Added Bright Data', { symbol: 'checkmark', timeout: 2200 });
+      loadProviders();
+    } catch (error) {
+      showError(error.message, "Couldn't add the MCP server");
+    }
+  }
+
+  function renderProviders(data, mcpServers = []) {
     const rows = [];
     for (const p of data?.providers ?? []) {
       const row = providerRow(p.kind, {
@@ -224,7 +247,8 @@ export function openSettingsSheet(device) {
     });
     providersBox.replaceChildren(
       section('Providers', rows, data ? note : ''),
-      section('Web Access', [webRow], 'Agents at network level "on" search and fetch pages with `sfa-web` in their shell, through Bright Data. The key stays in the keyring and in SF Agents; agents never see it.'),
+      section('Web Access', [webRow], 'Agents at network level "on" search and fetch pages through the Bright Data MCP server (sfa-mcp). The key stays in the keyring and in SF Agents; agents never see it.'),
+      section('MCP Servers', [...mcpRows(mcpServers), createRow({ icon: 'plus.circle.fill', title: 'Add Bright Data', tintTitle: true, onTap: () => addBrightData() })], 'Servers from mcp.json, with their state and tool counts.'),
     );
     ctx.refresh();
   }

@@ -16,11 +16,10 @@
  * next use after a transport closes, and no automatic replay of tool calls.
  */
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { Client, StreamableHTTPClientTransport, type Transport } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import fs from 'node:fs';
+import type { SecretStore } from '../providers/secrets.js';
 import {
   resolveServerConfig,
   transportKind,
@@ -73,6 +72,36 @@ export interface McpManagerOptions {
   /** Extra environment variable names withheld from stdio servers. */
   secretEnvNames?: readonly string[];
   env?: NodeJS.ProcessEnv;
+  /** Where `${keyring:NAME}` references in mcp.json are read from (entry `mcp:NAME`). */
+  secrets?: SecretStore;
+}
+
+const KEYRING_REF = /\$\{keyring:((?:web:)?[A-Za-z0-9_.-]{1,80})\}/g;
+
+/** Replaces each `${keyring:NAME}` with the secret stored as `mcp:NAME`. Errors name the reference, never the value. */
+async function expandKeyringRefs(cfg: McpServerConfig, secrets: SecretStore | undefined): Promise<McpServerConfig> {
+  const expand = async (value: string): Promise<string> => {
+    const names = [...new Set([...value.matchAll(KEYRING_REF)].map((m) => m[1]!))];
+    let out = value;
+    for (const name of names) {
+      if (!secrets) throw new Error(`${"${keyring:" + name + "}"} needs the OS keyring, which is not available`);
+      // "web:NAME" names an existing keyring entry as it is; other names are mcp:NAME.
+      const secret = await secrets.get(name.startsWith('web:') ? name : `mcp:${name}`);
+      if (secret === null) throw new Error(`keyring entry "${name}" is not set (add it in Settings → MCP Servers)`);
+      out = out.split("${keyring:" + name + "}").join(secret);
+    }
+    return out;
+  };
+  const mapRecord = async (r?: Record<string, string>) =>
+    r ? Object.fromEntries(await Promise.all(Object.entries(r).map(async ([k, v]) => [k, await expand(v)] as const))) : undefined;
+  return {
+    ...cfg,
+    command: cfg.command !== undefined ? await expand(cfg.command) : undefined,
+    args: cfg.args ? await Promise.all(cfg.args.map(expand)) : undefined,
+    env: await mapRecord(cfg.env),
+    httpUrl: cfg.httpUrl !== undefined ? await expand(cfg.httpUrl) : undefined,
+    headers: await mapRecord(cfg.headers),
+  };
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
@@ -116,7 +145,7 @@ export class McpManager {
   }
 
   private async createTransport(name: string, raw: McpServerConfig): Promise<Transport> {
-    const cfg = resolveServerConfig(raw, this.options.env ?? process.env);
+    const cfg = resolveServerConfig(await expandKeyringRefs(raw, this.options.secrets), this.options.env ?? process.env);
     if (cfg.httpUrl) {
       return new StreamableHTTPClientTransport(new URL(cfg.httpUrl), {
         requestInit: cfg.headers ? { headers: cfg.headers } : undefined,
@@ -226,7 +255,7 @@ export class McpManager {
     const cfg = this.config.servers[server];
     const conn = await this.connection(server);
     if (conn.closed) throw new Error(`MCP server "${server}" connection is closed`);
-    const result = await conn.client.callTool({ name: tool, arguments: args }, undefined, {
+    const result = await conn.client.callTool({ name: tool, arguments: args }, {
       signal,
       timeout: cfg?.timeout ?? DEFAULT_MCP_REQUEST_TIMEOUT_MS,
     });
