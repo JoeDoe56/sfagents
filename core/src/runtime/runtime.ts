@@ -77,6 +77,8 @@ export const DEFAULT_TOOL_TIMEOUT_MS = 10 * 60 * 1000;
 /** Asked when an agent is about to stop by itself; only "yes" or "no" is accepted as the answer. */
 export const COMPLETION_QUESTION = 'Before you stop: has the request been fully carried out? Answer with only "yes" or "no".';
 export const COMPLETION_CONTINUE = 'Then it is not finished. Keep working until the request is fully carried out, and do not stop to report progress.';
+/** "No" answers in a row with no tool call in between, after which the run ends anyway (an agent that only says "not done" is stuck, not working). */
+export const MAX_IDLE_COMPLETION_NOS = 2;
 
 /**
  * What a model request adds to the stored messages. The system prompt gets
@@ -705,8 +707,15 @@ export class AgentRuntime implements AgentMessenger {
     // Asked whenever the agent is about to stop by itself: is the request fully carried out?
     // Only "yes" lets the run end; "no" (or a tool call instead of an answer) sends it back to work.
     // The question and the "no" stay in this run's working messages, not in the recorded conversation.
+    // "No" answers since the agent last called a tool: past the cap the run ends instead of looping.
+    let idleNos = 0;
     const confirmComplete = async (): Promise<boolean> => {
       if (!this.confirmCompletion || signal.aborted) return true;
+      if (idleNos >= MAX_IDLE_COMPLETION_NOS) {
+        this.log(`model: ${agentPath.join(' > ')} completion check skipped: ${idleNos} "not complete" answers with no work in between`);
+        emit({ type: 'warning', agentPath, message: 'The agent kept saying it was not finished without doing more work, so the run ended.' });
+        return true;
+      }
       const who = agentPath.join(' > ');
       const question: ChatMessage = { role: 'user', content: COMPLETION_QUESTION };
       // The same system prompt as the turns: any difference there and the
@@ -747,6 +756,7 @@ export class AgentRuntime implements AgentMessenger {
       const complete = done.toolCalls.length === 0 && !/^\W*(no|not)\b/i.test(answer);
       this.log(`model: ${who} completion check: ${complete ? 'complete' : 'not complete'} ("${answer.slice(0, 60)}"${done.toolCalls.length ? `, asked for ${done.toolCalls.map((c) => c.name).join(', ')}` : ''}) in ${Date.now() - requestStarted} ms; ${usageText(done.usage)}`);
       if (complete) return true;
+      idleNos++;
       messages.push(question, { role: 'assistant', content: 'No.' }, { role: 'user', content: COMPLETION_CONTINUE });
       emit({ type: 'warning', agentPath, message: 'The agent said the request is not fully carried out yet, so it keeps working.' });
       return false;
@@ -852,6 +862,7 @@ export class AgentRuntime implements AgentMessenger {
         return finish(AgentTerminateMode.GOAL);
       }
 
+      idleNos = 0;
       const execContext = {
         agentId: node.id,
         agentPath,

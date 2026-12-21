@@ -8,6 +8,7 @@ import {
   AgentTerminateMode,
   COMPLETION_CONTINUE,
   COMPLETION_QUESTION,
+  MAX_IDLE_COMPLETION_NOS,
   hostWorkspacesDir,
   loadAgentTree,
   ProviderError,
@@ -300,6 +301,19 @@ describe('single agent loop', () => {
     assert.ok(events.some((e) => e.type === 'warning'));
     const second = providers.get('main')!.requests[1]!.messages as Array<{ role: string; content?: string }>;
     assert.ok(second.some((m) => m.role === 'user' && m.content === COMPLETION_CONTINUE), 'the agent is told to keep working');
+  });
+
+  test('an agent that keeps saying "no" without working is not looped forever', async () => {
+    const { tree } = setup({});
+    const { factory, providers } = scriptedFactory((_req, n) => ({ text: `Waiting ${n}.` }), { completionAnswers: ['no', 'no', 'no', 'no', 'no'] });
+    const runtime = new AgentRuntime({ tree, providerFactory: factory });
+    runtimes.push(runtime);
+    const { events, onEvent } = collectEvents();
+    const result = await runtime.createSession().run('do it', { onEvent });
+    assert.equal(result.status, AgentTerminateMode.GOAL);
+    assert.equal(providers.get('main')!.completionChecks, MAX_IDLE_COMPLETION_NOS, 'no more checks after the cap');
+    assert.equal(result.turns, MAX_IDLE_COMPLETION_NOS + 1);
+    assert.ok(events.some((e) => e.type === 'warning' && /without doing more work/.test(e.message)));
   });
 
   test('an agent that answers the check with a tool call is sent back to work too', async () => {
