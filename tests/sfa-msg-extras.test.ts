@@ -172,3 +172,47 @@ describe('sfa-msg status', () => {
     }
   });
 });
+
+describe('budgets', () => {
+  const echo = { name: 'shell', args: { command: 'sfa-msg plan show' } };
+  test('tokensPerWake: told to wrap up once, then the run stops', async () => {
+    const dir = makeTempDir('sfagents-budget-');
+    writeAgent(dir, { ...baseAgent('main'), limits: { tokensPerWake: 1000 } });
+    const tree = loadAgentTree(dir);
+    const { factory, providers } = scriptedFactory(() => ({ toolCalls: [echo], totalTokens: 600 }));
+    const runtime = new AgentRuntime({ tree, providerFactory: factory });
+    try {
+      const result = await runtime.createSession().run('go');
+      assert.match(result.error ?? result.text ?? '', /tokensPerWake/);
+      const reqs = providers.get('main')!.requests;
+      assert.equal(reqs.length, 3, 'two turns reach the limit, one wrap-up turn, then stop');
+      assert.match(JSON.stringify(reqs[2]!.messages), /Budget reached/);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  test('tokensPerDay: counted in the database across runs; a new run is refused once spent', async () => {
+    const dir = makeTempDir('sfagents-budget-');
+    writeAgent(dir, { ...baseAgent('main'), limits: { tokensPerDay: 1000 } });
+    const tree = loadAgentTree(dir);
+    const state = path.join(dir, '.sfagents');
+    fs.mkdirSync(state, { recursive: true });
+    const db = ConversationDatabase.open(path.join(state, 'sfagents.db'));
+    const conversation = ConversationService.open(path.join(state, 'conversation.md'), { configDir: tree.configDir, database: db });
+    const { factory } = scriptedFactory(() => ({ text: 'ok', totalTokens: 1200 }));
+    const runtime = new AgentRuntime({ tree, providerFactory: factory, conversation });
+    try {
+      const session = runtime.createSession();
+      await session.run('first');
+      const { budgetDay } = await import('@sfagents/core');
+      assert.equal(db.agentUsage('main', budgetDay()).tokens, 1200);
+      const second = await session.run('second');
+      assert.match(second.error ?? '', /tokensPerDay/);
+    } finally {
+      await runtime.dispose();
+      conversation.close();
+      db.close();
+    }
+  });
+});

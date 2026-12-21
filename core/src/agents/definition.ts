@@ -139,6 +139,12 @@ export interface AgentDefinition {
     maxToolOutputChars?: number;
     /** Images one shell call may show the model with `sfa-view` (default 8, at most 20). */
     viewImages?: number;
+    /** Tokens (input + output) one wake (run) may use; at the limit the agent is told to wrap up, then stopped. */
+    tokensPerWake?: number;
+    /** Tokens one agent may use per day (local date), across all its runs. */
+    tokensPerDay?: number;
+    /** How many times a day the agent may wake itself (its own waits and schedules). */
+    selfWakesPerDay?: number;
   };
   /** The agent's container: memory in MB and processor cores (defaults 4096 and 4). */
   container?: {
@@ -530,6 +536,9 @@ export function parseAgentDefinition(raw: unknown, file: string, agentName?: str
       'shellTimeoutSeconds',
       'maxToolOutputChars',
       'viewImages',
+      'tokensPerWake',
+      'tokensPerDay',
+      'selfWakesPerDay',
     ]);
     // "maxTurns" and "timeoutSeconds" are still accepted in older agent files, and ignored:
     // a run has no turn limit and no time limit.
@@ -538,6 +547,9 @@ export function parseAgentDefinition(raw: unknown, file: string, agentName?: str
       shellTimeoutSeconds: c.integer(l['shellTimeoutSeconds'], 'limits.shellTimeoutSeconds', 1, 24 * 3600),
       maxToolOutputChars: c.integer(l['maxToolOutputChars'], 'limits.maxToolOutputChars', 1000, 2_000_000),
       viewImages: c.integer(l['viewImages'], 'limits.viewImages', 1, 20),
+      tokensPerWake: c.integer(l['tokensPerWake'], 'limits.tokensPerWake', 1000, 1_000_000_000),
+      tokensPerDay: c.integer(l['tokensPerDay'], 'limits.tokensPerDay', 1000, 10_000_000_000),
+      selfWakesPerDay: c.integer(l['selfWakesPerDay'], 'limits.selfWakesPerDay', 0, 10_000),
     };
   }
 

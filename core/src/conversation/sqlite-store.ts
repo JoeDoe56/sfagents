@@ -108,6 +108,7 @@ function openDatabase(file: string): Database {
       last_result TEXT,
       next_run INTEGER
     );
+    CREATE TABLE IF NOT EXISTS agent_usage (agent TEXT NOT NULL, day TEXT NOT NULL, tokens INTEGER NOT NULL DEFAULT 0, self_wakes INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (agent, day));
     CREATE TABLE IF NOT EXISTS plans (
       thread TEXT PRIMARY KEY,
       revision INTEGER NOT NULL,
@@ -291,6 +292,18 @@ export class ConversationDatabase {
 
   putUsageSnapshot(provider: string, at: number, json: string): void {
     this.db.prepare('INSERT INTO usage_snapshots (provider, at, json) VALUES (?, ?, ?) ON CONFLICT(provider) DO UPDATE SET at = excluded.at, json = excluded.json').run(provider, at, json);
+  }
+
+  /** An agent's tokens and self-wakes on one day (local date, YYYY-MM-DD). */
+  agentUsage(agent: string, day: string): { tokens: number; selfWakes: number } {
+    const r = this.db.prepare('SELECT tokens, self_wakes FROM agent_usage WHERE agent = ? AND day = ?').get(agent, day);
+    return { tokens: Number(r?.['tokens'] ?? 0), selfWakes: Number(r?.['self_wakes'] ?? 0) };
+  }
+
+  addAgentUsage(agent: string, day: string, tokens: number, selfWakes = 0): void {
+    this.db
+      .prepare('INSERT INTO agent_usage (agent, day, tokens, self_wakes) VALUES (?, ?, ?, ?) ON CONFLICT(agent, day) DO UPDATE SET tokens = tokens + excluded.tokens, self_wakes = self_wakes + excluded.self_wakes')
+      .run(agent, day, tokens, selfWakes);
   }
 
   /** Every stored schedule, or those of one agent (oldest first). */

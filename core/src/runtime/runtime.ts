@@ -234,6 +234,20 @@ function addUsage(total: TokenUsage, add?: TokenUsage): void {
   addTokenUsage(total, add);
 }
 
+/** Tokens a usage report counts against budgets: input plus output. */
+export function budgetTokens(u?: TokenUsage): number {
+  if (!u) return 0;
+  return u.totalTokens ?? (u.promptTokens ?? 0) + (u.completionTokens ?? 0);
+}
+
+/** The local date (YYYY-MM-DD) daily budgets count against. */
+export function budgetDay(now: Date = new Date()): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+/** Told to the agent once when a budget is reached: it gets one more turn to wrap up. */
+export const BUDGET_WRAP_UP = 'Budget reached: {what}. Wrap up now: update your plan (sfa-msg plan update) so the work can continue later, tell whoever is waiting what is done and what is left, then end your turn. No further work in this run.';
+
 /** Rough tokens a request carries (characters / 4), to compare with what the provider reports. */
 export function estimateRequestTokens(messages: readonly ChatMessage[], tools: readonly unknown[]): number {
   let chars = JSON.stringify(tools).length;
@@ -867,7 +881,25 @@ export class AgentRuntime implements AgentMessenger {
     };
     // Added to the system prompt of every request of the run.
     const networkNote = () => `Network level now: ${this.tree.byId.get(node.id)?.definition.network ?? 'off'} (the current editor setting overrides earlier network descriptions).`;
-    // No turn limit: a run ends when the agent finishes, is stopped, or hits its time limit.
+    // Budgets (limits.tokensPerWake / tokensPerDay): counted per turn; at a limit the agent
+    // is told once to wrap up and gets one more turn, then the run ends.
+    const budgetDb = params.conversation?.database ?? this.conversation?.database;
+    const perWake = d.limits?.tokensPerWake;
+    const perDay = d.limits?.tokensPerDay;
+    let wrapUpSent = false;
+    const countBudget = (spent?: TokenUsage): string | undefined => {
+      const t = budgetTokens(spent);
+      if (budgetDb && t > 0) budgetDb.addAgentUsage(node.id, budgetDay(), t);
+      if (perWake !== undefined && budgetTokens(usage) >= perWake) return `this run used ${budgetTokens(usage)} of its ${perWake} tokens (limits.tokensPerWake)`;
+      if (perDay !== undefined && budgetDb && budgetDb.agentUsage(node.id, budgetDay()).tokens >= perDay) return `today's ${perDay} tokens are used (limits.tokensPerDay; resets at midnight)`;
+      return undefined;
+    };
+    if (perDay !== undefined && budgetDb && budgetDb.agentUsage(node.id, budgetDay()).tokens >= perDay) {
+      const message = `${node.id} has used its ${perDay} tokens for today (limits.tokensPerDay); it can work again after midnight, or raise the limit in its agent file.`;
+      emit({ type: 'warning', agentPath, message });
+      return finish(AgentTerminateMode.ERROR, message);
+    }
+    // No turn limit: a run ends when the agent finishes, is stopped, or hits a budget.
     for (;;) {
       if (signal.aborted) return finish(...stopReason());
       takeInbox();
@@ -917,6 +949,7 @@ export class AgentRuntime implements AgentMessenger {
         if (spent) {
           addUsage(usage, spent);
           emit({ type: 'model_usage', agentPath, usage: spent, estimatedTokens: estimate });
+          countBudget(spent);
         }
         this.log(`model: ${who} turn ${turns}: ${signal.aborted || isAbortError(error) ? 'stopped' : 'failed'} after ${Date.now() - requestStarted} ms: ${getErrorMessage(error)}${spent ? ` (used ${usageText(spent)})` : ''}`);
         if (signal.aborted || isAbortError(error)) return finish(...stopReason());
@@ -932,6 +965,7 @@ export class AgentRuntime implements AgentMessenger {
       }
       addUsage(usage, done.usage);
       if (done.usage) emit({ type: 'model_usage', agentPath, usage: done.usage, estimatedTokens: estimate });
+      const overBudget = countBudget(done.usage);
       this.log(`model: ${who} turn ${turns}: ${done.finishReason ?? 'done'} in ${Date.now() - requestStarted} ms, ${done.toolCalls.length ? `tool calls ${done.toolCalls.map((c) => c.name).join(', ')}` : 'no tool calls'}; ${usageText(done.usage)}; run so far ${usageText(usage)}`);
       const assistantMessage = done.message;
       const finishReason = done.finishReason;
@@ -1014,6 +1048,16 @@ export class AgentRuntime implements AgentMessenger {
         });
       }
       if (shown.length) messages.push(toolImagesMessage(shown));
+      if (overBudget) {
+        if (wrapUpSent) {
+          const message = `Stopped: ${overBudget}.`;
+          emit({ type: 'warning', agentPath, message });
+          return finish(AgentTerminateMode.GOAL, message);
+        }
+        wrapUpSent = true;
+        emit({ type: 'warning', agentPath, message: `Budget reached (${overBudget}); the agent was told to wrap up.` });
+        messages.push({ role: 'user', content: BUDGET_WRAP_UP.replace('{what}', overBudget) });
+      }
     }
     } catch (e) {
       if (e instanceof PersistenceFailure) return storageStop(e);

@@ -59,6 +59,8 @@ export interface ScriptStep {
   /** Wait before responding (honours abort). */
   delayMs?: number;
   finishReason?: string;
+  /** Tokens the step reports (default 10). */
+  totalTokens?: number;
 }
 
 export type Script = (request: ModelRequest, call: number, agentId: string) => ScriptStep;
@@ -131,7 +133,7 @@ export class ScriptedProvider implements ModelProvider {
     if (toolCalls.length) {
       message.tool_calls = toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.rawArguments } }));
     }
-    yield { type: 'done', message, toolCalls, finishReason: step.finishReason ?? (toolCalls.length ? 'tool_calls' : 'stop'), usage: { totalTokens: 10 } };
+    yield { type: 'done', message, toolCalls, finishReason: step.finishReason ?? (toolCalls.length ? 'tool_calls' : 'stop'), usage: { totalTokens: step.totalTokens ?? 10 } };
   }
 }
 
