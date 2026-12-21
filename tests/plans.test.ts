@@ -109,9 +109,11 @@ describe('plan-first rule for whole command lines', () => {
       'sfa-msg send user --section keep <<EOF\nI will run ls && cat x\nEOF',
       'sfa-msg plan none --reason "a quick question"',
       'sfa-msg memory show && sfa-msg search foo',
+      'sfa-msg plan none --reason "Test task: write a > b" 2>&1; echo "exit=$?"',
+      'sfa-msg plan show 2>/dev/null || true',
     ];
     for (const c of yes) assert.equal(commandAllowedBeforePlan(c).allowed, true, c);
-    const no = ['ls', 'sfa-msg plan show; ls', 'sfa-msg memory show | grep x', 'sfa-msg send user <<EOF\nhi\nEOF\nrm x', 'sfa-msg done', 'sfa-msg memory add'];
+    const no = ['ls', 'sfa-msg plan show; ls', 'sfa-msg memory show | grep x', 'sfa-msg send user <<EOF\nhi\nEOF\nrm x', 'sfa-msg done', 'sfa-msg memory add', "printf 'hi' > /workspaces/x.txt", 'sfa-msg plan show > /workspaces/p.txt', 'echo hi > f'];
     for (const c of no) assert.equal(commandAllowedBeforePlan(c).allowed, false, c);
   });
 });

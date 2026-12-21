@@ -471,7 +471,6 @@ export class AgentRuntime implements AgentMessenger {
       container: new ContainerUiAdapter(() => ({ agentId: node.id, ...ctx.container })),
       ...(hostGrant ? { host: new WindowsUiAdapter(), fullControl: hostGrant } : {}), service: this.ui,
     };
-    tools.set(ToolNames.SHELL, new ShellTool(ctx));
 
     // The agent replying to the person can talk with them mid-turn (and ask them questions).
     const toUser = role === 'main' && this.isPersonConversation(conversation);
@@ -480,6 +479,8 @@ export class AgentRuntime implements AgentMessenger {
     tools.set(ToolNames.MESSAGE, messageTool);
     // sfa-msg runs the same actions, with the same checks, from the shell.
     commands.msg = { run: (params, signal) => messageTool.validateBuildAndExecute(params as never, signal), extras: this.msgExtras(node, conversation, role, link, ctx) };
+    // Built last: its description lists the commands it has, sfa-msg included.
+    tools.set(ToolNames.SHELL, new ShellTool(ctx));
     return tools;
   }
 

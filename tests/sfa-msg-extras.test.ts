@@ -111,6 +111,7 @@ describe('the plan gate on the shell', () => {
       const tools = await runtime.buildTools(tree.root, ['main'], () => {}, undefined, conversation);
       const ctx = (tools.get('shell') as unknown as { ctx: { gate?: (c: string) => string | undefined; commands: { msg: MsgGrant } } }).ctx;
       assert.ok(ctx.gate, 'the gate is on');
+      assert.match((tools.get('shell') as unknown as { description: string }).description, /sfa-msg/, 'the shell lists sfa-msg');
       assert.match(ctx.gate!('ls')!, /plan/);
       assert.equal(ctx.gate!('sfa-msg plan none --reason "x"'), undefined);
       const signal = new AbortController().signal;

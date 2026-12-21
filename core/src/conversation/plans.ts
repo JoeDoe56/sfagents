@@ -155,8 +155,14 @@ export function commandAllowedBeforePlan(command: string): { allowed: true } | {
   }
   const parts = kept.join('\n').split(/&&|\|\||;|\||\n/).map((p) => p.replace(/<<-?\s*['"]?[A-Za-z_][A-Za-z0-9_]*['"]?/, '').trim()).filter(Boolean);
   if (!parts.length) return allowedBeforePlan([]);
-  for (const part of parts) {
+  for (const raw of parts) {
+    // Harmless redirections: stderr into stdout, output thrown away.
+    const part = raw.replace(/\d*>&\d/g, '').replace(/\d*>\s*\/dev\/null/g, '').trim();
+    // Any other redirection (outside quotes) writes a file: not allowed before a plan.
+    if (/[<>]/.test(part.replace(/'[^']*'|"[^"]*"/g, ''))) return { allowed: false, reason: 'Refused until the task has a plan (this command writes or reads a file). Write the plan first: sfa-msg plan set, or sfa-msg plan none --reason "…".' };
     const argv = part.split(/\s+/).map((w) => w.replace(/^['"]|['"]$/g, ''));
+    // Printing status around an allowed command (echo "exit=$?", true) is fine.
+    if (argv[0] === 'echo' || argv[0] === 'true' || argv[0] === ':') continue;
     const r = allowedBeforePlan(argv);
     if (!r.allowed) return r;
   }
