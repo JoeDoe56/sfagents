@@ -7,21 +7,32 @@
 
 import { getJson, postJson } from './api.js';
 import { openSheet } from './modalsheet.js';
-import { applySymbol } from './vendor/sfgl/src/symbols.js';
 import { showError } from './dialogs.js';
 import { showMenu } from './menu.js';
-import { createButton } from './vendor/sfgl/src/ui/index.js';
+import { createButton, createTabs } from './vendor/sfgl/src/ui/index.js';
+import { onHold } from './menu.js';
+
+/**
+ * The folder a terminal is in: the path in its window title when the shell
+ * sets one ("user@host: ~/dir"), else the folder it started in.
+ */
+export function terminalFolder(info) {
+  const m = /^(?:[^\s:]+@[^\s:]+:\s*)?((?:~|\/|[A-Za-z]:[\\/])[^\x00]*)$/.exec((info.title ?? '').trim());
+  return (m ? m[1] : info.cwd ?? '').trim();
+}
+
+/** A tab's label: the last two parts of the path ("sfagents/core"). */
+export function tabLabel(folder) {
+  const parts = folder.replace(/[\\/]+$/, '').split(/[\\/]+/).filter(Boolean);
+  if (!parts.length) return folder || '/';
+  return parts.slice(-2).join('/');
+}
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
-}
-function sym(name, size = 15) {
-  const i = el('i');
-  applySymbol(i, name, { size });
-  return i;
 }
 
 let xtermModules = null;
@@ -77,6 +88,7 @@ export async function openTerminal() {
   let active = null;
   let ctrl = false;
   let strip;
+  let tabBar;
   let stage;
   let keys;
   let resizeObs;
@@ -89,8 +101,10 @@ export async function openTerminal() {
       return createButton({ symbol: 'plus', aria: 'New tab', size: 'large', onClick: () => newTab() }).el;
     })(),
     build(sheet) {
+      // sfgl glass tabs (the same control as the Git window's), one per shell.
+      tabBar = createTabs({ variant: 'segment', items: [], onChange: (id) => show(id) });
       strip = el('div', 'tm-tabs');
-      strip.setAttribute('role', 'tablist');
+      strip.append(tabBar.el);
       stage = el('div', 'tm-stage');
       stage.dataset.noSheetDrag = '';
       keys = keyBar();
@@ -149,32 +163,33 @@ export async function openTerminal() {
     return bar;
   }
 
+  let shownKey = '';
   function renderTabs(list) {
-    strip.replaceChildren();
-    for (const info of list) {
+    const items = list.map((info) => {
       const t = tabs.get(info.id);
       if (t) t.info = info;
-      const b = el('button', `tm-tab${info.id === active ? ' on' : ''}${info.exited ? ' exited' : ''}`);
-      b.type = 'button';
-      b.setAttribute('role', 'tab');
-      b.setAttribute('aria-selected', String(info.id === active));
-      b.append(el('span', 'tm-tab-title', info.title));
-      const x = el('span', 'tm-tab-close');
-      x.append(sym('xmark', 9));
-      x.setAttribute('role', 'button');
-      x.setAttribute('aria-label', `Close ${info.title}`);
-      x.addEventListener('click', (e) => {
-        e.stopPropagation();
-        closeTab(info.id);
-      });
-      b.append(x);
-      b.addEventListener('click', () => show(info.id));
-      b.addEventListener('contextmenu', (e) => {
-        e.preventDefault();
-        showMenu({ anchor: b, groups: [[{ label: 'Close Tab', symbol: 'xmark', role: 'destructive', action: () => closeTab(info.id) }]] });
-      });
-      strip.append(b);
+      const folder = terminalFolder(info);
+      return { id: info.id, label: tabLabel(folder), aria: `${tabLabel(folder)}${info.exited ? ' (exited)' : ''}`, folder, exited: !!info.exited };
+    });
+    // Rebuild only when something shown changed (the pill keeps its place otherwise).
+    const key = JSON.stringify(items);
+    if (key !== shownKey) {
+      shownKey = key;
+      tabBar.setItems(items.map(({ id, label, aria }) => ({ id, label, aria })));
+      for (const node of tabBar.el.querySelectorAll('.sf-tab')) {
+        const it = items.find((i) => i.id === node.dataset.id);
+        if (!it) continue;
+        node.title = it.folder; // the whole path
+        node.classList.toggle('exited', it.exited);
+        const menu = () => showMenu({ anchor: node, groups: [[{ label: 'Close Tab', symbol: 'xmark', role: 'destructive', action: () => closeTab(it.id) }]] });
+        node.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          menu();
+        });
+        onHold(node, menu);
+      }
     }
+    if (active && tabBar.selected !== active) tabBar.select(active, { animate: true, notify: false });
   }
 
   async function refreshTabs() {

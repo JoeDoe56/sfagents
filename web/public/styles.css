@@ -888,17 +888,10 @@ body:has(#gitRail:not([hidden])) .thread > .msg.in > .typing { margin-left: 12px
 /* ---- terminal ---- */
 
 .tm-body { display: flex; flex-direction: column; overflow: hidden !important; padding: 74px 0 0 !important; }
-.tm-tabs { flex: none; display: flex; gap: 6px; padding: 0 12px 8px; overflow-x: auto; scrollbar-width: none; }
-.tm-tabs::-webkit-scrollbar { display: none; }
-.tm-tab {
-  flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: 30px; padding: 0 6px 0 12px;
-  border: 0; border-radius: 15px; background: rgba(120, 120, 128, 0.24); color: rgba(235, 235, 245, 0.7); font: inherit; font-size: 13px; cursor: pointer;
-}
-.tm-tab.on { background: rgba(235, 235, 245, 0.92); color: #000; }
-.tm-tab.exited .tm-tab-title { text-decoration: line-through; opacity: 0.6; }
-.tm-tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tm-tab-close { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; opacity: 0.6; }
-.tm-tab-close:hover { opacity: 1; background: rgba(120, 120, 128, 0.3); }
+.tm-tabs { flex: none; display: flex; padding: 0 12px 8px; }
+.tm-tabs .sf-tabs { flex: 1 1 auto; min-width: 0; }
+.tm-tabs .sf-tab-label { overflow: hidden; text-overflow: ellipsis; max-width: 100%; padding: 0 8px; font-size: 14px; }
+.tm-tabs .sf-tab.exited .sf-tab-label { text-decoration: line-through; opacity: 0.6; }
 .tm-stage { position: relative; flex: 1 1 auto; min-height: 0; margin: 0 6px; }
 .tm-term { position: absolute; inset: 0; padding: 4px 2px 4px 6px; }
 .tm-term .xterm { height: 100%; }
