@@ -17,11 +17,13 @@ export function isEmoji(value: string): boolean {
 }
 
 export class ReactionStore {
-  private readonly file: string;
+  private readonly file: string | undefined;
   private value: Record<string, string> = {};
 
-  constructor(stateDir: string) {
-    this.file = path.join(stateDir, 'web-reactions.json');
+  /** Without a folder (an incognito chat) the reactions stay in memory. */
+  constructor(stateDir: string | undefined) {
+    this.file = stateDir ? path.join(stateDir, 'web-reactions.json') : undefined;
+    if (!this.file) return;
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Record<string, unknown>;
       for (const [k, v] of Object.entries(raw)) if (typeof v === 'string' && isEmoji(v)) this.value[k] = v;
@@ -38,6 +40,7 @@ export class ReactionStore {
   set(id: string, emoji: string | null): Record<string, string> {
     if (emoji) this.value[id] = emoji;
     else delete this.value[id];
+    if (!this.file) return this.all();
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(this.value, null, 2));

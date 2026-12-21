@@ -1916,7 +1916,7 @@ export class WebServer {
   }
 
   private newChat(agent: string, conversation: ConversationService, session: AgentSession): AgentChat {
-    const seen = readJsonFile<{ id?: unknown; time?: unknown }>(path.join(conversation.dir!, 'web-seen.json'), {});
+    const seen = conversation.dir ? readJsonFile<{ id?: unknown; time?: unknown }>(path.join(conversation.dir, 'web-seen.json'), {}) : {};
     return {
       agent,
       conversation,
@@ -1925,7 +1925,7 @@ export class WebServer {
       inputWaiters: [],
       read: null,
       seen: typeof seen.id === 'string' && typeof seen.time === 'string' ? { id: seen.id, time: seen.time } : null,
-      reactions: new ReactionStore(conversation.dir!),
+      reactions: new ReactionStore(conversation.dir),
     };
   }
 
@@ -2301,6 +2301,7 @@ export class WebServer {
     // A new agent first, so a reasoning effort in the same request is that agent's.
     if (body.agent !== undefined) {
       if (typeof body.agent !== 'string' || !this.runtime.tree.byId.has(body.agent)) throw new HttpError(400, `No agent named "${String(body.agent)}".`);
+      if (this.incognito && body.agent !== this.session.node.id) throw new HttpError(409, 'End incognito before changing the agent.');
       // Each agent has its own conversation (with the database): its reply goes on after a switch.
       if (body.agent !== this.session.node.id && this.chatFor(body.agent) === this.chat && (this.session.running || this.live)) throw new HttpError(409, 'Wait for the current reply to finish before changing the agent.');
       const before = body.agent !== this.session.node.id ? this.switchSide() : undefined;
@@ -2594,8 +2595,16 @@ export class WebServer {
     }
   }
 
-  /** The temporary mode that is on ("aside" or "fresh"), as the pages show it. */
+  /**
+   * Incognito: the chat the pages show is an in-memory conversation of its own
+   * (nothing is written to the database or the state folder); `saved` is the
+   * chat it replaced, shown again when it ends.
+   */
+  private incognito: { chat: AgentChat; saved: AgentChat } | undefined;
+
+  /** The temporary mode that is on ("aside", "fresh" or "incognito"), as the pages show it. */
   private modeInfo() {
+    if (this.incognito) return { id: 'incognito', mode: 'incognito' };
     const m = this.conversation.state.activeMode;
     return m ? { id: m.id, mode: m.mode } : null;
   }
@@ -2605,8 +2614,13 @@ export class WebServer {
     if (this.session.running || this.live || this.pending.length) throw new HttpError(409, 'Wait for the current reply to finish.');
     try {
       if (body.action === 'start') {
-        if (body.mode !== 'aside' && body.mode !== 'fresh') throw new HttpError(400, '"mode" must be "aside" or "fresh".');
-        this.session.startMode(body.mode);
+        if (body.mode !== 'aside' && body.mode !== 'fresh' && body.mode !== 'incognito') throw new HttpError(400, '"mode" must be "aside", "fresh" or "incognito".');
+        if (this.incognito || this.conversation.state.activeMode) throw new Error('A temporary mode is already on');
+        if (body.mode === 'incognito') this.startIncognito();
+        else this.session.startMode(body.mode);
+      } else if (body.action === 'end' && this.incognito) {
+        // Nothing of it is kept, whatever was asked.
+        this.endIncognito();
       } else if (body.action === 'end') {
         const resolution = body.resolution;
         if (resolution !== 'keep' && resolution !== 'discard' && resolution !== 'merge' && resolution !== 'summary') throw new HttpError(400, '"resolution" must be "keep", "discard", "merge" or "summary".');
@@ -2621,6 +2635,29 @@ export class WebServer {
     this.broadcast('mode', result);
     void this.contextInfo().then((info) => this.broadcast('context', info)).catch(() => {});
     return result;
+  }
+
+  private startIncognito(): void {
+    const saved = this.chat;
+    const conversation = ConversationService.memory(this.runtime.tree.configDir);
+    const session = this.runtime.createAgentSession(saved.agent, conversation);
+    session.reasoning = saved.session.reasoning;
+    session.model = saved.session.model;
+    session.usageNote = saved.session.usageNote;
+    const chat = this.newChat(saved.agent, conversation, session);
+    this.incognito = { chat, saved };
+    this.chat = chat;
+    this.log('mode: incognito started');
+  }
+
+  private endIncognito(): void {
+    const inc = this.incognito;
+    if (!inc) return;
+    inc.chat.live?.controller.abort(new Error('incognito ended'));
+    this.runtime.releaseAgentSession(inc.chat.conversation);
+    this.chat = inc.saved;
+    this.incognito = undefined;
+    this.log('mode: incognito ended; its messages were discarded');
   }
 
   /** Later requests start from a fresh working context; the history stays stored. */
@@ -3038,7 +3075,7 @@ export class WebServer {
     if (!last || this.seen?.id === last.id || new Date(last.time).getTime() > now.getTime()) return;
     this.seen = { id: last.id, time: now.toISOString() };
     try {
-      writeFileAtomic(path.join(this.conversation.dir!, 'web-seen.json'), `${JSON.stringify(this.seen)}\n`);
+      if (this.conversation.dir) writeFileAtomic(path.join(this.conversation.dir, 'web-seen.json'), `${JSON.stringify(this.seen)}\n`);
     } catch {
       // kept in memory for this run
     }
