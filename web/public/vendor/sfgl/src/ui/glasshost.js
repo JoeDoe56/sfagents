@@ -43,14 +43,34 @@ export function createGlassHost(options) {
   const clip = options.clip ?? null;
   const adopted = new Set();
 
+  /**
+   * The glass layer an element draws on: `data-glass-layer` on it or its
+   * nearest ancestor inside the host (default 0). Higher layers draw after
+   * lower ones and refract them, so chrome marked 1 (a sheet's header
+   * buttons) bends the glass tiles scrolling under it, not just the page.
+   */
+  function layerOf(node) {
+    const marked = node.closest?.('[data-glass-layer]');
+    if (!marked || !options.host.contains(marked)) return 0;
+    const n = Number(marked.dataset.glassLayer);
+    return Number.isFinite(n) ? n : 0;
+  }
+
   function lensOptions(node) {
     const out = {};
     const tint = tintOf(node.dataset.tint);
     if (tint) out.tint = tint;
     if (clip) out.clip = clip;
+    const base = layerOf(node);
+    if (base) out.layer = base;
     // A component can tune its own lens (the tab pill's refraction follows how far it is lifted).
     const own = node.sfLens?.();
     if (own) Object.assign(out, own);
+    // A component's own layer is relative to where it sits (the tab pill on its track's layer).
+    if (own && own.layer !== undefined && base) {
+      const rel = own.layer;
+      out.layer = typeof rel === 'function' ? (...a) => base + Number(rel(...a) || 0) : base + Number(rel || 0);
+    }
     return out;
   }
 

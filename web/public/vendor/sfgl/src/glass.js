@@ -36,6 +36,8 @@ const NEUTRAL_LIGHT = Object.freeze({x: -0.16, y: -0.22, intensity: 0.22, source
  * @property {{window?: Window, document?: Document}} [env]
  */
 
+let glassCount = 0;
+
 export class Glass {
   /** @param {GlassOptions} options */
   constructor(options = {}) {
@@ -93,7 +95,10 @@ export class Glass {
       win.visualViewport.addEventListener('resize', this._onViewport, {passive: true});
       win.visualViewport.addEventListener('scroll', this._onViewport, {passive: true});
     }
-    this.scheduler.register('sfgl', (frame) => this.frame(frame), {phase: 'render'});
+    // A key of its own: several glasses may share one scheduler (a sheet's
+    // inner glass runs in its layer's frames, so both draw the same position).
+    this._taskKey = 'sfgl-' + (++glassCount);
+    this.scheduler.register(this._taskKey, (frame) => this.frame(frame), {phase: 'render'});
     this.requestRender();
   }
 
@@ -379,7 +384,7 @@ export class Glass {
 
   destroy() {
     this.surfaces.slice().forEach((s) => s.destroy());
-    if (this.scheduler.unregister) this.scheduler.unregister('sfgl');
+    if (this.scheduler.unregister) this.scheduler.unregister(this._taskKey);
     this.env.document.removeEventListener('scroll', this._onScroll, {capture: true});
     this.env.window.removeEventListener('resize', this._onResize);
     if (this.env.window.visualViewport) {

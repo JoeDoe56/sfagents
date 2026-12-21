@@ -32,9 +32,14 @@ function transparent(color) {
   return !color || color === 'transparent' || /rgba\([^)]*,\s*0\)$/.test(color);
 }
 
-export function createDomGlass({ host, scroller, quality, units = UNITS, background: bg = '#1c1c1e', edges = () => [], skip = (n) => n.hasAttribute('data-sf-nopaint') }) {
-  const glass = createGlass({ quality: quality || 'auto' });
+export function createDomGlass({ host, scroller, quality, scheduler, units = UNITS, background: bg = '#1c1c1e', edges = () => [], skip = (n) => n.hasAttribute('data-sf-nopaint') }) {
+  const glass = createGlass({ quality: quality || 'auto', ...(scheduler ? { scheduler } : {}) });
   const surface = glass.surface({ host, z: 3 });
+  // Glass inside a scroller of its own (a sheet's body: tiles, sliders) draws
+  // on a canvas inside that scroller, so it scrolls with its elements on the
+  // compositor instead of trailing them by a frame or more.
+  const scrollSurface = scroller && scroller !== host ? glass.surface({ host: scroller, bounds: 'scroll', z: 2 }) : null;
+  const surfaceFor = (el) => (scrollSurface && scroller.contains(el) ? scrollSurface : surface);
   const unregister = registerGlass(glass);
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { alpha: false });
@@ -173,6 +178,17 @@ export function createDomGlass({ host, scroller, quality, units = UNITS, backgro
     return out;
   }
 
+  /** Shown at all: not display:none, visibility:hidden or opacity 0 (itself or an ancestor). */
+  const visible = (node) => {
+    if (typeof node.checkVisibility === 'function') return node.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    for (let n = node; n && n !== document.documentElement; n = n.parentElement) {
+      const st = getComputedStyle(n);
+      if (st.display === 'none' || st.opacity === '0') return false;
+      if (n === node && st.visibility === 'hidden') return false;
+    }
+    return true;
+  };
+
   const ownText = (node) => {
     for (const c of node.childNodes) if (c.nodeType === Node.TEXT_NODE && c.nodeValue.trim()) return true;
     return false;
@@ -182,9 +198,14 @@ export function createDomGlass({ host, scroller, quality, units = UNITS, backgro
   function collect(top, bottom, out) {
     const visit = (node) => {
       for (const child of childrenIn(node, top, bottom)) {
-        if (child.hidden || skip(child)) continue;
+        if (child.hidden || skip(child) || child.hasAttribute('data-sf-surface')) continue;
         const r = child.getBoundingClientRect();
         if (!r.height || r.bottom < top || r.top > bottom) continue;
+        // Invisible to the eye means invisible to the glass: a closed list kept
+        // laid out with opacity 0 or visibility hidden (the chat's section rail)
+        // was painted as its pill backgrounds without their (hidden) text, and the
+        // glass showed black pills where nothing could be seen.
+        if (!visible(child)) continue;
         // A symbol is a mask over its background colour: draw the glyph, never the box.
         if (child.classList.contains('sf-symbol')) {
           const style = getComputedStyle(child);
@@ -318,7 +339,10 @@ export function createDomGlass({ host, scroller, quality, units = UNITS, backgro
     glass.requestRender();
   }
 
-  const mo = new MutationObserver(schedule);
+  // The scrolling canvas moves on every scroll; that is not a change to paint.
+  const mo = new MutationObserver((records) => {
+    if (records.some((r) => !(r.target instanceof Element && r.target.hasAttribute('data-sf-surface')))) schedule();
+  });
   mo.observe(scroller, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'src', 'hidden', 'style'] });
   scroller.addEventListener('load', schedule, true);
   scroller.addEventListener('input', schedule, true);
@@ -341,9 +365,11 @@ export function createDomGlass({ host, scroller, quality, units = UNITS, backgro
   return {
     glass,
     surface,
-    lens: (el, kind = 'control', extra = {}) => surface.lens(el, { ...materials()[kind], ...extra }),
+    lens: (el, kind = 'control', extra = {}) => surfaceFor(el).lens(el, { ...materials()[kind], ...extra }),
     group: (name, els, kind = 'control', extra = {}) => {
-      surface.syncGroup(name, els, { ...materials()[kind], ...extra });
+      const list = [...(els || [])].filter(Boolean);
+      surface.syncGroup(name, list.filter((el) => surfaceFor(el) === surface), { ...materials()[kind], ...extra });
+      scrollSurface?.syncGroup(name, list.filter((el) => surfaceFor(el) === scrollSurface), { ...materials()[kind], ...extra });
       glass.invalidate(true);
     },
     /** The rects (viewport px) of the chrome the backdrop must cover. */
@@ -355,7 +381,7 @@ export function createDomGlass({ host, scroller, quality, units = UNITS, backgro
       background = color;
       schedule();
     },
-    lensOf: (el) => surface.lenses.find((l) => l.el === el) ?? null,
+    lensOf: (el) => surfaceFor(el).lenses.find((l) => l.el === el) ?? null,
     repaint: schedule,
     setEdges(fn) {
       edges = fn;

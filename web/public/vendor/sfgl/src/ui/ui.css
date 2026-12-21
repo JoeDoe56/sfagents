@@ -315,7 +315,7 @@ button.sf-row, .sf-row.tappable { cursor: pointer; }
   min-width: 0;
   height: 48px;
   padding: 4px;
-  border-radius: 24px;
+  border-radius: 999px; /* a capsule, like the pill: their corners stay concentric at any height */
   background: var(--sf-fill-2);
   box-shadow: 0 0 0 0.5px var(--sf-hairline);
   font-family: var(--sf-font);
@@ -324,7 +324,7 @@ button.sf-row, .sf-row.tappable { cursor: pointer; }
   -webkit-user-select: none;
   cursor: pointer;
 }
-.sf-tabs.bar { height: 61px; padding: 5px; border-radius: 31px; }
+.sf-tabs.bar { height: 61px; padding: 5px; }
 .sf-tabs.has-glass { background: transparent; box-shadow: none; }
 /* The track turns white as the pill lifts. */
 .sf-tabs:not(.has-glass)::before {
@@ -463,6 +463,15 @@ button.sf-row, .sf-row.tappable { cursor: pointer; }
 .sf-sheet-body::-webkit-scrollbar { display: none; }
 .sf-sheet-body.locked { overflow: hidden; touch-action: none; }
 .sf-sheet-edge { position: absolute; left: 0; right: 0; z-index: 2; pointer-events: none; background: linear-gradient(to bottom, var(--sf-sheet) 0%, color-mix(in srgb, var(--sf-sheet) 85%, transparent) 50%, transparent 100%); }
+/* Progressive blur under a sheet's header. --sf-sheet-edge-blur is the strongest step (px). */
+.sf-sheet-blur { position: absolute; left: 0; right: 0; top: 0; z-index: 2; pointer-events: none; --sf-sheet-edge-blur: 20px; }
+.sf-sheet-blur > i {
+  position: absolute; inset: 0;
+  --sf-blur-px: calc(var(--sf-sheet-edge-blur) / pow(2, calc(4 - var(--sf-blur-step))));
+  -webkit-backdrop-filter: blur(var(--sf-blur-px)); backdrop-filter: blur(var(--sf-blur-px));
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(40% - var(--sf-blur-step) * 8%), transparent calc(100% - var(--sf-blur-step) * 14%));
+  mask-image: linear-gradient(to bottom, #000 calc(40% - var(--sf-blur-step) * 8%), transparent calc(100% - var(--sf-blur-step) * 14%));
+}
 .sf-sheet-head, .sf-sheet-foot { position: absolute; left: 0; right: 0; z-index: 4; padding: 0 16px; box-sizing: border-box; }
 .sf-sheet-foot { bottom: 0; }
 .sf-sheet-title { text-align: center; font: 600 17px/22px var(--sf-font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: grid; align-content: center; height: 100%; padding: 0 8px; }

@@ -110,15 +110,35 @@ export function createTabs(o) {
   // ------------------------------------------------------------ geometry
 
   const indexOf = (id) => tabs.findIndex((t) => t.item.id === id);
-  const inset = () => (variant === 'bar' ? 5 : 4);
   const extra = () => (variant === 'bar' ? 14 : 0); // the bar's pill is wider than its cell
+  // The track's padding is the one gap between pill and track, on every side:
+  // read from the CSS (never a second constant), so the two cannot drift apart.
+  let pad = {top: 4, right: 4, bottom: 4, left: 4};
+  function readPad() {
+    const s = getComputedStyle(root);
+    pad = {top: parseFloat(s.paddingTop) || 0, right: parseFloat(s.paddingRight) || 0, bottom: parseFloat(s.paddingBottom) || 0, left: parseFloat(s.paddingLeft) || 0};
+  }
+  /** Rounds to the device pixel grid, so edges land on the same pixels as the track's. */
+  const snap = (v) => {
+    const d = window.devicePixelRatio || 1;
+    return Math.round(v * d) / d;
+  };
 
-  /** An item's slot: centre and width of the pill when resting on it. */
+  /**
+   * An item's slot: centre and width of the pill when resting on it. The pill
+   * covers its cell (the bar's a little wider) but never leaves the track's
+   * padding box, so the first and last pills sit exactly `padding` from the
+   * track's edges, as they do at the top and bottom.
+   */
   function slot(i) {
     const n = tabs[Math.max(0, Math.min(tabs.length - 1, i))]?.node;
     if (!n) return {cx: 0, w: 0};
-    const w = n.offsetWidth - (variant === 'bar' ? 0 : inset() * 2) + extra();
-    return {cx: n.offsetLeft + n.offsetWidth / 2, w: Math.max(24, w)};
+    const half = extra() / 2;
+    const left = Math.max(pad.left, n.offsetLeft - half);
+    const right = Math.min(root.clientWidth - pad.right, n.offsetLeft + n.offsetWidth + half);
+    const l = snap(left);
+    const w = Math.max(24, snap(right) - l);
+    return {cx: l + w / 2, w};
   }
 
   const state = {
@@ -147,8 +167,8 @@ export function createTabs(o) {
     const w = state.w.x * (1 + widen);
     thumb.style.left = `${state.cx.x - w / 2}px`;
     thumb.style.width = `${w}px`;
-    thumb.style.top = `${inset()}px`;
-    thumb.style.bottom = `${inset()}px`;
+    thumb.style.top = `${pad.top}px`;
+    thumb.style.bottom = `${pad.bottom}px`;
     const p = pose(thumb);
     p.press = pillScale(lift);
     p.commit();
@@ -390,9 +410,11 @@ export function createTabs(o) {
     tintColor = getComputedStyle(root).getPropertyValue('--sf-tab-tint').trim() || getComputedStyle(root).getPropertyValue('--sf-blue').trim() || '#007aff';
   }
 
+  readPad();
   build();
   readTint();
   new ResizeObserver(() => {
+    readPad();
     place(false);
     readTint();
   }).observe(root);
@@ -416,7 +438,10 @@ export function createTabs(o) {
       place(false);
     },
     /** Moves the pill to wherever the selected item is now (call after a layout change). */
-    relayout: () => place(false),
+    relayout: () => {
+      readPad();
+      place(false);
+    },
     destroy() {
       cancelAnimationFrame(state.raf);
       underlay.destroy?.();

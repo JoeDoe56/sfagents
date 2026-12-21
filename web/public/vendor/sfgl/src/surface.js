@@ -19,7 +19,8 @@ const LAYER_MARGIN = 64;
 export class Surface {
   /**
    * @param {import('./glass.js').Glass} glass
-   * @param {{host?: HTMLElement, z?: number|string, bounds?: 'viewport'|'host', className?: string, attributes?: Record<string,string>}} options
+   * @param {{host?: HTMLElement, z?: number|string, bounds?: 'viewport'|'host'|'scroll', className?: string, attributes?: Record<string,string>}} options
+   *   `bounds: 'scroll'`: the host is a scroller; the canvas sits inside it over its visible part
    */
   constructor(glass, options = {}) {
     this.glass = glass;
@@ -236,6 +237,21 @@ export class Surface {
       height = Math.max(1, r.height);
       this.canvas.style.left = '0px';
       this.canvas.style.top = '0px';
+    } else if (host && this.options.bounds === 'scroll') {
+      // Inside a scroller, over the part in view. The canvas is part of the
+      // scrolled content, so the compositor moves it with the content on
+      // every scroll frame, even before script hears of the scroll (iOS
+      // scrolls on another thread). On a canvas fixed to the sheet, glass in
+      // the content trailed it while scrolling.
+      width = Math.max(1, host.clientWidth);
+      height = Math.max(1, host.clientHeight);
+      const left = host.scrollLeft;
+      const top = host.scrollTop;
+      if (!this._scrolledTo || this._scrolledTo.left !== left || this._scrolledTo.top !== top) {
+        this._scrolledTo = {left, top};
+        this.canvas.style.left = left + 'px';
+        this.canvas.style.top = top + 'px';
+      }
     } else if (host) {
       // Cover the viewport from inside the host's stacking context.
       const r = host.getBoundingClientRect();
@@ -274,8 +290,18 @@ export class Surface {
   measure() {
     if (this.lost) return [];
     this._leaveCss();
-    if (this._placementDirty || !this.cssWidth) this._place();
+    // A scrolling canvas follows its scroller's position every frame.
+    if (this._placementDirty || !this.cssWidth || this.options.bounds === 'scroll') this._place();
     this._readOrigin();
+    // A viewport-sized canvas must sit at the viewport's origin. A host moved
+    // by a CSS transform (a layer following the keyboard) carries the canvas
+    // with it without any resize or layout event, and the backdrop, mapped to
+    // the canvas, then shifted by the transform: refraction showed what was
+    // that far away. Re-place it as soon as it drifts.
+    if (this.options.host && this.options.bounds !== 'host' && this.options.bounds !== 'scroll' && (Math.abs(this.origin.left) > 0.01 || Math.abs(this.origin.top) > 0.01)) {
+      this._place();
+      this._readOrigin();
+    }
     const drawable = [];
     this.lenses.forEach((lens) => { if (lens.measure(this.origin)) drawable.push(lens); });
     // Stable sort by layer: lower layers draw first.
@@ -305,6 +331,12 @@ export class Surface {
     let animating = false;
     this.clear();
     if (!this.backdrop.prepare(frame, {left: 0, top: 0, width: this.cssWidth, height: this.cssHeight}, tier)) { this.clearUnderlays(); return false; }
+    if (this.options.bounds === 'scroll' && !(this.backdrop.provider && this.backdrop.provider.rect)) {
+      // A backdrop without a rect of its own covers the viewport; this canvas
+      // only covers the scroller's visible part, so place it in our coordinates.
+      const win = this.glass.env.window;
+      this.backdrop.cssRect = {left: -this.origin.left, top: -this.origin.top, width: win.innerWidth || 1, height: win.innerHeight || 1};
+    }
     // The prepare pass draws into its own framebuffer and viewport.
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);

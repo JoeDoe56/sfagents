@@ -111,6 +111,7 @@ export function standardHeader(o = {}) {
     items.push({id: 'close', node: buttons.close.el, size: 44, height: 48});
   }
   for (const [i, n] of (o.leading ?? []).entries()) items.push({id: `lead${i}`, node: n, size: 44, height: 48});
+  const leadCount = items.length;
   const title = el('div', 'sf-sheet-title', o.title ?? '');
   items.push({id: 'title', node: title, size: 'fill', height: 48, glass: false});
   for (const [i, n] of (o.trailing ?? []).entries()) items.push({id: `trail${i}`, node: n, size: 44, height: 48});
@@ -119,6 +120,13 @@ export function standardHeader(o = {}) {
     buttons.confirm = createButton({symbol: c.symbol ?? 'checkmark', aria: c.aria ?? 'Done', size: 'large'});
     items.push({id: 'confirm', node: buttons.confirm.el, size: 44, height: 48});
   }
+  // The title is centred on the sheet, not on the space between the buttons:
+  // a close button with nothing on the right pushed it 26 px off centre.
+  // Empty slots balance the side with fewer buttons.
+  const trailCount = items.length - leadCount - 1;
+  const spacer = (id) => ({id, node: el('div', 'sf-sheet-spacer'), size: 44, height: 48, glass: false});
+  for (let i = trailCount; i < leadCount; i++) items.push(spacer(`spaceR${i}`));
+  for (let i = leadCount; i < trailCount; i++) items.unshift(spacer(`spaceL${i}`));
   return {layouts: {main: [items]}, layout: 'main', buttons, title};
 }
 
@@ -187,9 +195,23 @@ export function createSheet(o = {}) {
   const inner = el('div', 'sf-sheet-inner');
   const body = el('div', 'sf-sheet-body');
   const edgeFade = el('div', 'sf-sheet-edge');
+  // Progressive blur under the header: stacked backdrop blurs, each stronger
+  // one masked to a shorter band, so content blurs more the closer it gets
+  // to the header. Unlike the colour fade it also works while the sheet is
+  // still glass (the bar sheet at medium, where the fade is off).
+  const edgeBlur = el('div', 'sf-sheet-blur');
+  for (let i = 0; i < 5; i++) {
+    const step = el('i');
+    step.style.setProperty('--sf-blur-step', String(i));
+    edgeBlur.append(step);
+  }
   const headEl = el('div', 'sf-sheet-head');
   const footEl = el('div', 'sf-sheet-foot');
-  inner.append(body, edgeFade, headEl, footEl);
+  // The header and footer float over the body: their glass is a layer above
+  // the body's (tiles, sliders), so it refracts that glass as it scrolls under.
+  headEl.dataset.glassLayer = '1';
+  footEl.dataset.glassLayer = '1';
+  inner.append(body, edgeBlur, edgeFade, headEl, footEl);
   panel.append(inner, grab);
   root.append(scrim, panel);
   if (o.content) body.append(o.content);
@@ -363,6 +385,7 @@ export function createSheet(o = {}) {
     const bodyIn = isBar ? smooth(0.08, 0.6, t) : contentIn;
     body.style.opacity = String(bodyIn);
     edgeFade.style.opacity = String(bodyIn * opaque);
+    edgeBlur.style.opacity = String(bodyIn);
     body.style.visibility = bodyIn < 0.02 ? 'hidden' : 'visible';
     // Where the header and footer are (viewport px), from what was just
     // written, so the glass bands need no layout read.
@@ -376,6 +399,7 @@ export function createSheet(o = {}) {
     }
     edgeFade.style.top = '0px';
     edgeFade.style.height = `${bodyTop + 18}px`;
+    edgeBlur.style.height = `${bodyTop + 24}px`;
     // The attached bar sheet's field keeps room for the handle.
     grab.style.opacity = String(showHandle ? (isBar ? 1 : smooth(0.4, 0.9, t)) : 0);
     // The page dims as a modal sheet rises.
@@ -529,6 +553,11 @@ export function createSheet(o = {}) {
         return [{from: edge === 'bottom' ? 'top' : 'bottom', top: r.top, height: r.height, opacity: body.scrollTop > 2 ? 1 : 0, stops: [[0, 1], [0.5, 0.85], [1, 0]]}];
       },
       clip: null,
+      // The glass inside the sheet (sliders, tiles, buttons) runs in the same
+      // frames as the sheet's motion and its layer's glass. On a scheduler of
+      // its own it measured the sheet in a separate animation frame and
+      // trailed it by one while the sheet moved.
+      scheduler: layer.host?.glass?.glass?.scheduler,
     });
     // The sheet's own glass: it bends the page behind it.
     // The lens stays at full strength until the fill has fully covered it.
