@@ -644,6 +644,8 @@ export class WebServer {
       confirm: (request, signal) => this.confirm(request, signal),
       ui: options.ui ?? new UiService(new StartLux({ log: (line) => this.log(`ui: ${line}`), prepareGpu: () => this.dictation.reserveUiGpu(5000), releaseGpu: () => this.dictation.reserveUiGpu(0) })),
       pullRequests: () => this.appSettings.get<boolean>('agents.pullRequests'),
+      // The model reads the local date and time with its context and plan usage.
+      dateNote: true,
       fullControlMinutes: () => this.appSettings.get<number>('agents.fullControlMinutes'),
       onFullControlChange: (status) => this.broadcast('full-control', { status }),
       // sfa-view transcript uses the dictation model, once it is installed (never downloads it unasked).

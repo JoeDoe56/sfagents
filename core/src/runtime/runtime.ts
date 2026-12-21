@@ -96,6 +96,20 @@ export function withStepContext(messages: readonly ChatMessage[], system: string
   return out;
 }
 
+/** The local date and time, as the model reads it ("Now: Monday, 21 December 2026, 07:05 (UTC+01:00)"). */
+export function nowLine(now: Date = new Date()): string {
+  const date = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const off = -now.getTimezoneOffset();
+  const zone = `UTC${off < 0 ? '-' : '+'}${String(Math.floor(Math.abs(off) / 60)).padStart(2, '0')}:${String(Math.abs(off) % 60).padStart(2, '0')}`;
+  return `Now: ${date}, ${time} (${zone})`;
+}
+
+/** The note on each request: the date and time, then the context and plan usage when known. */
+export function requestNote(usage: string | undefined, now: Date = new Date()): string {
+  return usage ? `${nowLine(now)} · ${usage}` : nowLine(now);
+}
+
 /** Appends text to the newest message of a request (a copy; the history is left as it is). */
 export function appendToLast(messages: readonly ChatMessage[], text: string | undefined): ChatMessage[] {
   const out = [...messages];
@@ -112,6 +126,8 @@ export interface RuntimeOptions {
   fullControl?: FullControlManager;
   ui?: UiService;
   pullRequests?: () => boolean;
+  /** Adds the local date and time to the note on each model request (every agent of this runtime). */
+  dateNote?: boolean;
   fullControlMinutes?: () => number;
   onFullControlChange?: (status: import('./full-control.js').FullControlStatus | null) => void;
   tree: AgentTree;
@@ -299,6 +315,8 @@ export class AgentRuntime implements AgentMessenger {
   readonly fullControl: FullControlManager;
   readonly ui: UiService;
   private readonly pullRequests: () => boolean;
+  /** The date and time ride on each request's note (RuntimeOptions.dateNote). */
+  private readonly dateNote: boolean;
 
   /** Detailed lines about model requests and usage. */
   readonly log: (line: string) => void;
@@ -308,6 +326,7 @@ export class AgentRuntime implements AgentMessenger {
     this.tree = options.tree;
     this.ui = options.ui ?? new UiService();
     this.pullRequests = options.pullRequests ?? (() => new AppSettings().get<boolean>('agents.pullRequests'));
+    this.dateNote = options.dateNote ?? false;
     let warmControl: AbortController | undefined;
     let releaseWarm: (() => void) | undefined;
     this.fullControl = options.fullControl ?? new FullControlManager({ ...(options.confirm ? { confirm: options.confirm } : {}), minutes: options.fullControlMinutes ?? (() => new AppSettings().get<number>('agents.fullControlMinutes')), journal: new RollbackJournal(undefined, [options.tree.agentsDir, options.tree.promptsDir, path.join(options.tree.dataDir, STATE_DIR_NAME), ...options.tree.secretFiles, ...options.tree.protectedFiles, ...(options.conversation?.protectedPaths() ?? []), sfagentsHome()]), onChange: (status) => {
@@ -772,7 +791,8 @@ export class AgentRuntime implements AgentMessenger {
       const step = this.fullControl.holds(link) ? this.fullControl.context(link) : undefined;
       const baseMessages = withStepContext(messages, networkNote(), step);
       // The usage line rides on the newest message of this request only: it is never stored in the run's history.
-      const requestMessages = appendToLast(baseMessages, params.usageNote?.());
+      const usageNow = params.usageNote?.();
+      const requestMessages = appendToLast(baseMessages, this.dateNote ? requestNote(usageNow) : usageNow);
       // The step note stays in the run's history as sent: a message that
       // changed after it was sent would break the provider's prompt cache
       // from that message on, for every later request of the run.

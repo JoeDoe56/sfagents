@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendToLast, AgentRuntime, ConversationService, loadAgentTree, type ChatMessage } from '@sfagents/core';
+import { appendToLast, requestNote, AgentRuntime, ConversationService, loadAgentTree, type ChatMessage } from '@sfagents/core';
 import path from 'node:path';
 import { baseAgent, makeTempDir, scriptedFactory, writeAgent } from './helpers.js';
 
@@ -35,6 +35,32 @@ describe('usage line placement', () => {
     assert.equal(out[1]?.content, 'first');
     assert.equal(out[2]?.content, 'answer');
     assert.equal(history.at(-1)?.content, 'second');
+  });
+
+  test('with dateNote the request note starts with the local date and time; without it there is none', async () => {
+    const dir = makeTempDir();
+    writeAgent(dir, baseAgent('main'));
+    const t = loadAgentTree(path.join(dir, 'agent.json'));
+    for (const dateNote of [true, false]) {
+      const conv = ConversationService.memory(t.configDir);
+      const { factory, providers } = scriptedFactory(() => ({ text: 'ok' }));
+      const runtime = new AgentRuntime({ tree: t, providerFactory: factory, conversation: conv, dateNote });
+      const session = runtime.createSession();
+      session.usageNote = () => 'Context 1k of 200k (1%)';
+      await session.run('first');
+      await session.run('second');
+      const reqs = providers.get('main')!.requests;
+      const last = String((reqs.at(-1)!.messages as ChatMessage[]).at(-1)!.content);
+      if (dateNote) assert.match(last, /Now: \w+day, \d{1,2} \w+ \d{4}, \d{2}:\d{2} \(UTC[+-]\d{2}:\d{2}\) · Context 1k of 200k \(1%\)$/);
+      else assert.doesNotMatch(last, /Now:/);
+      assert.ok(!JSON.stringify(conv.state).includes('Now: '));
+      await runtime.dispose();
+    }
+  });
+
+  test('requestNote without usage is the date line alone', () => {
+    const d = new Date(2026, 11, 21, 7, 5);
+    assert.match(requestNote(undefined, d), /^Now: Monday, 21 December 2026, 07:05 \(UTC[+-]\d{2}:\d{2}\)$/);
   });
 
   test('no text, or a single message, leaves the messages as they are', () => {
