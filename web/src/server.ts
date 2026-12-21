@@ -1494,6 +1494,8 @@ export class WebServer {
         if (parts[1] === 'handshake') {
           const body = await readJson(req);
           const dest = body && typeof body === 'object' && 'dest' in body ? await this.files.uploadFolder((body as { dest: unknown }).dest) : undefined;
+          // Incognito keeps nothing on disk: message attachments (uploads without a folder) are refused while it is on.
+          if (!dest && this.incognito) throw new HttpError(409, 'Attachments are off in incognito: nothing from it is kept on disk.');
           return sendJson(res, 200, await this.up2k.handshake(body, dest));
         }
         if (parts[1] === 'chunk') {

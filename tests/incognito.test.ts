@@ -56,6 +56,8 @@ describe('incognito', () => {
       assert.equal((await post('/api/messages', { text: 'SECRET-incognito-words' })).status, 202);
       await waitFor('reply-1');
       assert.doesNotMatch(seen.at(-1)!, /kept-message/, 'the model saw nothing of the conversation');
+      const upload = await post('/api/up2k/handshake', { name: 'secret.txt', size: 3, mime: 'text/plain', hashes: ['x'.repeat(44)] });
+      assert.equal(upload.status, 409, 'attachments are refused in incognito');
       await new Promise((r) => setTimeout(r, 200));
 
       const ended = await (await post('/api/mode', { action: 'end', resolution: 'keep' })).json() as { mode: unknown };
