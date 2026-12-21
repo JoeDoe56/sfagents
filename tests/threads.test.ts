@@ -126,6 +126,44 @@ describe('agents messaging each other in threads', () => {
     assert.deepEqual(turns, ['user:(Your thread so far. You wrote first.)', 'assistant:Remember 42.', 'user:Noted.', 'assistant:What number?', 'user:It was 42.\n\nWhich number did you give me?']);
   });
 
+  test('a thread records who started it and the thread that agent was working in', async () => {
+    const { tree, conversation } = project({ main: { agents: ['1-worker.json'] }, worker: { agents: ['1-other.json'] }, other: {} });
+    const script: Script = (req, _n, agent) => {
+      if (agent === 'main') return hasToolResult(req) ? { text: 'done' } : { toolCalls: [{ name: 'message', args: { to: 'worker', text: 'go', wait: true } }] };
+      if (agent === 'worker') return hasToolResult(req) ? { text: 'worker done' } : { toolCalls: [{ name: 'message', args: { to: 'other', text: 'sub', wait: true } }] };
+      return { text: 'other done' };
+    };
+    const { runtime } = start(tree, script, conversation);
+    await runtime.createSession().run('start');
+    const byKey = new Map(runtime.threads.list().map((t) => [t.key, t]));
+    assert.equal(byKey.get('main--worker')?.writer, 'main');
+    assert.equal(byKey.get('main--worker')?.parent, undefined);
+    assert.equal(byKey.get('other--worker')?.writer, 'worker');
+    assert.equal(byKey.get('other--worker')?.parent, 'main--worker');
+  });
+
+  test('stopThread stops the agent working in that thread', async () => {
+    const { tree, conversation } = project({ main: { agents: ['1-worker.json'] }, worker: {} });
+    const script: Script = (req, _n, agent) => {
+      if (agent === 'main') return hasToolResult(req) ? { text: 'main done' } : { toolCalls: [{ name: 'message', args: { to: 'worker', text: 'slow', wait: true } }] };
+      return { text: 'too late', delayMs: 10_000 };
+    };
+    const { runtime } = start(tree, script, conversation);
+    assert.equal(runtime.stopThread('main--worker'), false, 'nothing runs there yet');
+    const t0 = Date.now();
+    const done = runtime.createSession().run('start');
+    let stopped = false;
+    for (let i = 0; i < 50 && !stopped; i++) {
+      await new Promise((r) => setTimeout(r, 40));
+      stopped = runtime.stopThread('main--worker');
+    }
+    assert.ok(stopped, 'the worker run was found and stopped');
+    const result = await done;
+    assert.ok(Date.now() - t0 < 5000, 'it did not wait for the slow reply');
+    assert.equal(result.text, 'main done');
+    assert.equal(runtime.stopThread('main--worker'), false, 'nothing runs there afterwards');
+  });
+
   test('several messages in one turn run in parallel, across agents and threads', async () => {
     const { tree, conversation } = project({ main: { agents: ['2-worker.json', '1-other.json'] }, worker: {}, other: {} });
     let running = 0;
