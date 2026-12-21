@@ -307,13 +307,15 @@ describe('sections: the message tool', () => {
       return (tools.find((t) => t.name === 'message')!.parameters as { properties: { action: { enum: string[] } } }).properties.action.enum;
     };
     assert.deepEqual(actionsOf('reader'), ['send', 'react', 'wait', 'search', 'history', 'output', 'thread', 'sections']);
-    assert.deepEqual(actionsOf('blind'), ['send', 'react', 'wait', 'output', 'thread']);
+    // Search is offered to every agent with threads, but a blind agent only searches its own threads with other agents.
+    assert.deepEqual(actionsOf('blind'), ['send', 'react', 'wait', 'search', 'output', 'thread']);
     const readerReq = providers.get('reader')!.requests[1]!.messages as ChatMessage[];
     const toolOut = readerReq.filter((m) => m.role === 'tool').map((m) => (m as { content: string }).content);
     assert.match(toolOut[0]!, /OSPREY/);
     assert.match(toolOut[1]!, /params\/op must be equal to one of the allowed values/);
     const blindReq = providers.get('blind')!.requests[1]!.messages as ChatMessage[];
-    assert.match((blindReq.at(-1) as { content: string }).content, /params\/action must be equal to one of the allowed values/);
+    const blindOut = (blindReq.at(-1) as { content: string }).content;
+    assert.doesNotMatch(blindOut, /OSPREY/);
     assert.equal(conversation.state.sections.size, 0);
     assert.equal(searchConversation(conversation.state, 'find the codename').hits.filter((h) => h.role === 'user').length, 0);
     await runtime.dispose();
@@ -349,7 +351,7 @@ describe('sections: CLI inspection', () => {
     const unassigned = await runCli(['conversation', 'show', 'unassigned'], { cwd: dir });
     assert.match(unassigned.stdout, /genmaicha/);
     const search = await runCli(['conversation', 'search', 'genmaicha'], { cwd: dir });
-    assert.match(search.stdout, /1 message\(s\) match "genmaicha"[\s\S]*\(unassigned\)/);
+    assert.match(search.stdout, /1 message\(s\) match "genmaicha"[\s\S]*in unassigned/);
     const artifacts = await runCli(['conversation', 'artifacts'], { cwd: dir });
     assert.match(artifacts.stdout, /No artifacts/);
     assert.equal(readConversation(path.join(dir, '.sfagents', 'conversation.md')).state.sections.size, 1);

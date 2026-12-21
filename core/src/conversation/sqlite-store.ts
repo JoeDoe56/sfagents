@@ -136,7 +136,8 @@ function openDatabase(file: string): Database {
  */
 function loadVectors(db: Database & { enableLoadExtension?(on: boolean): void; loadExtension?(file: string): void }, log?: (line: string) => void): boolean {
   try {
-    const vec = createRequire(import.meta.url)('sqlite-vec') as { getLoadablePath(): string };
+    const require = createRequire(import.meta.url);
+    const vec = require(require.resolve('sqlite-vec')) as { getLoadablePath(): string };
     db.enableLoadExtension?.(true);
     db.loadExtension!(vec.getLoadablePath());
     db.enableLoadExtension?.(false);

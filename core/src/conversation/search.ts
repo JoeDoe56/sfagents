@@ -12,6 +12,7 @@
 
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import type { ConversationState } from './state.js';
 import type { ConversationDatabase, IndexHit } from './sqlite-store.js';
 import { excerptAround, ownerOfToolResult, searchConversation, sectionScope, SectionOperationError, UNASSIGNED, MAX_QUERY_CHARS, type SearchHit, type SearchResult } from './sections.js';
@@ -88,7 +89,9 @@ export class Embedder {
   private load(): Promise<Extractor | undefined> {
     this.loading ??= (async () => {
       try {
-        const tf = (await import(createRequire(import.meta.url).resolve('@huggingface/transformers'))) as {
+        // A file URL, not a path: import() of a bare Windows path (C:\...) fails.
+        const require = createRequire(import.meta.url);
+        const tf = (await import(pathToFileURL(require.resolve('@huggingface/transformers')).href)) as {
           pipeline(task: string, model: string, options: Record<string, unknown>): Promise<Extractor>;
           env: { cacheDir: string; allowLocalModels: boolean };
         };
