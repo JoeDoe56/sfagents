@@ -156,10 +156,10 @@ describe('the proxy SF Agents runs for agent containers', () => {
   });
 
   test('sfa-host reaches SF Agents at every level', async () => {
-    const r = await run('CONNECT sfa-host:1 HTTP/1.1\r\n\r\n{"argv":["sfa-web"]}\n', 'off');
+    const r = await run('CONNECT sfa-host:1 HTTP/1.1\r\n\r\n{"argv":["sfa-artifact"]}\n', 'off');
     assert.match(r.reply, /^HTTP\/1\.1 200/);
     assert.match(r.reply, /host reply/);
-    assert.equal(r.hostChannel(), '{"argv":["sfa-web"]}\n');
+    assert.equal(r.hostChannel(), '{"argv":["sfa-artifact"]}\n');
     assert.deepEqual(r.events, []);
   });
 });

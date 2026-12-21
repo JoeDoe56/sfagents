@@ -485,7 +485,7 @@ export function shellDescription(ctx: ToolContext): string {
 export class ShellTool extends BaseDeclarativeTool<ShellToolParams, ToolResult> {
   static readonly Name = ToolNames.SHELL;
 
-  /** SF Agents' commands this shell has (sfa-web, sfa-artifact, sfa-mcp). */
+  /** SF Agents' commands this shell has (sfa-artifact, sfa-mcp). */
   readonly commandNames: readonly string[];
 
   constructor(private readonly ctx: ToolContext) {

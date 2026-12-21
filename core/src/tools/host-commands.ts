@@ -32,23 +32,6 @@ export interface WebGrant {
 export const MAX_WEB_RESULT_BYTES = 1024 * 1024;
 export const WEB_REQUEST_TIMEOUT_MS = 90_000;
 
-export const WEB_USAGE = [
-  'Usage:',
-  '  sfa-web search [options] <query>              search results (JSON: organic link, title, description)',
-  '  sfa-web search [options] --each <q1> <q2>...  up to 5 searches at once, each query quoted (JSON array)',
-  '    --engine google|bing   default google',
-  '    --country <cc>         two-letter country code, e.g. us, de',
-  '    --time hour|day|week|month|year   recent results only (bing: day, week, year)',
-  '    --page <n>             results page from 0, 10 per page',
-  '  sfa-web markdown <url> [url...]   a page as Markdown',
-  '  sfa-web html <url> [url...]       a page as raw HTML',
-  '  sfa-web text <url> [url...]       a page as plain text (smallest)',
-  '  sfa-web ld_json <url> [url...]    a page\'s schema.org data (price, rating, author...)',
-  'One page prints as its content; up to 5 pages print as a JSON array of {url, title, format, content} or {url, error}.',
-  'Pages are fetched without running JavaScript: if one comes back empty or thin, load it with Playwright (headless Chromium) instead.',
-  'Each search and each page counts as one web request.',
-].join('\n');
-
 /** What one agent's commands may use in this run. */
 export interface HostCommands {
   networkLevel?: () => NetworkLevel;
