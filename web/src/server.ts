@@ -114,7 +114,7 @@ import type { LhmReader } from './lhm.js';
 import type { Privileges } from './privileges.js';
 import { runningVersion } from './version.js';
 import { ModelCatalog } from './model-catalog.js';
-import { Scheduler, ScheduleError, nextCronRun, parseCron, type ScheduleRow, WaitWatcher, getJob, containerToHostPath, type WaitRow } from '@sfagents/core';
+import { Scheduler, ScheduleError, nextCronRun, parseCron, type ScheduleRow, WaitWatcher, describeWait, getJob, containerToHostPath, type WaitRow } from '@sfagents/core';
 import { AgentSettingsStore, EFFORT_LEVELS, ModelWindows, parseEffort } from './agent-settings.js';
 import { describeApproval, describeCall, displayArtifact, displayAttachment, displayItems, displaySections, messageToUser, replyRoots, type DisplayApproval, type DisplayQuestion, type DisplayItem } from './display.js';
 import { switchNote, type SwitchSide } from './agent-switch.js';
@@ -836,13 +836,18 @@ export class WebServer {
     });
   }
 
+  /** The agent's registered waits, with the line the page shows ("Sleeping until …", "Waiting for …"). */
+  private waitsView(agent: string) {
+    return (this.waits?.list(agent) ?? []).map((w) => ({ id: w.id, kind: w.kind, target: w.target, firesAt: w.firesAt, note: w.note, label: `${w.kind === 'time' ? 'Sleeping' : 'Waiting'} ${describeWait(w)}` }));
+  }
+
   /** A wait fired: the agent wakes in its conversation with what happened and its note. */
   private wakeForWait(w: WaitRow, why: string): void {
     this.log(`wait ${w.id} for ${w.agent} fired: ${why}`);
     if (!this.runtime.tree.byId.has(w.agent)) return;
     const chat = this.chatFor(w.agent);
     this.deliver(chat, { id: `q${randomBytes(6).toString('hex')}`, time: new Date().toISOString(), text: `[wait ${w.id} fired: ${why}]${w.note ? ` Your note: ${w.note}` : ''}`, attachments: [], event: 'schedule' });
-    this.broadcastFor(chat, 'waits', { waits: this.waits?.list(chat.agent) ?? [] });
+    this.broadcastFor(chat, 'waits', { waits: this.waitsView(chat.agent) });
   }
 
   /**
@@ -2213,6 +2218,7 @@ export class WebServer {
       seen: this.seen,
       agentReactions: chatEffects(this.conversation.state).reactions,
       plan: this.planView(),
+      waits: this.waitsView(this.chat.agent),
       view: this.sharedView.get(),
       approvals: [...this.approvals.values()].map((a) => a.display),
       notices: [
@@ -3364,6 +3370,8 @@ export class WebServer {
       if ((result?.status ?? AgentTerminateMode.ERROR) === AgentTerminateMode.ERROR && isUsageLimitText(failure ? getErrorMessage(failure) : result?.error)) this.scheduleResume(chat);
       else this.cancelResume(chat.agent);
       this.refreshDiffs(0);
+      // A wait registered during the run shows as "Sleeping until …" once it ends.
+      this.broadcastFor(chat, 'waits', { waits: this.waitsView(chat.agent) });
       // OpenRouter credits move with every reply; the context figures now reflect real counts.
       this.refreshMeters(this.registry.find(this.agentInfo().account)?.kind === 'openrouter');
       // What arrived after the agent's last step starts the next reply.

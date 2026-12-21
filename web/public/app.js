@@ -540,7 +540,12 @@ function entries() {
     }
     pushWaiting();
     if (!state.approvals.length) push({ key: `typing:${state.live.id}`, type: 'typing', root });
-  } else pushWaiting();
+  } else {
+    pushWaiting();
+    // Not working, but a wait is registered: one line says what wakes the agent.
+    const w = (state.waits ?? [])[0];
+    if (w) push({ key: `sleep:${w.id}`, type: 'sleeping', text: (state.waits.length > 1 ? `${w.label} (+${state.waits.length - 1} more)` : w.label) });
+  }
   for (const a of state.approvals) push({ key: `approval:${a.id}`, type: 'approval', approval: a, decision: answered.get(a.id) });
   for (const n of state.notices) push({ key: `notice:${n.id}`, type: 'notice', text: n.text, level: n.level });
   const done = decorate(threaded(withReceipt(liveViews(out))));
@@ -799,6 +804,11 @@ function buildEntry(e) {
       el.addEventListener('click', () => openRunStatus(e.segments, el));
       break;
     }
+    case 'sleeping':
+      el = document.createElement('div');
+      el.className = 'activity run-status sleeping';
+      el.textContent = e.text;
+      break;
     case 'typing': {
       el = document.createElement('div');
       el.className = `msg in${e.first ? ' first' : ''} tail-room${e.threaded ? ' threaded' : ''}${e.threadEnd ? ' thread-end' : ''}`;
@@ -933,6 +943,8 @@ function baseSignature(e) {
       return `vq|${e.view}|${e.text}`;
     case 'runstatus':
       return `run|${e.run}|${e.segments.length}|${e.end || ''}`;
+    case 'sleeping':
+      return `sleeping|${e.text}`;
     case 'typing':
       return `typing|${e.first}|${e.threaded}|${e.threadEnd}`;
     case 'approval':
@@ -1443,6 +1455,7 @@ function applySnapshot(s) {
   showModePlaceholder();
   state.live = s.live;
   state.plan = s.plan ?? null;
+  state.waits = s.waits ?? [];
   state.approvals = s.approvals;
   if (s.read !== undefined) state.read = s.read;
   if (s.view) fileManager.applyView(s.view.files);
@@ -1675,6 +1688,10 @@ function listen() {
   });
   stream.addEventListener('files', () => fileManager.filesChanged());
   stream.addEventListener('view', (e) => fileManager.applyView(JSON.parse(e.data).files));
+  stream.addEventListener('waits', (e) => {
+    state.waits = JSON.parse(e.data).waits ?? [];
+    render();
+  });
   stream.addEventListener('usage', (e) => agentSheet?.setUsage?.(JSON.parse(e.data)));
   stream.addEventListener('usage-warning', (e) => {
     const w = JSON.parse(e.data);
