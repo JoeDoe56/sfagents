@@ -91,6 +91,8 @@ import {
   GitError,
   type WorkspaceInfo,
   parseMcpConfig,
+  PlanStore,
+  SqliteConversationStore,
 } from '@sfagents/core';
 import { ApiError, ProvidersApi } from './providers-api.js';
 import { pickNativeFolder } from './folder-dialog.js';
@@ -258,6 +260,8 @@ interface LiveSegment {
 
 interface LiveRun {
   id: string;
+  /** When the run started (ms since the epoch): the status line counts from it. */
+  since: number;
   controller: AbortController;
   segments: LiveSegment[];
   /** An inline reply's run: the first message of its reply thread. */
@@ -2069,6 +2073,14 @@ export class WebServer {
     return { ...usage, model: account.model, account: account.account, modelWindow: window, running: this.session.running };
   }
 
+  /** The active thread's plan (goal, steps, revision), if the conversation is in the database. */
+  private planView() {
+    const db = this.options.conversation.database;
+    const store = this.conversation.main;
+    if (!db || !(store instanceof SqliteConversationStore)) return undefined;
+    return new PlanStore(db).view(store.thread);
+  }
+
   private snapshot() {
     const { items, more } = displayItems(this.conversation.state, { hideRun: this.live ? this.conversation.activeRootRun : undefined });
     return {
@@ -2084,12 +2096,13 @@ export class WebServer {
       fullControl: this.runtime.fullControl.status(),
       sections: displaySections(this.conversation.state),
       mode: this.modeInfo(),
-      live: this.live ? { id: this.live.id, segments: this.live.segments, ...(this.live.replyTo ? { replyTo: this.live.replyTo } : {}) } : null,
+      live: this.live ? { id: this.live.id, since: this.live.since, segments: this.live.segments, ...(this.live.replyTo ? { replyTo: this.live.replyTo } : {}) } : null,
       reactions: this.reactions.all(),
       read: this.read,
       pending: this.displayPending(this.chat),
       seen: this.seen,
       agentReactions: chatEffects(this.conversation.state).reactions,
+      plan: this.planView(),
       view: this.sharedView.get(),
       approvals: [...this.approvals.values()].map((a) => a.display),
       notices: [
@@ -3046,7 +3059,7 @@ export class WebServer {
 
   private startRun(chat: AgentChat, p: PendingInput): string {
     const id = `w${randomBytes(6).toString('hex')}`;
-    const live: LiveRun = { id, controller: new AbortController(), segments: [], taken: [] };
+    const live: LiveRun = { id, since: Date.now(), controller: new AbortController(), segments: [], taken: [] };
     chat.live = live;
     const it = chat.session.send(p.text, {
       signal: live.controller.signal,

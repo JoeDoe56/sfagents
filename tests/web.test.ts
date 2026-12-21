@@ -795,6 +795,22 @@ describe('web server', () => {
     }
   });
 
+  test('the live run carries its start time, so the status line counts from it', async () => {
+    const s = await startServer(() => ({ text: 'slow', delayMs: 800 }));
+    try {
+      const before = Date.now();
+      assert.equal((await postJson(s.base, '/api/messages', { text: 'hi' })).status, 202);
+      await new Promise((r) => setTimeout(r, 200));
+      const state = JSON.parse((await request(s.base, '/api/state')).body.toString());
+      assert.ok(state.live, 'a run is live');
+      assert.ok(Number.isFinite(state.live.since), 'the live run has a numeric start time');
+      assert.ok(state.live.since >= before && state.live.since <= Date.now(), 'the start time is when the run started');
+      await s.server.idle();
+    } finally {
+      await s.stop();
+    }
+  });
+
   test('tool calls are described for people', () => {
     assert.equal(describeCall('read_file', JSON.stringify({ file_path: 'src/app.ts' })), 'Read src/app.ts');
     assert.equal(describeCall('shell', JSON.stringify({ command: 'npm test' })), 'Ran `npm test`');

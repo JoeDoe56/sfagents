@@ -97,6 +97,10 @@ export {
 export type { ConversationStore, HeaderInfo, OpenReport, StoreIO } from './conversation/store.js';
 export { ConversationDatabase, SqliteConversationStore, globalMessageId } from './conversation/sqlite-store.js';
 export type { ScheduleRow } from './conversation/sqlite-store.js';
+export { PlanStore, PlanError, PlanRevisionError, parsePlan, showPlan, allowedBeforePlan, CHECK_COMMAND } from './conversation/plans.js';
+export { statusReport } from './conversation/status.js';
+export type { StatusReport, StatusStep, StatusInput, AgentStateKind } from './conversation/status.js';
+export type { Plan, PlanStep, PlanView, StepState } from './conversation/plans.js';
 export { ConversationLock, ConversationLockedError, forceUnlock, readLock } from './conversation/lock.js';
 export type { LockInfo } from './conversation/lock.js';
 export {

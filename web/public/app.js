@@ -325,6 +325,58 @@ function applyMode(d) {
 }
 
 
+/** A run's status sheet: the run's steps as they are shown (the plan box comes with the plan data). */
+function openRunStatus(segments, from) {
+  openSheet({
+    title: 'Status',
+    from,
+    detents: ['medium', 'large'],
+    build: (ctx) => {
+      // The plan box: the goal, then the steps with their states; the check is the last step.
+      const plan = state.plan?.plan;
+      if (plan) {
+        const box = document.createElement('div');
+        box.className = 'plan-box';
+        const goal = document.createElement('p');
+        goal.className = 'plan-goal';
+        goal.textContent = plan.goal;
+        box.append(goal);
+        const mark = { todo: '○', doing: '◐', done: '●', skipped: '–' };
+        const walk = (steps, depth) => {
+          for (const s of steps) {
+            const row = document.createElement('div');
+            row.className = `plan-step ${s.state}`;
+            row.style.paddingLeft = `${depth * 14}px`;
+            row.textContent = `${mark[s.state] ?? '○'} ${s.title}${s.state === 'skipped' && s.reason ? ` (${s.reason})` : ''}`;
+            box.append(row);
+            if (s.notes) {
+              const n = document.createElement('div');
+              n.className = 'plan-notes';
+              n.style.paddingLeft = `${depth * 14 + 14}px`;
+              n.textContent = s.notes;
+              box.append(n);
+            }
+            if (s.steps) walk(s.steps, depth + 1);
+          }
+        };
+        walk(plan.steps, 0);
+        ctx.body.append(box);
+      }
+      for (const seg of segments) {
+        const line = document.createElement('div');
+        line.className = `activity ${seg.status || ''}`;
+        line.textContent = seg.text;
+        if (seg.id && !seg.hidden) {
+          line.classList.add('step');
+          line.addEventListener('click', () => openStep(seg.id, line));
+        }
+        ctx.body.append(line);
+      }
+      ctx.refresh();
+    },
+  });
+}
+
 /** One step of the agent's: the command (or call) in full and its output, in a window over the chat. */
 function openStep(id, from) {
   openSheet({
@@ -438,6 +490,10 @@ const msgEntry = (it, side) => ({
 function entries() {
   const out = [];
   let lastTime = 0;
+  // A run's steps fold into one status line at its first step; the steps stay in the status sheet.
+  const runSteps = new Map();
+  const seenRuns = new Set();
+  for (const it of state.items) if (it.kind === 'activity' && it.run) runSteps.set(it.run, [...(runSteps.get(it.run) ?? []), it]);
   const push = (e) => out.push(e);
   if (state.more) push({ key: 'more', type: 'more' });
   for (const it of state.items) {
@@ -448,7 +504,12 @@ function entries() {
     if (Number.isFinite(t) && (it.kind === 'user' || it.kind === 'assistant')) lastTime = t;
     if (it.kind === 'user') pushUser(push, msgEntry(it, 'out'));
     else if (it.kind === 'assistant') push(msgEntry(it, 'in'));
-    else if (it.kind === 'activity') pushActivity(push, it.id, it);
+    else if (it.kind === 'activity' && it.run) {
+      if (!seenRuns.has(it.run)) {
+        seenRuns.add(it.run);
+        push({ key: `run:${it.run}`, type: 'runstatus', run: it.run, since: Date.parse(it.runStart ?? it.time), end: it.runEnd ? Date.parse(it.runEnd) : null, segments: runSteps.get(it.run) ?? [] });
+      }
+    } else if (it.kind === 'activity') pushActivity(push, it.id, it);
     else if (it.kind === 'questions') push({ key: it.id, type: 'questions', questions: it.questions, answered: it.answered });
     else if (it.kind === 'mode') push({ key: it.id, type: 'modeline', op: it.op, mode: it.modeKind, resolution: it.resolution, text: modeLineText(it) });
     else push({ key: it.id, type: 'notice', text: it.text, level: /^Error/.test(it.text) ? 'error' : '' });
@@ -457,16 +518,20 @@ function entries() {
   // live run's steps so far, where they stay once the agent reads them.
   const pushWaiting = () => {
     for (const p of state.pending) pushUser(push, { ...msgEntry(p, 'out'), key: p.id });
-    for (const o of state.outbox) pushUser(push, { key: o.key, type: 'msg', side: 'out', text: o.text, root: o.root, view: o.view, pending: true });
+    // A message already waiting (pending) is not shown again from the outbox.
+    const waiting = new Set(state.pending.map((p) => p.text));
+    for (const o of state.outbox) if (!waiting.has(o.text)) pushUser(push, { key: o.key, type: 'msg', side: 'out', text: o.text, root: o.root, view: o.view, pending: true });
   };
   if (state.live) {
     const root = state.live.replyTo;
+    // The run's steps live in the status sheet; the thread shows one status line.
+    push({ key: `run:${state.live.id}`, type: 'runstatus', run: state.live.id, since: state.live.since, segments: state.live.segments.filter((seg) => seg.kind !== 'user' && seg.kind !== 'text') });
     const shown = new Set(liveTexts());
     for (const seg of state.live.segments) {
       if (seg.kind === 'user') pushUser(push, msgEntry(seg.item, 'out'));
       else if (seg.kind === 'text') {
         if (shown.has(seg)) push({ key: `live:${state.live.id}:${seg.id}`, ...liveMsgId(seg), type: 'msg', side: 'in', text: seg.text, rich: true, root: seg.replyTo ?? root });
-      } else pushActivity(push, `live:${state.live.id}:${seg.id}`, seg);
+      }
     }
     pushWaiting();
     if (!state.approvals.length) push({ key: `typing:${state.live.id}`, type: 'typing', root });
@@ -708,6 +773,27 @@ function buildEntry(e) {
       el.textContent = e.text;
       el.addEventListener('click', () => openReplies(e.root));
       break;
+    case 'runstatus': {
+      el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'activity link run-status';
+      const label = document.createElement('span');
+      const span = (ms) => {
+        const s = Math.max(0, Math.floor(ms / 1000));
+        return `${s >= 60 ? `${Math.floor(s / 60)}m ` : ''}${s % 60}s`;
+      };
+      const tick = () => {
+        label.textContent = e.end ? `Worked for ${span(e.end - e.since)}` : `Working for ${span(Date.now() - e.since)}`;
+      };
+      tick();
+      const timer = e.end ? null : setInterval(() => {
+        if (!el.isConnected) return clearInterval(timer);
+        tick();
+      }, 1000);
+      el.append(label);
+      el.addEventListener('click', () => openRunStatus(e.segments, el));
+      break;
+    }
     case 'typing': {
       el = document.createElement('div');
       el.className = `msg in${e.first ? ' first' : ''} tail-room${e.threaded ? ' threaded' : ''}${e.threadEnd ? ' thread-end' : ''}`;
@@ -815,6 +901,8 @@ function baseSignature(e) {
       return `art|${e.artifact.id}|${e.artifact.version ?? e.artifact.rev}|${e.artifact.title}`;
     case 'viewquote':
       return `vq|${e.view}|${e.text}`;
+    case 'runstatus':
+      return `run|${e.run}|${e.segments.length}|${e.end || ''}`;
     case 'typing':
       return `typing|${e.first}|${e.threaded}|${e.threadEnd}`;
     case 'approval':
@@ -1320,6 +1408,7 @@ function applySnapshot(s) {
   modes.set(state.mode);
   showModePlaceholder();
   state.live = s.live;
+  state.plan = s.plan ?? null;
   state.approvals = s.approvals;
   if (s.read !== undefined) state.read = s.read;
   if (s.view) fileManager.applyView(s.view.files);
@@ -1482,7 +1571,7 @@ function listen() {
   });
   stream.addEventListener('run_start', (e) => {
     const { run, replyTo } = JSON.parse(e.data);
-    state.live = { id: run, segments: [], ...(replyTo ? { replyTo } : {}) };
+    state.live = { id: run, segments: [], since: Date.now(), ...(replyTo ? { replyTo } : {}) };
     render();
     updateComposer();
   });
