@@ -111,9 +111,11 @@ describe('plan-first rule for whole command lines', () => {
       'sfa-msg memory show && sfa-msg search foo',
       'sfa-msg plan none --reason "Test task: write a > b" 2>&1; echo "exit=$?"',
       'sfa-msg plan show 2>/dev/null || true',
+      "cd /workspaces; printf '%s' '{}' | sfa-msg plan set 2>&1; echo \"exit=$?\"",
+      'sfa-msg --help 2>&1 | head -60; sfa-msg plan --help',
     ];
     for (const c of yes) assert.equal(commandAllowedBeforePlan(c).allowed, true, c);
-    const no = ['ls', 'sfa-msg plan show; ls', 'sfa-msg memory show | grep x', 'sfa-msg send user <<EOF\nhi\nEOF\nrm x', 'sfa-msg done', 'sfa-msg memory add', "printf 'hi' > /workspaces/x.txt", 'sfa-msg plan show > /workspaces/p.txt', 'echo hi > f'];
+    const no = ['ls', 'sfa-msg plan show; ls', 'sfa-msg memory show | grep x', 'sfa-msg send user <<EOF\nhi\nEOF\nrm x', 'sfa-msg done', 'sfa-msg memory add', "printf 'hi' > /workspaces/x.txt", 'sfa-msg plan show > /workspaces/p.txt', 'echo hi > f', 'cd /workspaces; ls', 'sfa-msg plan set --goal x; echo hi > /workspaces/hello.txt'];
     for (const c of no) assert.equal(commandAllowedBeforePlan(c).allowed, false, c);
   });
 });

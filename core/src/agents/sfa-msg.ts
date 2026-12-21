@@ -28,7 +28,7 @@ export const MSG_USAGE = [
   '  sfa-msg done [--verify "<command>"]                          finish the task; --verify runs the command (the plan\'s check) and refuses if it fails',
   '  sfa-msg memory show|add|edit|write [--revision <n>]          add/write: text on stdin; edit: {"old": "...", "new": "..."} on stdin',
   '  sfa-msg usage                                                context, account limits and spend',
-  '  sfa-msg schedule "<cron>" [--script]                         a note (or with --script, a script run in your container) on stdin; a script wakes you only when it prints',
+  '  sfa-msg schedule "<cron>" [--script|--note <text>]                       a note (or with --script, a script run in your container) on stdin; a script wakes you only when it prints',
   '  sfa-msg schedules | sfa-msg unschedule <id>',
   'Section choices: "keep", an existing ID such as "s3", or "new: <title>" / "new under <parent ID>: <title>".',
 ].join('\n');
@@ -70,6 +70,20 @@ async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin
       const sub = words[0];
       if (sub === 'show' || sub === undefined) return ok(x.plan.show());
       if (sub === 'set') {
+        // --goal and --steps (JSON list) work as well as the JSON on stdin.
+        const goal = str(flags, '--goal');
+        const stepsText = str(flags, '--steps');
+        if (!body && goal !== undefined) {
+          let steps: unknown = [];
+          if (stepsText !== undefined) {
+            try {
+              steps = JSON.parse(stepsText);
+            } catch {
+              return { ok: false, error: '--steps takes a JSON list: [{"title": "..."}, {"title": "Check", "command": "sfa-msg done --verify"}]' };
+            }
+          }
+          return ok(x.plan.set(JSON.stringify({ goal, steps }), rev));
+        }
         if (!body) return { ok: false, error: 'The plan comes on stdin as JSON: {"goal": "...", "steps": [{"title": "..."}, {"title": "Check", "command": "sfa-msg done --verify"}]}' };
         return ok(x.plan.set(body, rev));
       }
@@ -93,7 +107,7 @@ async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin
       if (!x.memory) return { ok: false, error: 'Memory is not available here (incognito neither reads nor writes it).' };
       const sub = words[0] ?? 'show';
       if (sub === 'show') return ok(x.memory.show());
-      if (sub === 'add') return ok(x.memory.add(body, rev));
+      if (sub === 'add') return ok(x.memory.add(body || words.slice(1).join(' '), rev));
       if (sub === 'write') {
         if (rev === undefined) return { ok: false, error: 'sfa-msg memory write needs --revision <n> (the one memory show printed).' };
         return ok(x.memory.write(stdin, rev));
@@ -116,8 +130,9 @@ async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin
     case 'schedule': {
       if (!x.schedules) return { ok: false, error: 'Scheduled tasks need the stored conversation; there is none here.' };
       if (words.length !== 1) return { ok: false, error: 'sfa-msg schedule "<cron, 5 fields>" [--script], with the note (or script) on stdin' };
-      if (!body) return { ok: false, error: `The ${flags.has('--script') ? 'script' : 'note'} comes on stdin.` };
-      return ok(x.schedules.add(words[0]!, flags.has('--script') ? 'script' : 'note', body));
+      const text = body || (str(flags, '--note') ?? '');
+      if (!text) return { ok: false, error: `The ${flags.has('--script') ? 'script' : 'note'} comes on stdin (or --note "<text>").` };
+      return ok(x.schedules.add(words[0]!, flags.has('--script') ? 'script' : 'note', text));
     }
     case 'schedules':
       if (!x.schedules) return { ok: false, error: 'Scheduled tasks need the stored conversation; there is none here.' };
@@ -132,7 +147,7 @@ async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin
 
 type Parsed = { ok: true; params: MessageParams } | { ok: false; error: string };
 
-const FLAGS_WITH_VALUE = new Set(['--reason', '--verify', '--section', '--summary', '--thread', '--timeout', '--reply-to', '--page', '--before', '--limit', '--title', '--parent', '--messages', '--merge', '--revision', '--grep']);
+const FLAGS_WITH_VALUE = new Set(['--reason', '--verify', '--goal', '--steps', '--note', '--section', '--summary', '--thread', '--timeout', '--reply-to', '--page', '--before', '--limit', '--title', '--parent', '--messages', '--merge', '--revision', '--grep']);
 const BOOLEAN_FLAGS = new Set(['--script', '--wait', '--no-wait', '--titles', '--no-current']);
 
 function split(args: readonly string[]): { words: string[]; flags: Map<string, string | true> } | string {

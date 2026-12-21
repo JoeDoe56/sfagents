@@ -39,6 +39,8 @@ describe('sfa-msg plan, memory, usage, schedules, done', () => {
       assert.ok(!noRev.ok && /--revision/.test(noRev.error));
       const bad = await s.run(['plan', 'set'], JSON.stringify({ goal: 'x', steps: [{ title: 'a' }] }));
       assert.ok(!bad.ok && /check/.test(bad.error));
+      const flags = await s.run(['plan', 'set', '--goal', 'By flags.', '--steps', JSON.stringify([{ title: 'Check', command: CHECK_COMMAND }])]);
+      assert.ok(flags.ok && /Goal: By flags\./.test(flags.text), JSON.stringify(flags));
       const none = await s.run(['plan', 'none', '--reason', 'a quick question']);
       assert.ok(none.ok);
       assert.match(((await s.run(['plan', 'show'])) as { text: string }).text, /No plan: a quick question/);
@@ -80,6 +82,10 @@ describe('sfa-msg plan, memory, usage, schedules, done', () => {
       assert.ok(add.ok && /Scheduled s_/.test(add.text), JSON.stringify(add));
       const id = /(s_[0-9a-f]+)/.exec(add.ok ? add.text : '')![1]!;
       assert.match(((await s.run(['schedules'])) as { text: string }).text, new RegExp(`${id}.*0 9 \\* \\* \\*.*note`));
+      const byFlag = await s.run(['schedule', '0 8 * * *', '--note', 'from a flag']);
+      assert.ok(byFlag.ok, JSON.stringify(byFlag));
+      await s.run(['unschedule', /(s_[0-9a-f]+)/.exec(byFlag.ok ? byFlag.text : '')![1]!]);
+      assert.ok((await s.run(['memory', 'add', 'Words', 'as', 'args.'])).ok);
       const badCron = await s.run(['schedule', 'nope'], 'x');
       assert.ok(!badCron.ok);
       assert.ok((await s.run(['unschedule', id])).ok);
@@ -112,6 +118,7 @@ describe('the plan gate on the shell', () => {
       const ctx = (tools.get('shell') as unknown as { ctx: { gate?: (c: string) => string | undefined; commands: { msg: MsgGrant } } }).ctx;
       assert.ok(ctx.gate, 'the gate is on');
       assert.match((tools.get('shell') as unknown as { description: string }).description, /sfa-msg/, 'the shell lists sfa-msg');
+      assert.match((tools.get('shell') as unknown as { description: string }).description, /Plan first/, 'the shell explains the plan rule');
       assert.match(ctx.gate!('ls')!, /plan/);
       assert.equal(ctx.gate!('sfa-msg plan none --reason "x"'), undefined);
       const signal = new AbortController().signal;

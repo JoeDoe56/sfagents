@@ -127,7 +127,7 @@ export function showPlan(view: PlanView): string {
 export function allowedBeforePlan(argv: readonly string[]): { allowed: true } | { allowed: false; reason: string } {
   const [program, sub, arg] = argv;
   const refuse = (why: string) => ({ allowed: false as const, reason: why });
-  const hint = 'Write the plan first: sfa-msg plan set, or sfa-msg plan none --reason "…".';
+  const hint = 'Nothing in this command ran. Write the plan first, in a command of its own: sfa-msg plan set (JSON on stdin), or sfa-msg plan none --reason "…".';
   if (program !== 'sfa-msg') return refuse(`Refused until the task has a plan. ${hint}`);
   if (sub === 'plan') return { allowed: true };
   if (sub === 'memory') return arg === 'show' ? { allowed: true } : refuse(`Only sfa-msg memory show is allowed until the task has a plan. ${hint}`);
@@ -159,10 +159,13 @@ export function commandAllowedBeforePlan(command: string): { allowed: true } | {
     // Harmless redirections: stderr into stdout, output thrown away.
     const part = raw.replace(/\d*>&\d/g, '').replace(/\d*>\s*\/dev\/null/g, '').trim();
     // Any other redirection (outside quotes) writes a file: not allowed before a plan.
-    if (/[<>]/.test(part.replace(/'[^']*'|"[^"]*"/g, ''))) return { allowed: false, reason: 'Refused until the task has a plan (this command writes or reads a file). Write the plan first: sfa-msg plan set, or sfa-msg plan none --reason "…".' };
+    if (/[<>]/.test(part.replace(/'[^']*'|"[^"]*"/g, ''))) return { allowed: false, reason: 'Refused until the task has a plan (this command writes or reads a file). Nothing in this command ran. Write the plan first, in a command of its own: sfa-msg plan set (JSON on stdin), or sfa-msg plan none --reason "…".' };
     const argv = part.split(/\s+/).map((w) => w.replace(/^['"]|['"]$/g, ''));
     // Printing status around an allowed command (echo "exit=$?", true) is fine.
-    if (argv[0] === 'echo' || argv[0] === 'true' || argv[0] === ':') continue;
+    // Harmless helpers around an allowed command: printing, changing folder, looking a command up.
+    if (['echo', 'printf', 'true', ':', 'cd', 'pwd', 'which', 'head', 'tail'].includes(argv[0] ?? '')) continue;
+    // Help for sfa-msg or one of its subcommands.
+    if (argv[0] === 'sfa-msg' && (argv.includes('--help') || argv.includes('-h'))) continue;
     const r = allowedBeforePlan(argv);
     if (!r.allowed) return r;
   }
