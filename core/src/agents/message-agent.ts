@@ -22,7 +22,7 @@ import type { ConversationService } from '../conversation/service.js';
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 import { ThreadBusyError } from './threads.js';
 import type { RunRecorder } from '../runtime/recorder.js';
-import { delay, type Mailbox } from './mailbox.js';
+import { delay, type Mailbox, type MailItem } from './mailbox.js';
 import type { ConversationState } from '../conversation/state.js';
 import { conversationActions, SECTION_CHOICE_HELP, toolOutput, type ConversationAccess, type ConversationActions, type SectionsParams } from '../conversation/tools.js';
 import { MAX_SECTION_SUMMARY_CHARS, SectionOperationError } from '../conversation/sections.js';
@@ -144,6 +144,20 @@ export interface RunLink {
   partner?: { id: string; thread: string; instance: number; link: RunLink };
   /** The person can answer (the main conversation): resolves when their next message is waiting. */
   waitForPerson?: (signal: AbortSignal) => Promise<void>;
+  /** The run on this link has ended (the agent sleeps). */
+  ended?: boolean;
+  /**
+   * Wakes the sleeping agent with a message that arrived after its run ended
+   * (a child's result, a message from another agent). Without it, mail for an
+   * ended run is only kept in the mailbox.
+   */
+  wake?: (item: MailItem) => void;
+}
+
+/** Delivers to a run's mailbox, or wakes its agent when that run has ended. */
+export function deliverTo(link: RunLink, item: MailItem): void {
+  if (link.ended && link.wake) link.wake(item);
+  else link.mailbox.deliver(item);
 }
 
 export interface ChildRun {
@@ -415,13 +429,13 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
     const content = mailText(from, 1, `reacted ${p.emoji} to your last message`);
     const partner = this.tool.link?.partner;
     if (partner && p.to === partner.id) {
-      partner.link.mailbox.deliver({ from, thread: partner.thread, content: mailText(from, partner.instance, `reacted ${p.emoji} to your last message`), record: () => partner.link.recorder?.note?.(from, content) });
+      deliverTo(partner.link, { from, thread: partner.thread, content: mailText(from, partner.instance, `reacted ${p.emoji} to your last message`), record: () => partner.link.recorder?.note?.(from, content) });
       return { llmContent: `Reacted ${p.emoji}; ${p.to} sees it at its next step.`, returnDisplay: `Reacted ${p.emoji}` };
     }
     const child = [...(this.tool.link?.children.values() ?? [])].filter((c) => c.agent === p.to).pop();
     if (!child) return invalid(`${p.to} is not working now; a reaction reaches an agent only while it works. Send it a message instead.`);
     const text = mailText(from, child.instance, `reacted ${p.emoji} to your last message`);
-    child.link.mailbox.deliver({ from, thread: child.thread, content: text, record: () => child.record(`(reacted ${p.emoji})`) });
+    deliverTo(child.link, { from, thread: child.thread, content: text, record: () => child.record(`(reacted ${p.emoji})`) });
     return { llmContent: `Reacted ${p.emoji}; ${p.to} sees it at its next step.`, returnDisplay: `Reacted ${p.emoji}` };
   }
 
@@ -488,7 +502,7 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
     const link = this.tool.link!;
     const from = this.tool.from.id;
     const content = mailText(from, partner.instance, text);
-    partner.link.mailbox.deliver({ from, thread: partner.thread, content, record: () => partner.link.recorder?.note?.(from, content) });
+    deliverTo(partner.link, { from, thread: partner.thread, content, record: () => partner.link.recorder?.note?.(from, content) });
     if (!this.params.wait) {
       return { llmContent: JSON.stringify({ agent: partner.id, status: 'delivered', note: `${partner.id} gets it at its next step; its answer arrives as a message. Keep working meanwhile.` }), returnDisplay: `${partner.id}: delivered` };
     }

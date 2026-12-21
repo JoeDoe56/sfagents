@@ -35,12 +35,13 @@ import {
   THREAD_MESSAGING_GUIDANCE,
   USER,
   mailText,
+  deliverTo,
   type AgentMessenger,
   type ChildRun,
   type MessageOutcome,
   type RunLink,
 } from '../agents/message-agent.js';
-import { Mailbox } from '../agents/mailbox.js';
+import { Mailbox, type MailItem } from '../agents/mailbox.js';
 import { ThreadRecorder, ThreadService, threadMessages, threadKey } from '../agents/threads.js';
 import { newRunId, toChatMessages } from '../conversation/service.js';
 import { TURN_RESERVE, DEFAULT_MAX_INPUT_TOKENS } from '../conversation/context.js';
@@ -806,6 +807,7 @@ export class AgentRuntime implements AgentMessenger {
     signal.addEventListener('abort', () => children.abort(signal.reason), { once: true });
     const link: RunLink = params.link ?? { agent: node.id, mailbox: new Mailbox(), signal, children: new Map() };
     link.signal = children.signal;
+    link.ended = false;
     if (recorder) link.recorder = recorder;
     if (params.waitForPerson) link.waitForPerson = params.waitForPerson;
 
@@ -813,7 +815,15 @@ export class AgentRuntime implements AgentMessenger {
       this.log(`model: ${agentPath.join(' > ')} run ended (${status}${error ? `: ${error}` : ''}) after ${turns} turn(s), ${Math.round((Date.now() - started) / 1000)} s; ${usageText(usage)}`);
       this.fullControl.endRun(link);
       params.signal.removeEventListener('abort', onParentAbort);
-      if (link.children.size) children.abort(new Error('The agent that started this one stopped.'));
+      // Agents it started keep working when the run ends and their results wake the agent
+      // (link.wake, a sleeping session); a cancelled run, or one nothing can wake, stops them.
+      if (link.children.size && (!link.wake || status === AgentTerminateMode.CANCELLED)) {
+        children.abort(new Error('The agent that started this one stopped.'));
+        for (const c of [...link.children.values()]) this.stopThread(c.thread);
+      }
+      link.ended = true;
+      // Mail that arrived after the last step wakes the agent rather than being lost.
+      if (link.wake) for (const item of link.mailbox.take()) link.wake(item);
       let result: AgentRunResult = {
         agentId: node.id,
         status,
@@ -1037,7 +1047,8 @@ export class AgentRuntime implements AgentMessenger {
           return finish(AgentTerminateMode.GOAL, 'The model hit its output token limit; the answer may be incomplete.');
         }
         // Agents it started are still working: the turn waits for what they send, then goes on.
-        if (link.children.size > 0) {
+        // A session that can be woken (link.wake) ends its turn instead: their results wake it.
+        if (link.children.size > 0 && !link.wake) {
           let arrived = false;
           while (link.children.size > 0 && !(arrived = takeInbox())) {
             try {
@@ -1183,7 +1194,7 @@ export class AgentRuntime implements AgentMessenger {
     if (child && writer) {
       const content = mailText(from.id, child.instance, params.message);
       const c = child;
-      c.link.mailbox.deliver({ from: from.id, thread: c.thread, content, record: () => c.record(params.message) });
+      deliverTo(c.link, { from: from.id, thread: c.thread, content, record: () => c.record(params.message) });
       if (!wait) return { kind: 'delivered', agent: to.id, thread: c.thread, instance: c.instance };
       return this.awaitChild(c, writer, signal);
     }
@@ -1252,7 +1263,7 @@ export class AgentRuntime implements AgentMessenger {
             if (c.collected) return;
             const status = result.status === AgentTerminateMode.GOAL ? 'replied' : `${result.status.toLowerCase()}${result.error ? `: ${result.error}` : ''}`;
             const content = mailText(to.id, c.instance, result.text || '(no reply text)', status);
-            writer.mailbox.deliver({ from: to.id, thread: c.thread, content, record: () => writer.recorder?.note?.(to.id, content) });
+            deliverTo(writer, { from: to.id, thread: c.thread, content, record: () => writer.recorder?.note?.(to.id, content) });
           },
           () => undefined,
         )
@@ -1310,7 +1321,7 @@ export interface InboxItem {
   content: string;
   attachments?: AttachmentRef[];
   replyTo?: string;
-  event?: 'reaction' | 'resume' | 'schedule';
+  event?: 'reaction' | 'resume' | 'schedule' | 'agent';
   /** Sent from a GenUI view. */
   from?: ViewSource;
 }
@@ -1320,7 +1331,7 @@ export interface SendOptions {
   attachments?: AttachmentRef[];
   replyTo?: string;
   /** The input is a note SF Agents wrote (a reaction), not the person's typing. */
-  event?: 'reaction' | 'resume' | 'schedule';
+  event?: 'reaction' | 'resume' | 'schedule' | 'agent';
   /** The input was sent from a GenUI view. */
   from?: ViewSource;
   /** Messages that arrived since; the model takes them between its steps. */
@@ -1402,12 +1413,23 @@ export class AgentSession {
    */
   private systemEpoch: SystemEpoch | undefined;
 
+  /**
+   * Wakes the agent with mail that arrives after its turn ended (a result of
+   * an agent it started, a message from one). Set by the web app; without
+   * it, a turn waits for the agents it started before it ends.
+   */
+  onWake: ((item: MailItem) => void) | undefined;
+  /** The session's run link, kept across turns: agents started in one turn reach the agent in the next. */
+  private readonly link: RunLink;
+
   constructor(
     private readonly runtime: AgentRuntime,
     node: AgentNode,
     readonly conversation: ConversationService,
   ) {
     this.agentId = node.id;
+    this.link = { agent: node.id, mailbox: new Mailbox(), signal: new AbortController().signal, children: new Map() };
+    Object.defineProperty(this.link, 'wake', { get: () => (this.onWake ? (item: MailItem) => this.onWake!(item) : undefined), enumerable: true });
   }
 
   /**
@@ -1666,6 +1688,7 @@ export class AgentSession {
           prepareContext,
           stableSystem,
           role: 'main',
+          link: this.link,
           ...(this.usageNote ? { usageNote: this.usageNote } : {}),
           ...(inbox ? { inbox } : {}),
           ...(inbox && options.waitForInput ? { waitForPerson: options.waitForInput } : {}),

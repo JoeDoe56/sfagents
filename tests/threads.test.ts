@@ -311,3 +311,44 @@ describe('thread files are persistent', () => {
     assert.deepEqual(runtime.threads.list().map((t) => t.key).sort(), ['main--worker', 'main--worker--2']);
   });
 });
+
+describe('sleeping sessions: results of agents it started wake it', () => {
+  test('with onWake, the turn ends while the worker works; its reply wakes the agent instead of being lost', async () => {
+    const { tree, conversation } = project({ main: { agents: ['1-worker.json'] }, worker: {} });
+    const script: Script = (req, _n, agent) => {
+      if (agent === 'main') return hasToolResult(req) ? { text: 'started it, sleeping' } : { toolCalls: [{ name: 'message', args: { to: 'worker', text: 'compute' } }] };
+      return { text: 'result 42', delayMs: 400 };
+    };
+    const { runtime } = start(tree, script, conversation);
+    const session = runtime.createSession();
+    const woke: string[] = [];
+    let wakeNow!: () => void;
+    const wokeP = new Promise<void>((r) => (wakeNow = r));
+    session.onWake = (item) => {
+      woke.push(`${item.from}: ${item.content}`);
+      wakeNow();
+    };
+    const t0 = Date.now();
+    const result = await session.run('go');
+    assert.equal(result.text, 'started it, sleeping');
+    assert.ok(Date.now() - t0 < 400, 'the turn did not wait for the worker');
+    await Promise.race([wokeP, new Promise((_, rej) => setTimeout(() => rej(new Error('no wake')), 5000))]);
+    assert.equal(woke.length, 1);
+    assert.match(woke[0]!, /^worker: \[from worker, replied\] result 42/);
+  });
+
+  test('without onWake, the turn still waits for the agents it started (old behaviour)', async () => {
+    const { tree, conversation } = project({ main: { agents: ['1-worker.json'] }, worker: {} });
+    const script: Script = (req, _n, agent) => {
+      if (agent === 'main') {
+        const last = String((req.messages.at(-1) as { content?: unknown }).content ?? '');
+        if (/^\[from worker, replied\]/.test(last)) return { text: `got: ${last}` };
+        return hasToolResult(req) ? { text: 'waiting' } : { toolCalls: [{ name: 'message', args: { to: 'worker', text: 'compute' } }] };
+      }
+      return { text: 'result 42', delayMs: 200 };
+    };
+    const { runtime } = start(tree, script, conversation);
+    const result = await runtime.createSession().run('go');
+    assert.match(result.text, /got: \[from worker, replied\] result 42/);
+  });
+});

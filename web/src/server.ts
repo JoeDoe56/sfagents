@@ -282,7 +282,7 @@ interface PendingInput {
   text: string;
   attachments: AttachmentRef[];
   replyTo?: string;
-  event?: 'reaction' | 'resume' | 'schedule';
+  event?: 'reaction' | 'resume' | 'schedule' | 'agent';
   /** A reaction's message. */
   target?: string;
   /** Sent from a GenUI view by one of its buttons. */
@@ -2005,7 +2005,7 @@ export class WebServer {
 
   private newChat(agent: string, conversation: ConversationService, session: AgentSession): AgentChat {
     const seen = conversation.dir ? readJsonFile<{ id?: unknown; time?: unknown }>(path.join(conversation.dir, 'web-seen.json'), {}) : {};
-    return {
+    const chat: AgentChat = {
       agent,
       conversation,
       session,
@@ -2015,6 +2015,14 @@ export class WebServer {
       seen: typeof seen.id === 'string' && typeof seen.time === 'string' ? { id: seen.id, time: seen.time } : null,
       reactions: new ReactionStore(conversation.dir),
     };
+    // Mail that arrives after the agent's turn ended (a result of an agent it started, a
+    // message from one) wakes it: a new turn in this conversation, shown as the agent's activity.
+    session.onWake = (item) => {
+      if (this.closing) return;
+      this.log(`wake: ${chat.agent} woken by ${item.from}`);
+      this.deliver(chat, { id: `q${randomBytes(6).toString('hex')}`, time: new Date().toISOString(), text: item.content, attachments: [], event: 'agent' });
+    };
+    return chat;
   }
 
   /**
