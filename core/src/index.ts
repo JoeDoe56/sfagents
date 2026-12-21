@@ -208,6 +208,8 @@ export { sfaPatch, sfaPatchScript, patchFormatFor, patchGuidance, SFA_PATCH_COMM
 export { GIT_IDENTITY_VARS, gitIdentityEnv } from './tools/shell.js';
 export { CronError, nextCronRun, parseCron, type CronSpec } from './schedule/cron.js';
 export { Scheduler, ScheduleError, type ScheduleInput, type SchedulerOptions } from './schedule/scheduler.js';
+export { WaitWatcher, WaitError, parseUntil, describeWait, type WaitRow, type WaitKind, type WaitChecks, type WaitWatcherOptions } from './schedule/waits.js';
+export { getJob } from './tools/background-jobs.js';
 export { BrightDataWeb, BRIGHT_DATA_MCP_URL, WebAccessError, WEB_FORMATS, MAX_WEB_BATCH, formatWebResult, unwrapUntrusted } from './web/brightdata.js';
 export type { WebAccess, WebFormat, WebReply, WebRequest, WebSearch, SearchEngine, TimeRange } from './web/brightdata.js';
 export { ContainerBridge, BridgeStream, encodeFrame, FrameReader, lazyDuplex, BRIDGE_CONTAINER, RUN_VOLUME } from './container/bridge.js';

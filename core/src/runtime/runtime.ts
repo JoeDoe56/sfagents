@@ -58,6 +58,7 @@ import { usageReport } from '../usage/usage-report.js';
 import type { PlanUsage } from '../providers/usage.js';
 import { UsageWarnings } from '../providers/usage-warnings.js';
 import type { Scheduler } from '../schedule/scheduler.js';
+import { describeWait, type WaitWatcher } from '../schedule/waits.js';
 import { runShellCommand, gitIdentityEnv } from '../tools/shell.js';
 import { BrightDataWeb, type WebAccess } from '../web/brightdata.js';
 import { ProviderRegistry } from '../providers/registry.js';
@@ -159,6 +160,8 @@ export interface RuntimeOptions {
    * written a plan or `sfa-msg plan none` (the web app turns it on).
    */
   requirePlan?: boolean;
+  /** Waits for `sfa-msg wait --until` (the web app's watcher). */
+  waits?: WaitWatcher;
   /** Scheduled tasks for `sfa-msg schedule` (the web app's scheduler). */
   scheduler?: Scheduler;
   /** The 5-hour and weekly windows and key spend of an agent's current account, for `sfa-msg usage`. */
@@ -333,6 +336,7 @@ export class AgentRuntime implements AgentMessenger {
   private readonly web: WebAccess;
   readonly git?: GitWorkspaces;
   private readonly scheduler?: Scheduler;
+  private readonly waits?: WaitWatcher;
   private readonly requirePlan: boolean;
   private readonly usageFor?: (agent: string) => PlanUsage | undefined;
   /** Plan-window levels already told to each agent (80%, 95%), per reset period. */
@@ -375,6 +379,7 @@ export class AgentRuntime implements AgentMessenger {
     this.web = options.web ?? new BrightDataWeb(() => new ProviderRegistry().webKey());
     if (options.git) this.git = options.git;
     if (options.scheduler) this.scheduler = options.scheduler;
+    if (options.waits) this.waits = options.waits;
     this.requirePlan = options.requirePlan ?? false;
     if (options.usageFor) this.usageFor = options.usageFor;
   }
@@ -600,6 +605,26 @@ export class AgentRuntime implements AgentMessenger {
       if (r.section) lines.push(`Section: ${r.section.title}${r.section.summary ? ` — ${r.section.summary.slice(0, 400)}` : ''}`);
       return lines.join('\n');
     };
+    const waits = this.waits;
+    const waitThread = conversation.threadId;
+    if (waits && waitThread && role === 'main') {
+      const line = (w: { id: string; kind: string; target: string; firesAt: number | null; note: string }) => `${w.id}  ${describeWait(w as never)}${w.note ? `  ${w.note.split('\n')[0]!.slice(0, 80)}` : ''}`;
+      extras.waits = {
+        add: (spec, note, timeoutSeconds) => {
+          const cap = node.definition.limits?.selfWakesPerDay;
+          const wdb = db ?? this.conversation?.database;
+          if (cap !== undefined && wdb && wdb.agentUsage(node.id, budgetDay()).selfWakes >= cap) throw new Error(`You may wake yourself ${cap} time(s) a day (limits.selfWakesPerDay) and have used them; wait for the person or another agent instead.`);
+          const w = waits.add(node.id, waitThread, spec, note, timeoutSeconds);
+          wdb?.addAgentUsage(node.id, budgetDay(), 0, 1);
+          return `Registered ${line(w)}. End your turn now; you wake when it fires (messages from the person still wake you sooner).`;
+        },
+        list: () => waits.list(node.id).map(line).join('\n') || 'No waits.',
+        remove: (id) => {
+          waits.remove(id, node.id);
+          return `Removed ${id}.`;
+        },
+      };
+    }
     extras.done = async (verify, signal) => {
       const view = plans && thread ? plans.view(thread) : undefined;
       if (verify !== undefined) {

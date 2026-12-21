@@ -131,7 +131,7 @@ export function allowedBeforePlan(argv: readonly string[]): { allowed: true } | 
   if (program !== 'sfa-msg') return refuse(`Refused until the task has a plan. ${hint}`);
   if (sub === 'plan') return { allowed: true };
   if (sub === 'memory') return arg === 'show' ? { allowed: true } : refuse(`Only sfa-msg memory show is allowed until the task has a plan. ${hint}`);
-  if (['send', 'ask', 'reply', 'react', 'search', 'history', 'sections', 'output', 'status', 'usage'].includes(sub ?? '')) return { allowed: true };
+  if (['send', 'ask', 'reply', 'react', 'search', 'history', 'sections', 'output', 'status', 'usage', 'waits'].includes(sub ?? '')) return { allowed: true };
   return refuse(`sfa-msg ${sub ?? ''} is not allowed until the task has a plan. ${hint}`);
 }
 

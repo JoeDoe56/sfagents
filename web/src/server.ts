@@ -114,7 +114,7 @@ import type { LhmReader } from './lhm.js';
 import type { Privileges } from './privileges.js';
 import { runningVersion } from './version.js';
 import { ModelCatalog } from './model-catalog.js';
-import { Scheduler, ScheduleError, nextCronRun, parseCron, type ScheduleRow } from '@sfagents/core';
+import { Scheduler, ScheduleError, nextCronRun, parseCron, type ScheduleRow, WaitWatcher, getJob, containerToHostPath, type WaitRow } from '@sfagents/core';
 import { AgentSettingsStore, EFFORT_LEVELS, ModelWindows, parseEffort } from './agent-settings.js';
 import { describeApproval, describeCall, displayArtifact, displayAttachment, displayItems, displaySections, messageToUser, replyRoots, type DisplayApproval, type DisplayQuestion, type DisplayItem } from './display.js';
 import { switchNote, type SwitchSide } from './agent-switch.js';
@@ -492,6 +492,8 @@ export class WebServer {
   private readonly modelCatalog: ModelCatalog;
   /** Scheduled tasks (none without a conversation database). */
   private readonly scheduler: Scheduler | undefined;
+  /** Waits registered with sfa-msg wait --until: they wake the agent when they fire. */
+  private readonly waits: WaitWatcher | undefined;
   private readonly onScheduleTick: ((schedule: ScheduleRow) => void) | undefined;
   private readonly scheduleNow: (() => number) | undefined;
   private projectWatcher: ProjectWatcher | undefined;
@@ -630,6 +632,34 @@ export class WebServer {
           now: options.scheduleNow,
         })
       : undefined;
+    this.waits = options.conversation.database
+      ? new WaitWatcher({
+          database: options.conversation.database,
+          checks: {
+            jobEnded: (agent, id) => {
+              const job = getJob(agent, id);
+              if (!job) return 'no longer exists';
+              return job.endedAt !== undefined ? `ended (${job.exitCode !== undefined && job.exitCode !== null ? `exit ${job.exitCode}` : (job.signal ?? 'stopped')})` : undefined;
+            },
+            fileStamp: (agent, p) => {
+              const host = containerToHostPath(p, containerManager().mountsFor(agent));
+              if (!host) return 'unmapped';
+              try {
+                const st = fs.statSync(host);
+                return `${st.size}:${st.mtimeMs}`;
+              } catch {
+                return 'missing';
+              }
+            },
+            replyCount: (agent, from) => {
+              const state = this.runtime.threads.read(threadKey(agent, from));
+              return state ? [...state.runs.values()].filter((r) => r.end && r.start?.agent === from).length : 0;
+            },
+          },
+          onFire: (w, why) => this.wakeForWait(w, why),
+          onError: (error) => this.log(`wait: ${getErrorMessage(error)}`),
+        })
+      : undefined;
     this.usage.onChange((id, u) => {
       const record = this.registry.list().find((r) => r.id === id);
       this.log(`usage: ${record?.name ?? id}: ${planUsageText(u)}`);
@@ -658,6 +688,7 @@ export class WebServer {
       web: new BrightDataWeb(() => this.registry.webKey()),
       git: options.git ?? defaultGitWorkspaces({ onChange: () => this.workspacesChanged() }),
       ...(this.scheduler ? { scheduler: this.scheduler } : {}),
+      ...(this.waits ? { waits: this.waits } : {}),
       usageFor: (agent) => this.planUsageFor(agent),
       requirePlan: true,
     });
@@ -725,6 +756,7 @@ export class WebServer {
   async start(): Promise<string> {
     this.up2k.init();
     this.scheduler?.start();
+    this.waits?.start();
     await new Promise<void>((resolve, reject) => {
       const onError = (error: NodeJS.ErrnoException) => {
         this.server.off('listening', onListening);
@@ -804,6 +836,15 @@ export class WebServer {
     });
   }
 
+  /** A wait fired: the agent wakes in its conversation with what happened and its note. */
+  private wakeForWait(w: WaitRow, why: string): void {
+    this.log(`wait ${w.id} for ${w.agent} fired: ${why}`);
+    if (!this.runtime.tree.byId.has(w.agent)) return;
+    const chat = this.chatFor(w.agent);
+    this.deliver(chat, { id: `q${randomBytes(6).toString('hex')}`, time: new Date().toISOString(), text: `[wait ${w.id} fired: ${why}]${w.note ? ` Your note: ${w.note}` : ''}`, attachments: [], event: 'schedule' });
+    this.broadcastFor(chat, 'waits', { waits: this.waits?.list(chat.agent) ?? [] });
+  }
+
   /**
    * A tick: a note wakes the agent with it; a script runs in the agent's
    * container and wakes the agent only when it prints something.
@@ -851,6 +892,7 @@ export class WebServer {
     if (this.heartbeat) clearInterval(this.heartbeat);
     if (this.fileWatch) clearInterval(this.fileWatch);
     this.scheduler?.stop();
+    this.waits?.stop();
     for (const t of this.resumeTimers.values()) clearTimeout(t.timer);
     this.resumeTimers.clear();
     if (this.diffsPoll) clearInterval(this.diffsPoll);

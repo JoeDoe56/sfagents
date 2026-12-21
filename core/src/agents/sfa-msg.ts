@@ -18,6 +18,8 @@ export const MSG_USAGE = [
   '  sfa-msg reply <message id>                                   an inline reply to one of the person\'s messages',
   '  sfa-msg react <message id|agent> [emoji]                     no emoji removes your reaction',
   '  sfa-msg wait [--timeout <s>]                                 waits for messages from agents or the person',
+  '  sfa-msg wait --until <+30m|09:00|ISO|job:<id>|file:<path>|reply:<agent>> [--note <text>] [--timeout <s>]   registers a wake-up and returns; end your turn to sleep',
+  '  sfa-msg waits | sfa-msg unwait <id>',
   '  sfa-msg search <words...> [--thread user|<agent>|<agent>#<n>] [--section <s>] [--titles] [--page <n>]   every thread you take part in, or one',
   '  sfa-msg history [--before <id>] [--limit <n>]',
   '  sfa-msg sections list|fetch|add [--section <s>] [--title <t>] [--parent <s|null>] [--messages m1,m2-m5] [--merge s1,s2] [--revision <n>] [--page <n>] [--no-current]   add: a summary on stdin',
@@ -47,6 +49,8 @@ export interface MsgExtras {
   done?: (verify: string | undefined, signal: AbortSignal) => Promise<HostCommandReply>;
   /** A child's (or granted agent's) state, plan, latest steps and section summary. */
   status?: (agent: string, thread?: number) => string;
+  /** wait --until: what wakes the agent after it ends its turn. */
+  waits?: { add(spec: string, note: string, timeoutSeconds?: number): string; list(): string; remove(id: string): string };
 }
 
 /** What sfa-msg needs from the run: the agent's message tool. */
@@ -56,7 +60,7 @@ export interface MsgGrant {
   extras?: MsgExtras;
 }
 
-const EXTRA_OPS = new Set(['status', 'plan', 'done', 'memory', 'usage', 'schedule', 'schedules', 'unschedule']);
+const EXTRA_OPS = new Set(['waits', 'unwait', 'status', 'plan', 'done', 'memory', 'usage', 'schedule', 'schedules', 'unschedule']);
 
 /** plan, done, memory, usage and schedules. Throws readable errors. */
 async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin: string, signal: AbortSignal): Promise<HostCommandReply> {
@@ -68,6 +72,21 @@ async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin
   const body = stdin.replace(/\s+$/, '');
   const ok = (text: string): HostCommandReply => ({ ok: true, text });
   switch (op) {
+    case 'wait': {
+      if (!x.waits) return { ok: false, error: 'wait --until works in a stored conversation with the person; there is none here (incognito, or a thread with another agent: use sfa-msg wait there).' };
+      const until = str(flags, '--until');
+      if (!until) return { ok: false, error: 'sfa-msg wait --until <+30m|09:00|ISO time|job:<id>|file:<path>|reply:<agent>> [--note <text>] [--timeout <s>]' };
+      const t = int(flags, '--timeout');
+      if (typeof t === 'string') return { ok: false, error: t };
+      return ok(x.waits.add(until, str(flags, '--note') ?? body, t));
+    }
+    case 'waits':
+      if (!x.waits) return { ok: false, error: 'No waits here.' };
+      return ok(x.waits.list());
+    case 'unwait':
+      if (!x.waits) return { ok: false, error: 'No waits here.' };
+      if (words.length !== 1) return { ok: false, error: 'sfa-msg unwait <id>' };
+      return ok(x.waits.remove(words[0]!));
     case 'status': {
       if (!x.status) return { ok: false, error: 'sfa-msg status is not available here.' };
       if (words.length !== 1) return { ok: false, error: 'sfa-msg status <agent> [--thread <n>]' };
@@ -157,7 +176,7 @@ async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin
 
 type Parsed = { ok: true; params: MessageParams } | { ok: false; error: string };
 
-const FLAGS_WITH_VALUE = new Set(['--reason', '--verify', '--goal', '--steps', '--note', '--section', '--summary', '--thread', '--timeout', '--reply-to', '--page', '--before', '--limit', '--title', '--parent', '--messages', '--merge', '--revision', '--grep']);
+const FLAGS_WITH_VALUE = new Set(['--until', '--note', '--reason', '--verify', '--goal', '--steps', '--section', '--summary', '--thread', '--timeout', '--reply-to', '--page', '--before', '--limit', '--title', '--parent', '--messages', '--merge', '--revision', '--grep']);
 const BOOLEAN_FLAGS = new Set(['--script', '--wait', '--no-wait', '--titles', '--no-current']);
 
 function split(args: readonly string[]): { words: string[]; flags: Map<string, string | true> } | string {
@@ -321,6 +340,7 @@ export async function runMsgCommand(grant: MsgGrant | undefined, args: readonly 
   if (!grant) return { ok: false, error: 'This agent has no sfa-msg here.' };
   if (!args.length) return { ok: false, error: MSG_USAGE };
   if (args.includes('--help') || args.includes('-h')) return { ok: true, text: MSG_USAGE };
+  if (args[0] === 'wait' && args.includes('--until')) return runExtra(grant.extras ?? {}, 'wait', args.slice(1), o.stdin ?? '', o.signal);
   if (EXTRA_OPS.has(args[0]!)) return runExtra(grant.extras ?? {}, args[0]!, args.slice(1), o.stdin ?? '', o.signal);
   const parsed = parseMsgCommand(args, o.stdin);
   if (!parsed.ok) return parsed;

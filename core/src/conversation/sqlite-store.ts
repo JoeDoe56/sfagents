@@ -12,6 +12,7 @@
  * is validated against the reconstructed state before the transaction runs.
  */
 
+import type { WaitRow } from '../schedule/waits.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -108,6 +109,7 @@ function openDatabase(file: string): Database {
       last_result TEXT,
       next_run INTEGER
     );
+    CREATE TABLE IF NOT EXISTS waits (id TEXT PRIMARY KEY, agent TEXT NOT NULL, thread TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, note TEXT NOT NULL, created INTEGER NOT NULL, fires_at INTEGER, baseline TEXT);
     CREATE TABLE IF NOT EXISTS agent_usage (agent TEXT NOT NULL, day TEXT NOT NULL, tokens INTEGER NOT NULL DEFAULT 0, self_wakes INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (agent, day));
     CREATE TABLE IF NOT EXISTS plans (
       thread TEXT PRIMARY KEY,
@@ -292,6 +294,32 @@ export class ConversationDatabase {
 
   putUsageSnapshot(provider: string, at: number, json: string): void {
     this.db.prepare('INSERT INTO usage_snapshots (provider, at, json) VALUES (?, ?, ?) ON CONFLICT(provider) DO UPDATE SET at = excluded.at, json = excluded.json').run(provider, at, json);
+  }
+
+  /** Registered waits (sfa-msg wait --until), all or one agent's, oldest first. */
+  waits(agent?: string): WaitRow[] {
+    const rows = agent === undefined ? this.db.prepare('SELECT * FROM waits ORDER BY created').all() : this.db.prepare('SELECT * FROM waits WHERE agent = ? ORDER BY created').all(agent);
+    return rows.map((r) => ({
+      id: String(r['id']),
+      agent: String(r['agent']),
+      thread: String(r['thread']),
+      kind: String(r['kind']) as WaitRow['kind'],
+      target: String(r['target']),
+      note: String(r['note']),
+      created: Number(r['created']),
+      firesAt: r['fires_at'] == null ? null : Number(r['fires_at']),
+      baseline: r['baseline'] == null ? null : String(r['baseline']),
+    }));
+  }
+
+  putWait(w: WaitRow): void {
+    this.db
+      .prepare('INSERT INTO waits (id, agent, thread, kind, target, note, created, fires_at, baseline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET fires_at = excluded.fires_at, baseline = excluded.baseline')
+      .run(w.id, w.agent, w.thread, w.kind, w.target, w.note, w.created, w.firesAt, w.baseline);
+  }
+
+  deleteWait(id: string): void {
+    this.db.prepare('DELETE FROM waits WHERE id = ?').run(id);
   }
 
   /** An agent's tokens and self-wakes on one day (local date, YYYY-MM-DD). */
