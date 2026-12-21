@@ -6,9 +6,6 @@ import {
   addSection,
   AgentRuntime,
   AgentTerminateMode,
-  COMPLETION_CONTINUE,
-  COMPLETION_QUESTION,
-  MAX_IDLE_COMPLETION_NOS,
   hostWorkspacesDir,
   loadAgentTree,
   ProviderError,
@@ -251,25 +248,6 @@ describe('single agent loop', () => {
     assert.deepEqual(snapshot.map((m) => m.role), ['system', 'user', 'assistant', 'user']);
   });
 
-  test('asks whether the request is fully carried out before stopping, and "yes" ends the run', async () => {
-    const { runtime, providers } = runtimeWith({}, () => ({ text: 'All done.' }));
-    const result = await runtime.createSession().run('do it');
-    assert.equal(result.status, AgentTerminateMode.GOAL);
-    assert.equal(result.turns, 1);
-    assert.equal(providers.get('main')!.completionChecks, 1);
-  });
-
-  test('the completion check sends the same system prompt as the turns, so the prompt cache serves it', async () => {
-    const { runtime, providers } = runtimeWith({}, () => ({ text: 'All done.' }));
-    await runtime.createSession().run('do it');
-    const p = providers.get('main')!;
-    const turnSystem = (p.requests[0]!.messages[0] as { role: string; content: string });
-    const checkSystem = p.checkMessages[0]![0] as { role: string; content: string };
-    assert.equal(turnSystem.role, 'system');
-    assert.match(turnSystem.content, /Network level now:/);
-    assert.equal(checkSystem.content, turnSystem.content);
-  });
-
   test('a new section or artifact keeps the system prompt; the next message carries it as a note', async () => {
     const { runtime, providers } = runtimeWith({}, () => ({ text: 'Done.' }));
     const session = runtime.createSession();
@@ -286,70 +264,12 @@ describe('single agent loop', () => {
     assert.match(JSON.stringify(reqs[2]!.messages), /index_update[\s\S]*Temporary modes/, 'and stays in the history as sent');
   });
 
-  test('"no" sends the agent back to work; the question stays out of the conversation', async () => {
-    const { dir, tree } = setup({});
-    void dir;
-    const { factory, providers } = scriptedFactory((_req, n) => ({ text: n === 0 ? 'Stopping early.' : 'Now really done.' }), { completionAnswers: ['no', 'yes'] });
-    const runtime = new AgentRuntime({ tree, providerFactory: factory });
-    runtimes.push(runtime);
-    const { events, onEvent } = collectEvents();
-    const result = await runtime.createSession().run('do it', { onEvent });
-    assert.equal(result.status, AgentTerminateMode.GOAL);
-    assert.equal(result.text, 'Now really done.');
-    assert.equal(result.turns, 2);
-    assert.equal(providers.get('main')!.completionChecks, 2);
-    assert.ok(events.some((e) => e.type === 'warning'));
-    const second = providers.get('main')!.requests[1]!.messages as Array<{ role: string; content?: string }>;
-    assert.ok(second.some((m) => m.role === 'user' && m.content === COMPLETION_CONTINUE), 'the agent is told to keep working');
-  });
-
-  test('an agent that keeps saying "no" without working is not looped forever', async () => {
-    const { tree } = setup({});
-    const { factory, providers } = scriptedFactory((_req, n) => ({ text: `Waiting ${n}.` }), { completionAnswers: ['no', 'no', 'no', 'no', 'no'] });
-    const runtime = new AgentRuntime({ tree, providerFactory: factory });
-    runtimes.push(runtime);
-    const { events, onEvent } = collectEvents();
-    const result = await runtime.createSession().run('do it', { onEvent });
-    assert.equal(result.status, AgentTerminateMode.GOAL);
-    assert.equal(providers.get('main')!.completionChecks, MAX_IDLE_COMPLETION_NOS, 'no more checks after the cap');
-    assert.equal(result.turns, MAX_IDLE_COMPLETION_NOS + 1);
-    assert.ok(events.some((e) => e.type === 'warning' && /without doing more work/.test(e.message)));
-  });
-
-  test('an agent that answers the check with a tool call is sent back to work too', async () => {
-    const { tree } = setup({});
-    const answers = ['yes'];
-    void answers;
-    let checks = 0;
-    const { factory, providers } = scriptedFactory((_req, n) => ({ text: `turn ${n}` }));
-    const wrapped = (def: Parameters<typeof factory>[0]) => {
-      const p = factory(def);
-      const stream = p.stream.bind(p);
-      p.stream = async function* (request) {
-        const last = request.messages[request.messages.length - 1];
-        if (last?.role === 'user' && last.content === COMPLETION_QUESTION && checks++ === 0) {
-          yield { type: 'done', message: { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'shell', arguments: '{"command":"true"}' } }] }, toolCalls: [{ id: 'c1', name: 'shell', args: { command: 'true' }, rawArguments: '{"command":"true"}' }], finishReason: 'tool_calls' };
-          return;
-        }
-        yield* stream(request);
-      };
-      return p;
-    };
-    const runtime = new AgentRuntime({ tree, providerFactory: wrapped });
-    runtimes.push(runtime);
+  test('an agent that answers without a tool call ends its run at once (no yes/no completion check)', async () => {
+    const { runtime, providers } = runtimeWith({}, () => ({ text: 'All done.' }));
     const result = await runtime.createSession().run('do it');
     assert.equal(result.status, AgentTerminateMode.GOAL);
-    assert.equal(result.turns, 2, 'it went back to work after the first check');
-    assert.equal(providers.get('main')!.completionChecks, 1, 'the second check was answered "yes"');
-  });
-
-  test('confirmCompletion: false stops without asking', async () => {
-    const { tree } = setup({});
-    const { factory, providers } = scriptedFactory(() => ({ text: 'Done.' }));
-    const runtime = new AgentRuntime({ tree, providerFactory: factory, confirmCompletion: false });
-    runtimes.push(runtime);
-    await runtime.createSession().run('do it');
-    assert.equal(providers.get('main')!.completionChecks, 0);
+    assert.equal(result.turns, 1);
+    assert.equal(providers.get('main')!.requests.length, 1);
   });
 
   test('a session runs one turn at a time', async () => {

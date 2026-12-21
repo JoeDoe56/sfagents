@@ -80,11 +80,6 @@ import { buildWorkingContext, contextBreakdown, type ContextBreakdown, type Cont
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 
 export const DEFAULT_TOOL_TIMEOUT_MS = 10 * 60 * 1000;
-/** Asked when an agent is about to stop by itself; only "yes" or "no" is accepted as the answer. */
-export const COMPLETION_QUESTION = 'Before you stop: has the request been fully carried out? Answer with only "yes" or "no".';
-export const COMPLETION_CONTINUE = 'Then it is not finished. Keep working until the request is fully carried out, and do not stop to report progress.';
-/** "No" answers in a row with no tool call in between, after which the run ends anyway (an agent that only says "not done" is stuck, not working). */
-export const MAX_IDLE_COMPLETION_NOS = 2;
 
 /**
  * What a model request adds to the stored messages. The system prompt gets
@@ -156,12 +151,6 @@ export interface RuntimeOptions {
   web?: WebAccess;
   /** Git workspaces for sfa-git (including sfa-git ci), and the checkpoint after each run. */
   git?: GitWorkspaces;
-  /**
-   * Before an agent stops on its own (it answers without a tool call, or its
-   * output is cut off), it is asked whether the request is fully carried out.
-   * "No" sends it back to work. On unless set to false.
-   */
-  confirmCompletion?: boolean;
   /**
    * The plan-first rule: in a stored conversation, every shell command except
    * talking, reading and the plan commands is refused until the run has
@@ -308,7 +297,6 @@ export class AgentRuntime implements AgentMessenger {
   tree: AgentTree;
   mcp: McpManager;
   private readonly providerFactory: ProviderFactory;
-  private readonly confirmCompletion: boolean;
   private readonly confirm?: ConfirmationHandler;
   private readonly approveAll: boolean;
   private readonly transcribe?: (wav: Buffer, signal: AbortSignal) => Promise<string>;
@@ -361,7 +349,6 @@ export class AgentRuntime implements AgentMessenger {
     this.ownsMcp = !options.mcpManager;
     this.mcp = options.mcpManager ?? new McpManager(this.tree.mcp, { secretEnvNames: this.secretEnvNames, env, secrets: this.mcpSecrets });
     this.providerFactory = options.providerFactory ?? createDefaultProviderFactory(env);
-    this.confirmCompletion = options.confirmCompletion !== false;
     this.confirm = options.confirm;
     this.approveAll = options.approveAll ?? false;
     this.transcribe = options.transcribe;
@@ -480,7 +467,10 @@ export class AgentRuntime implements AgentMessenger {
     // sfa-msg runs the same actions, with the same checks, from the shell.
     commands.msg = { run: (params, signal) => messageTool.validateBuildAndExecute(params as never, signal), extras: this.msgExtras(node, conversation, role, link, ctx) };
     // Built last: its description lists the commands it has, sfa-msg included.
+    // Listed first, as before (shell, then message).
+    tools.delete(ToolNames.MESSAGE);
     tools.set(ToolNames.SHELL, new ShellTool(ctx));
+    tools.set(ToolNames.MESSAGE, messageTool);
     return tools;
   }
 
@@ -855,65 +845,8 @@ export class AgentRuntime implements AgentMessenger {
       messages.push(...arrived);
       return true;
     };
-    // Added to the system prompt of every request of the run (turns and completion checks alike).
+    // Added to the system prompt of every request of the run.
     const networkNote = () => `Network level now: ${this.tree.byId.get(node.id)?.definition.network ?? 'off'} (the current editor setting overrides earlier network descriptions).`;
-    // Asked whenever the agent is about to stop by itself: is the request fully carried out?
-    // Only "yes" lets the run end; "no" (or a tool call instead of an answer) sends it back to work.
-    // The question and the "no" stay in this run's working messages, not in the recorded conversation.
-    // "No" answers since the agent last called a tool: past the cap the run ends instead of looping.
-    let idleNos = 0;
-    const confirmComplete = async (): Promise<boolean> => {
-      if (!this.confirmCompletion || signal.aborted) return true;
-      if (idleNos >= MAX_IDLE_COMPLETION_NOS) {
-        this.log(`model: ${agentPath.join(' > ')} completion check skipped: ${idleNos} "not complete" answers with no work in between`);
-        emit({ type: 'warning', agentPath, message: 'The agent kept saying it was not finished without doing more work, so the run ended.' });
-        return true;
-      }
-      const who = agentPath.join(' > ');
-      const question: ChatMessage = { role: 'user', content: COMPLETION_QUESTION };
-      // The same system prompt as the turns: any difference there and the
-      // provider's prompt cache rereads (and rewrites) the whole context.
-      const requestMessages = [...withStepContext(messages, networkNote()), question];
-      const requestTools = declarations();
-      const estimate = estimateRequestTokens(requestMessages, requestTools);
-      const requestStarted = Date.now();
-      let done: Extract<ModelStreamEvent, { type: 'done' }> | undefined;
-      let text = '';
-      try {
-        for await (const event of provider.stream({
-          model: d.model,
-          messages: requestMessages,
-          tools: requestTools,
-          reasoning: params.reasoning ?? d.reasoning,
-          temperature: d.temperature,
-          maxOutputTokens: d.maxOutputTokens,
-          signal,
-        })) {
-          if (event.type === 'text') text += event.text;
-          else if (event.type === 'done') done = event;
-        }
-      } catch (error) {
-        const spent = error instanceof ProviderError ? error.usage : undefined;
-        if (spent) {
-          addUsage(usage, spent);
-          emit({ type: 'model_usage', agentPath, usage: spent, estimatedTokens: estimate });
-        }
-        // A failed check never traps the agent: the run ends as it would have.
-        this.log(`model: ${who} completion check failed after ${Date.now() - requestStarted} ms: ${getErrorMessage(error)}`);
-        return true;
-      }
-      if (!done) return true;
-      addUsage(usage, done.usage);
-      if (done.usage) emit({ type: 'model_usage', agentPath, usage: done.usage, estimatedTokens: estimate });
-      const answer = (done.message.content || text).trim();
-      const complete = done.toolCalls.length === 0 && !/^\W*(no|not)\b/i.test(answer);
-      this.log(`model: ${who} completion check: ${complete ? 'complete' : 'not complete'} ("${answer.slice(0, 60)}"${done.toolCalls.length ? `, asked for ${done.toolCalls.map((c) => c.name).join(', ')}` : ''}) in ${Date.now() - requestStarted} ms; ${usageText(done.usage)}`);
-      if (complete) return true;
-      idleNos++;
-      messages.push(question, { role: 'assistant', content: 'No.' }, { role: 'user', content: COMPLETION_CONTINUE });
-      emit({ type: 'warning', agentPath, message: 'The agent said the request is not fully carried out yet, so it keeps working.' });
-      return false;
-    };
     // No turn limit: a run ends when the agent finishes, is stopped, or hits its time limit.
     for (;;) {
       if (signal.aborted) return finish(...stopReason());
@@ -990,7 +923,6 @@ export class AgentRuntime implements AgentMessenger {
         // A message that arrived while the model answered gets its own answer in this run.
         if (done.finishReason !== 'length' && takeInbox()) continue;
         if (done.finishReason === 'length') {
-          if (!(await confirmComplete())) continue;
           return finish(AgentTerminateMode.GOAL, 'The model hit its output token limit; the answer may be incomplete.');
         }
         // Agents it started are still working: the turn waits for what they send, then goes on.
@@ -1010,13 +942,11 @@ export class AgentRuntime implements AgentMessenger {
           }
           if (arrived || takeInbox()) continue;
         }
-        if (!(await confirmComplete())) continue;
-        // A message that arrived during the check gets its answer in this run too.
+        // A message that arrived meanwhile gets its answer in this run too.
         if (takeInbox()) continue;
         return finish(AgentTerminateMode.GOAL);
       }
 
-      idleNos = 0;
       const execContext = {
         agentId: node.id,
         agentPath,

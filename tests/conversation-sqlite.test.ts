@@ -217,7 +217,7 @@ describe('sessions in per-agent conversations', () => {
     const file = path.join(state, 'conversation.md');
     const ca = ConversationService.open(file, { configDir: tree.configDir, database: db, agent: 'alice' });
     const cb = ConversationService.open(file, { configDir: tree.configDir, database: db, agent: 'bob' });
-    const runtime = new AgentRuntime({ tree, providerFactory: factory, confirmCompletion: false });
+    const runtime = new AgentRuntime({ tree, providerFactory: factory });
     try {
       const sa = runtime.createAgentSession('alice', ca);
       const sb = runtime.createAgentSession('bob', cb);
