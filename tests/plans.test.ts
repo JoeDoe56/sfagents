@@ -100,3 +100,18 @@ describe('plans', () => {
     }
   });
 });
+
+describe('plan-first rule for whole command lines', () => {
+  test('only sfa-msg talking, reading and plan commands pass; heredoc bodies are not commands', async () => {
+    const { commandAllowedBeforePlan } = await import('@sfagents/core');
+    const yes = [
+      "sfa-msg plan set <<'EOF'\n{\"goal\": \"x; rm -rf /\", \"steps\": []}\nEOF",
+      'sfa-msg send user --section keep <<EOF\nI will run ls && cat x\nEOF',
+      'sfa-msg plan none --reason "a quick question"',
+      'sfa-msg memory show && sfa-msg search foo',
+    ];
+    for (const c of yes) assert.equal(commandAllowedBeforePlan(c).allowed, true, c);
+    const no = ['ls', 'sfa-msg plan show; ls', 'sfa-msg memory show | grep x', 'sfa-msg send user <<EOF\nhi\nEOF\nrm x', 'sfa-msg done', 'sfa-msg memory add'];
+    for (const c of no) assert.equal(commandAllowedBeforePlan(c).allowed, false, c);
+  });
+});

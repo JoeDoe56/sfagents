@@ -421,6 +421,8 @@ class ShellToolInvocation extends BaseToolInvocation<ShellToolParams, ToolResult
   }
 
   async execute(signal: AbortSignal, _update?: (output: string) => void, context?: ToolCallContext): Promise<ToolResult> {
+    const refused = this.params.job_action ? undefined : this.ctx.gate?.(this.params.command ?? '');
+    if (refused) return { llmContent: refused, returnDisplay: 'Refused: no plan yet', error: { message: refused, type: ToolErrorType.EXECUTION_DENIED } };
     if (this.params.target === 'host') {
       try {
         const grant = this.ctx.fullControl;

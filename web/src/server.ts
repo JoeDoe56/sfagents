@@ -659,6 +659,7 @@ export class WebServer {
       git: options.git ?? defaultGitWorkspaces({ onChange: () => this.workspacesChanged() }),
       ...(this.scheduler ? { scheduler: this.scheduler } : {}),
       usageFor: (agent) => this.planUsageFor(agent),
+      requirePlan: true,
     });
     this.chat = this.newChat(this.runtime.tree.root.id, options.conversation, this.runtime.createSession());
     this.chats.set(this.chat.agent, this.chat);

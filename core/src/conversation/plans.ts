@@ -122,7 +122,7 @@ export function showPlan(view: PlanView): string {
 /**
  * Commands allowed before a thread has a plan or a `plan none`: talking,
  * reading the conversation and memory, and the plan commands. Everything else
- * is refused with the reason. Not wired into the runtime yet.
+ * is refused with the reason.
  */
 export function allowedBeforePlan(argv: readonly string[]): { allowed: true } | { allowed: false; reason: string } {
   const [program, sub, arg] = argv;
@@ -133,6 +133,34 @@ export function allowedBeforePlan(argv: readonly string[]): { allowed: true } | 
   if (sub === 'memory') return arg === 'show' ? { allowed: true } : refuse(`Only sfa-msg memory show is allowed until the task has a plan. ${hint}`);
   if (['send', 'ask', 'reply', 'react', 'search', 'history', 'sections', 'output'].includes(sub ?? '')) return { allowed: true };
   return refuse(`sfa-msg ${sub ?? ''} is not allowed until the task has a plan. ${hint}`);
+}
+
+/**
+ * The plan-first rule for a whole shell command line: allowed only when every
+ * part (split on ;, &&, ||, | and newlines outside a heredoc body) is an
+ * allowed sfa-msg command. Heredoc bodies (stdin text) are not commands.
+ */
+export function commandAllowedBeforePlan(command: string): { allowed: true } | { allowed: false; reason: string } {
+  const lines = command.split('\n');
+  const kept: string[] = [];
+  let heredoc: string | undefined;
+  for (const line of lines) {
+    if (heredoc !== undefined) {
+      if (line.trim() === heredoc) heredoc = undefined;
+      continue;
+    }
+    kept.push(line);
+    const m = /<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?/.exec(line);
+    if (m) heredoc = m[1];
+  }
+  const parts = kept.join('\n').split(/&&|\|\||;|\||\n/).map((p) => p.replace(/<<-?\s*['"]?[A-Za-z_][A-Za-z0-9_]*['"]?/, '').trim()).filter(Boolean);
+  if (!parts.length) return allowedBeforePlan([]);
+  for (const part of parts) {
+    const argv = part.split(/\s+/).map((w) => w.replace(/^['"]|['"]$/g, ''));
+    const r = allowedBeforePlan(argv);
+    if (!r.allowed) return r;
+  }
+  return { allowed: true };
 }
 
 /** Plans of a conversation database, one per thread. */

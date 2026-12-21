@@ -96,3 +96,38 @@ describe('sfa-msg plan, memory, usage, schedules, done', () => {
     }
   });
 });
+
+describe('the plan gate on the shell', () => {
+  test('with requirePlan, other commands are refused until the run writes a plan or plan none', async () => {
+    const dir = makeTempDir('sfagents-gate-');
+    writeAgent(dir, baseAgent('main'));
+    const tree = loadAgentTree(dir);
+    const state = path.join(dir, '.sfagents');
+    fs.mkdirSync(state, { recursive: true });
+    const db = ConversationDatabase.open(path.join(state, 'sfagents.db'));
+    const conversation = ConversationService.open(path.join(state, 'conversation.md'), { configDir: tree.configDir, database: db });
+    const runtime = new AgentRuntime({ tree, providerFactory: scriptedFactory(() => ({ text: 'x' })).factory, conversation, requirePlan: true });
+    try {
+      const tools = await runtime.buildTools(tree.root, ['main'], () => {}, undefined, conversation);
+      const ctx = (tools.get('shell') as unknown as { ctx: { gate?: (c: string) => string | undefined; commands: { msg: MsgGrant } } }).ctx;
+      assert.ok(ctx.gate, 'the gate is on');
+      assert.match(ctx.gate!('ls')!, /plan/);
+      assert.equal(ctx.gate!('sfa-msg plan none --reason "x"'), undefined);
+      const signal = new AbortController().signal;
+      assert.ok((await runHostCommand(['sfa-msg', 'plan', 'none', '--reason', 'just a lookup'], { msg: ctx.commands.msg }, { signal })).ok);
+      assert.equal(ctx.gate!('ls'), undefined, 'open once the plan changed in this run');
+      // A new run (new tools) starts closed again.
+      const again = await runtime.buildTools(tree.root, ['main'], () => {}, undefined, conversation);
+      assert.match((again.get('shell') as unknown as { ctx: { gate: (c: string) => string | undefined } }).ctx.gate('ls')!, /plan/);
+      // Off by default.
+      const rt2 = new AgentRuntime({ tree, providerFactory: scriptedFactory(() => ({ text: 'x' })).factory, conversation });
+      const t2 = await rt2.buildTools(tree.root, ['main'], () => {}, undefined, conversation);
+      assert.equal((t2.get('shell') as unknown as { ctx: { gate?: unknown } }).ctx.gate, undefined);
+      await rt2.dispose();
+    } finally {
+      await runtime.dispose();
+      conversation.close();
+      db.close();
+    }
+  });
+});

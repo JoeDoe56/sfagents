@@ -52,7 +52,7 @@ import { ShellTool } from '../tools/shell.js';
 import { AppSettings } from '../settings/settings.js';
 import { sfagentsHome } from '../settings/home.js';
 import { memoryBlock, AgentMemory } from '../memory/memory.js';
-import { PlanStore } from '../conversation/plans.js';
+import { PlanStore, commandAllowedBeforePlan } from '../conversation/plans.js';
 import { usageReport } from '../usage/usage-report.js';
 import type { PlanUsage } from '../providers/usage.js';
 import type { Scheduler } from '../schedule/scheduler.js';
@@ -162,6 +162,12 @@ export interface RuntimeOptions {
    * "No" sends it back to work. On unless set to false.
    */
   confirmCompletion?: boolean;
+  /**
+   * The plan-first rule: in a stored conversation, every shell command except
+   * talking, reading and the plan commands is refused until the run has
+   * written a plan or `sfa-msg plan none` (the web app turns it on).
+   */
+  requirePlan?: boolean;
   /** Scheduled tasks for `sfa-msg schedule` (the web app's scheduler). */
   scheduler?: Scheduler;
   /** The 5-hour and weekly windows and key spend of an agent's current account, for `sfa-msg usage`. */
@@ -323,6 +329,7 @@ export class AgentRuntime implements AgentMessenger {
   private readonly web: WebAccess;
   readonly git?: GitWorkspaces;
   private readonly scheduler?: Scheduler;
+  private readonly requirePlan: boolean;
   private readonly usageFor?: (agent: string) => PlanUsage | undefined;
   readonly fullControl: FullControlManager;
   readonly ui: UiService;
@@ -363,6 +370,7 @@ export class AgentRuntime implements AgentMessenger {
     this.web = options.web ?? new BrightDataWeb(() => new ProviderRegistry().webKey());
     if (options.git) this.git = options.git;
     if (options.scheduler) this.scheduler = options.scheduler;
+    this.requirePlan = options.requirePlan ?? false;
     if (options.usageFor) this.usageFor = options.usageFor;
   }
 
@@ -446,6 +454,7 @@ export class AgentRuntime implements AgentMessenger {
         },
       };
     }
+    const planGate = this.planGate(conversation, role, link);
     const ctx: ToolContext = {
       agentId: node.id,
       ...(role === 'main' && agentPath.length === 1 ? { fullControl: { manager: this.fullControl, owner: link } } : {}),
@@ -455,6 +464,7 @@ export class AgentRuntime implements AgentMessenger {
       get container() { return { level: level(), roots: runtime.projectFolders(node.id), hidden: runtime.hiddenPaths(), ...current()?.container }; },
       patchFormat: this.patchFormat(d),
       commands,
+      ...(planGate ? { gate: planGate } : {}),
     };
     const hostGrant = role === 'main' && agentPath.length === 1 ? { manager: this.fullControl, owner: link } : undefined;
     commands.ui = {
@@ -471,6 +481,25 @@ export class AgentRuntime implements AgentMessenger {
     // sfa-msg runs the same actions, with the same checks, from the shell.
     commands.msg = { run: (params, signal) => messageTool.validateBuildAndExecute(params as never, signal), extras: this.msgExtras(node, conversation, role, link, ctx) };
     return tools;
+  }
+
+  /**
+   * The plan-first rule for one run: until the thread's plan changes during
+   * this run (plan set, update or none), only talking, reading and the plan
+   * commands run. Undefined when the rule is off or there is no stored thread.
+   */
+  private planGate(conversation: ConversationService | undefined, role: 'main' | 'thread', link: RunLink): ((command: string) => string | undefined) | undefined {
+    if (!this.requirePlan || !conversation?.file) return undefined;
+    const db = conversation.database ?? this.conversation?.database;
+    const thread = role === 'thread' ? link.partner?.thread : conversation.threadId;
+    if (!db || !thread) return undefined;
+    const plans = new PlanStore(db);
+    const start = plans.view(thread).revision;
+    return (command) => {
+      if (plans.view(thread).revision > start) return undefined;
+      const r = commandAllowedBeforePlan(command);
+      return r.allowed ? undefined : r.reason;
+    };
   }
 
   /** Runs a scheduled task's script in the agent's container; returns what it printed (stdout). */

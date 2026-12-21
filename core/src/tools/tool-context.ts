@@ -28,6 +28,8 @@ export interface ToolContext {
   readonly patchFormat?: PatchFormat;
   /** SF Agents' own commands this agent may run (`sfa-artifact`, `sfa-mcp`). */
   readonly commands?: HostCommands;
+  /** Refuses a command before it runs (the plan-first rule): the reason, or undefined to allow it. */
+  readonly gate?: (command: string) => string | undefined;
 }
 
 /** What the model gets of one tool result; longer output is kept whole and read back with message action "output". */
