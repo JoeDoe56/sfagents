@@ -29,6 +29,7 @@ import { openSearch } from './searchsheet.js';
 import { openApp } from './appview.js';
 import { openRemoteDesktop, remoteEvent } from './remotesheet.js';
 import { goToSignIn, getJson } from './api.js';
+import { toast } from './dialogs.js';
 import { setupDictation, dictationEvent } from './dictation.js';
 import { createGradientUnderlay } from './vendor/sfgl/src/underlay/gradient.js';
 import { onHold } from './menu.js';
@@ -1546,6 +1547,10 @@ function listen() {
   stream.addEventListener('files', () => fileManager.filesChanged());
   stream.addEventListener('view', (e) => fileManager.applyView(JSON.parse(e.data).files));
   stream.addEventListener('usage', (e) => agentSheet?.setUsage?.(JSON.parse(e.data)));
+  stream.addEventListener('usage-warning', (e) => {
+    const w = JSON.parse(e.data);
+    toast(`Plan usage: ${w.window} window at ${w.percent}%`);
+  });
   stream.addEventListener('dictation', (e) => dictationEvent(JSON.parse(e.data)));
   stream.addEventListener('screen', (e) => remoteEvent(JSON.parse(e.data)));
   stream.addEventListener('notice', (e) => {
