@@ -35,6 +35,20 @@ interface Database {
 
 const SCHEMA_VERSION = 1;
 
+/** A scheduled task as stored. Times are epoch milliseconds (UTC). */
+export interface ScheduleRow {
+  id: string;
+  agent: string;
+  cron: string;
+  kind: 'note' | 'script';
+  body: string;
+  paused: boolean;
+  created: number;
+  lastRun: number | null;
+  lastResult: string | null;
+  nextRun: number | null;
+}
+
 function openDatabase(file: string): Database {
   let sqlite: { DatabaseSync: new (file: string) => Database };
   try {
@@ -79,6 +93,18 @@ function openDatabase(file: string): Database {
     CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread, seq);
     CREATE TABLE IF NOT EXISTS model_lists (provider TEXT PRIMARY KEY, at INTEGER NOT NULL, json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS usage_snapshots (provider TEXT PRIMARY KEY, at INTEGER NOT NULL, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS schedules (
+      id TEXT PRIMARY KEY,
+      agent TEXT NOT NULL,
+      cron TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      body TEXT NOT NULL,
+      paused INTEGER NOT NULL DEFAULT 0,
+      created INTEGER NOT NULL,
+      last_run INTEGER,
+      last_result TEXT,
+      next_run INTEGER
+    );
   `);
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get();
   if (!row) db.prepare("INSERT INTO meta (key, value) VALUES ('schema', ?)").run(String(SCHEMA_VERSION));
@@ -142,6 +168,36 @@ export class ConversationDatabase {
 
   putUsageSnapshot(provider: string, at: number, json: string): void {
     this.db.prepare('INSERT INTO usage_snapshots (provider, at, json) VALUES (?, ?, ?) ON CONFLICT(provider) DO UPDATE SET at = excluded.at, json = excluded.json').run(provider, at, json);
+  }
+
+  /** Every stored schedule, or those of one agent (oldest first). */
+  schedules(agent?: string): ScheduleRow[] {
+    const rows = agent === undefined ? this.db.prepare('SELECT * FROM schedules ORDER BY created').all() : this.db.prepare('SELECT * FROM schedules WHERE agent = ? ORDER BY created').all(agent);
+    return rows.map((r) => ({
+      id: String(r['id']),
+      agent: String(r['agent']),
+      cron: String(r['cron']),
+      kind: String(r['kind']) as ScheduleRow['kind'],
+      body: String(r['body']),
+      paused: Number(r['paused']) === 1,
+      created: Number(r['created']),
+      lastRun: r['last_run'] == null ? null : Number(r['last_run']),
+      lastResult: r['last_result'] == null ? null : String(r['last_result']),
+      nextRun: r['next_run'] == null ? null : Number(r['next_run']),
+    }));
+  }
+
+  /** Writes a schedule row (insert, or update of the same id). */
+  putSchedule(row: ScheduleRow): void {
+    this.db
+      .prepare(
+        'INSERT INTO schedules (id, agent, cron, kind, body, paused, created, last_run, last_result, next_run) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET agent = excluded.agent, cron = excluded.cron, kind = excluded.kind, body = excluded.body, paused = excluded.paused, last_run = excluded.last_run, last_result = excluded.last_result, next_run = excluded.next_run',
+      )
+      .run(row.id, row.agent, row.cron, row.kind, row.body, row.paused ? 1 : 0, row.created, row.lastRun, row.lastResult, row.nextRun);
+  }
+
+  deleteSchedule(id: string): void {
+    this.db.prepare('DELETE FROM schedules WHERE id = ?').run(id);
   }
 
   hasThread(id: string): boolean {

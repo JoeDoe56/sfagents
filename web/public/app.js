@@ -25,6 +25,7 @@ import { sheetOpen, openSheet } from './modalsheet.js';
 import { openAgentSheet, agentSheetOpen } from './agentsheet.js';
 import { openSettingsSheet, settingsEvent } from './settingssheet.js';
 import { openTerminal, terminalsChanged } from './terminal.js';
+import { openTasks } from './tasks.js';
 import { openSearch } from './searchsheet.js';
 import { openApp } from './appview.js';
 import { openRemoteDesktop, remoteEvent } from './remotesheet.js';
@@ -205,21 +206,23 @@ const modeRailEl = $('modeRail');
 sheetScroll.hidden = false;
 
 // The buttons beside the monitor: the same circles as everywhere.
-function sideButton(id, label, symbol, size) {
+function sideButton(id, label, symbol, size, host = $('sideButtons')) {
   const button = createButton({ symbol, aria: label, glass: 'control' });
   button.el.id = id;
   button.el.classList.add('side');
   button.el.setAttribute('aria-haspopup', 'dialog');
   if (!symbol) button.el.insertAdjacentHTML('afterbegin', TERMINAL_GLYPH);
   else if (size) button.setSymbol(symbol, size);
-  $('sideButtons').append(button.el);
+  host.append(button.el);
   return button;
 }
 const TERMINAL_GLYPH = '<svg class="term-glyph" viewBox="0 0 24 24" width="22" height="22"><rect x="2.5" y="4" width="19" height="16" rx="4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M7 9.5l3 2.5-3 2.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.5 15h4.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>';
 sideButton('settingsBtn', 'Settings', 'gear', 23);
-sideButton('terminalBtn', 'Terminal', null);
-sideButton('remoteBtn', 'Remote Desktop', 'desktopcomputer', 22);
+// Terminal and Remote Desktop sit inside the monitor box; Tasks takes their column.
+sideButton('tasksBtn', 'Tasks', 'list.bullet', 22);
 sideButton('searchBtn', 'Search messages and artifacts', 'magnifyingglass', 21);
+sideButton('terminalBtn', 'Terminal', null, undefined, $('monActions'));
+sideButton('remoteBtn', 'Remote Desktop', 'desktopcomputer', 22, $('monActions'));
 // The expand button on the monitor is a small circle of glass on the monitor's glass.
 const expandButton = createButton({ symbol: 'arrow.up.left.and.arrow.down.right', aria: 'Open Files', glass: 'control', className: 'mon-expand' });
 expandButton.setSymbol('arrow.up.left.and.arrow.down.right', 12);
@@ -2085,6 +2088,7 @@ function openSettings() {
 
 $('settingsBtn').addEventListener('click', openSettings);
 $('terminalBtn').addEventListener('click', () => openTerminal().catch((error) => notice(error.message, 'error')));
+$('tasksBtn').addEventListener('click', () => openTasks().catch((error) => notice(error.message, 'error')));
 $('remoteBtn').addEventListener('click', () => openRemoteDesktop().catch((error) => notice(error.message, 'error')));
 $('searchBtn').addEventListener('click', () =>
   openSearch({
