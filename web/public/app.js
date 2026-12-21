@@ -512,7 +512,9 @@ function entries() {
   // live run's steps so far, where they stay once the agent reads them.
   const pushWaiting = () => {
     for (const p of state.pending) pushUser(push, { ...msgEntry(p, 'out'), key: p.id });
-    for (const o of state.outbox) pushUser(push, { key: o.key, type: 'msg', side: 'out', text: o.text, root: o.root, view: o.view, pending: true });
+    // A message already waiting (pending) is not shown again from the outbox.
+    const waiting = new Set(state.pending.map((p) => p.text));
+    for (const o of state.outbox) if (!waiting.has(o.text)) pushUser(push, { key: o.key, type: 'msg', side: 'out', text: o.text, root: o.root, view: o.view, pending: true });
   };
   if (state.live) {
     const root = state.live.replyTo;

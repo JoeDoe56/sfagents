@@ -250,6 +250,8 @@ interface LiveSegment {
 
 interface LiveRun {
   id: string;
+  /** When the run started (ms since the epoch): the status line counts from it. */
+  since: number;
   controller: AbortController;
   segments: LiveSegment[];
   /** An inline reply's run: the first message of its reply thread. */
@@ -1963,7 +1965,7 @@ export class WebServer {
       fullControl: this.runtime.fullControl.status(),
       sections: displaySections(this.conversation.state),
       mode: this.modeInfo(),
-      live: this.live ? { id: this.live.id, segments: this.live.segments, ...(this.live.replyTo ? { replyTo: this.live.replyTo } : {}) } : null,
+      live: this.live ? { id: this.live.id, since: this.live.since, segments: this.live.segments, ...(this.live.replyTo ? { replyTo: this.live.replyTo } : {}) } : null,
       reactions: this.reactions.all(),
       read: this.read,
       pending: this.displayPending(this.chat),
@@ -2926,7 +2928,7 @@ export class WebServer {
 
   private startRun(chat: AgentChat, p: PendingInput): string {
     const id = `w${randomBytes(6).toString('hex')}`;
-    const live: LiveRun = { id, controller: new AbortController(), segments: [], taken: [] };
+    const live: LiveRun = { id, since: Date.now(), controller: new AbortController(), segments: [], taken: [] };
     chat.live = live;
     const it = chat.session.send(p.text, {
       signal: live.controller.signal,
