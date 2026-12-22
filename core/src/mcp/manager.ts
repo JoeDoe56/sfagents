@@ -263,6 +263,46 @@ export class McpManager {
     return result as McpCallResult;
   }
 
+  private async live(server: string): Promise<{ client: Client; timeout: number }> {
+    const conn = await this.connection(server);
+    if (conn.closed) throw new Error(`MCP server "${server}" connection is closed`);
+    return { client: conn.client, timeout: this.config.servers[server]?.timeout ?? DEFAULT_MCP_REQUEST_TIMEOUT_MS };
+  }
+
+  /** The server's resources and resource templates (none when it does not offer them). */
+  async listResources(server: string, signal?: AbortSignal) {
+    const { client, timeout } = await this.live(server);
+    if (!client.getServerCapabilities()?.resources) return { resources: [], templates: [] };
+    const options = { timeout, ...(signal ? { signal } : {}) };
+    const { resources } = await client.listResources(undefined, options);
+    const { resourceTemplates } = await client.listResourceTemplates(undefined, options);
+    return { resources, templates: resourceTemplates };
+  }
+
+  async readResource(server: string, uri: string, signal?: AbortSignal) {
+    const { client, timeout } = await this.live(server);
+    return (await client.readResource({ uri }, { timeout, ...(signal ? { signal } : {}) })).contents;
+  }
+
+  /** The server's prompts (none when it does not offer them). */
+  async listPrompts(server: string, signal?: AbortSignal) {
+    const { client, timeout } = await this.live(server);
+    if (!client.getServerCapabilities()?.prompts) return [];
+    return (await client.listPrompts(undefined, { timeout, ...(signal ? { signal } : {}) })).prompts;
+  }
+
+  async getPrompt(server: string, name: string, args: Record<string, string>, signal?: AbortSignal) {
+    const { client, timeout } = await this.live(server);
+    return client.getPrompt({ name, arguments: args }, { timeout, ...(signal ? { signal } : {}) });
+  }
+
+  /** Suggested values for an argument of a prompt or resource template (none when the server does not offer them). */
+  async complete(server: string, ref: { type: 'ref/prompt'; name: string } | { type: 'ref/resource'; uri: string }, argument: { name: string; value: string }, signal?: AbortSignal): Promise<string[]> {
+    const { client, timeout } = await this.live(server);
+    if (!client.getServerCapabilities()?.completions) return [];
+    return (await client.complete({ ref, argument }, { timeout, ...(signal ? { signal } : {}) })).completion.values;
+  }
+
   /** Connects to every configured server and reports its status. */
   async statusAll(): Promise<McpServerState[]> {
     return Promise.all(this.serverNames().map((name) => this.status(name)));

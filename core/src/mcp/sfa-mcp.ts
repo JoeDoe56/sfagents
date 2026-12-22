@@ -20,6 +20,10 @@ export const MCP_USAGE = [
   '  sfa-mcp call <server> <tool> [json]  calls a tool; the arguments are a JSON object',
   '  sfa-mcp call <server> <tool> --stdin reads the JSON arguments from stdin (for long input)',
   '  sfa-mcp call <server> <tool> --<arg> <value> ...  the same, with flags named by the tool\'s input schema',
+  '  sfa-mcp resources <server>           data the server offers to read, and templates for more',
+  '  sfa-mcp read <server> <uri>          reads one resource',
+  '  sfa-mcp prompts <server>             the server\'s ready-made prompts and their arguments',
+  '  sfa-mcp prompt <server> <name> --<arg> <value> ...  fills in a prompt and prints it',
 ].join('\n');
 
 type SchemaProp = { type?: string | string[] };
@@ -182,13 +186,8 @@ async function call(grant: McpGrant, args: readonly string[], stdin: string | un
   if (!tools.some((t) => t.name === tool)) {
     return { ok: false, error: `${server} has no tool "${tool}" for this agent. Its tools: ${tools.map((t) => t.name).join(', ') || 'none'}.` };
   }
-  const limited = grant.servers.get(server);
-  if (limited?.callLimit !== undefined && limited.used) {
-    if (limited.used.calls >= limited.callLimit) {
-      return { ok: false, error: `${server} has used all ${limited.callLimit} of its calls for this run (callLimit in mcp.json). Continue without it.` };
-    }
-    limited.used.calls++;
-  }
+  const over = countCall(grant, server);
+  if (over) return over;
   if (grant.later && grant.needsApproval?.(server, tool)) {
     grant.later.defer(server, tool, params);
     // Not a success: a script must not take this text for the tool's result.
@@ -216,6 +215,59 @@ export async function runApprovedCall(grant: McpGrant, server: string, tool: str
   }
 }
 
+/** Counts a use of the server against its callLimit; the refusal when the limit is reached. */
+function countCall(grant: McpGrant, server: string): McpReply | undefined {
+  const limited = grant.servers.get(server);
+  if (limited?.callLimit === undefined || !limited.used) return undefined;
+  if (limited.used.calls >= limited.callLimit) {
+    return { ok: false, error: `${server} has used all ${limited.callLimit} of its calls for this run (callLimit in mcp.json). Continue without it.` };
+  }
+  limited.used.calls++;
+  return undefined;
+}
+
+/** resources, read, prompts and prompt: reading what an attached server offers needs no approval. */
+async function offer(grant: McpGrant, op: string, args: readonly string[], signal: AbortSignal): Promise<McpReply> {
+  const [server, name, ...flags] = args;
+  if (!server || ((op === 'read' || op === 'prompt') && !name)) return { ok: false, error: MCP_USAGE };
+  if (!grant.servers.has(server)) return { ok: false, error: `No MCP server "${server}" for this agent. Yours: ${[...grant.servers.keys()].join(', ') || 'none'}.` };
+  try {
+    if (op === 'resources') {
+      const { resources, templates } = await grant.manager.listResources(server, signal);
+      const line = (uri: string, r: { name: string; description?: string; mimeType?: string }) => `- ${uri}  ${r.name}${r.mimeType ? ` (${r.mimeType})` : ''}${r.description ? `: ${r.description}` : ''}`;
+      const out = [...resources.map((r) => line(r.uri, r)), ...(templates.length ? ['Templates (fill in the {parts}, then read the address):', ...templates.map((t) => line(t.uriTemplate, t))] : [])];
+      return { ok: true, text: out.join('\n') || `${server} offers no resources.` };
+    }
+    if (op === 'prompts') {
+      const prompts = await grant.manager.listPrompts(server, signal);
+      const out = prompts.map((p) => `- ${p.name}${p.description ? `: ${p.description}` : ''}${(p.arguments ?? []).map((a) => `\n    --${a.name}${a.required ? ' (required)' : ''}${a.description ? `  ${a.description}` : ''}`).join('')}`);
+      return { ok: true, text: out.join('\n') || `${server} offers no prompts.` };
+    }
+    if (op === 'read') {
+      const over = countCall(grant, server);
+      if (over) return over;
+      const contents = await grant.manager.readResource(server, name!, signal);
+      const out = contents.map((c) => ('text' in c ? c.text : `[${c.uri}: binary, ${c.mimeType ?? 'unknown type'}, about ${Math.floor((c.blob.length * 3) / 4)} bytes]`));
+      return { ok: true, text: out.join('\n\n') || '(empty resource)' };
+    }
+    const prompt = (await grant.manager.listPrompts(server, signal)).find((p) => p.name === name);
+    if (!prompt) return { ok: false, error: `${server} has no prompt "${name}". See sfa-mcp prompts ${server}.` };
+    const wanted = prompt.arguments ?? [];
+    const built = argsFromFlags(flags, { properties: Object.fromEntries(wanted.map((a) => [a.name, { type: 'string' }])) });
+    if (!built.ok) return built;
+    const missing = wanted.filter((a) => a.required && built.params[a.name] === undefined).map((a) => `--${a.name}`);
+    if (missing.length) return { ok: false, error: `The prompt "${name}" needs ${missing.join(', ')}.` };
+    // Only a request that is really sent counts.
+    const over = countCall(grant, server);
+    if (over) return over;
+    const { messages } = await grant.manager.getPrompt(server, name!, built.params as Record<string, string>, signal);
+    return { ok: true, text: messages.map((m) => `${m.role}: ${transformMcpResult(name!, { content: [m.content as Record<string, unknown>] })}`).join('\n\n') || '(empty prompt)' };
+  } catch (error) {
+    if (isAbortError(error) || signal.aborted) return { ok: false, error: 'Cancelled.' };
+    return { ok: false, error: `sfa-mcp ${op} on ${server} failed: ${getErrorMessage(error)}` };
+  }
+}
+
 /** Runs `sfa-mcp <args>` for one agent. */
 export async function runMcpCommand(grant: McpGrant | undefined, args: readonly string[], o: { stdin?: string; signal: AbortSignal }): Promise<McpReply> {
   const [op, ...rest] = args;
@@ -223,5 +275,6 @@ export async function runMcpCommand(grant: McpGrant | undefined, args: readonly 
   if (!grant) return { ok: false, error: 'This agent has no MCP servers (tools.mcpServers in its agent file).' };
   if (op === 'list') return list(grant, rest[0]);
   if (op === 'call') return call(grant, rest, o.stdin, o.signal);
+  if (['resources', 'read', 'prompts', 'prompt'].includes(op)) return offer(grant, op, rest, o.signal);
   return { ok: false, error: MCP_USAGE };
 }
