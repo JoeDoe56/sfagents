@@ -28,6 +28,7 @@ import {
   type AgentTree,
   type McpGrantForm,
   type McpServerState,
+  type McpSignInTarget,
   type McpToolMode,
   type SecretStore,
 } from '@sfagents/core';
@@ -137,7 +138,7 @@ export class McpApi {
     if (from.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(from.hostname)) {
       throw new ApiError(409, 'Signing in needs SF Agents opened over https, or on the computer it runs on (http://127.0.0.1).');
     }
-    let target: { url: string; headers?: Record<string, string> } | undefined;
+    let target: McpSignInTarget | undefined;
     try {
       target = await this.options.manager().signInTarget(name);
       return { url: await this.signIns.start(name, target, `${from.origin}/mcp/callback`) };
@@ -277,7 +278,7 @@ export class McpApi {
     this.options.log(`web: saved MCP server "${name}"`);
     this.options.reload();
     await this.forgetUnused(name, before);
-    if (isObject(before) && before['httpUrl'] !== server['httpUrl']) await this.dropSignIn(name);
+    if (isObject(before) && (before['httpUrl'] !== server['httpUrl'] || JSON.stringify(before['oauth']) !== JSON.stringify(server['oauth']))) await this.dropSignIn(name);
     return { ok: true };
   }
 

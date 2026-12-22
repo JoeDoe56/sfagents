@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import {
   auth,
   Client,
+  computeScopeUnion,
   extractWWWAuthenticateParams,
   StreamableHTTPClientTransport,
   type AuthProvider,
@@ -24,6 +25,16 @@ import type { SecretStore } from '../providers/secrets.js';
 const SIGN_IN_MS = 15 * 60_000;
 const CONNECT_MS = 30_000;
 
+/** A server to sign in to. */
+export interface McpSignInTarget {
+  url: string;
+  headers?: Record<string, string>;
+  /** An app registered beforehand (mcp.json `oauth`). */
+  client?: { clientId: string; clientSecret?: string };
+  /** The server wants more access than the stored sign-in has. */
+  more?: { scope?: string; resourceMetadataUrl?: URL };
+}
+
 interface SignInData {
   /** The server address the sign-in is for. */
   url: string;
@@ -31,6 +42,8 @@ interface SignInData {
   redirectUrl: string;
   client?: StoredOAuthClientInformation;
   tokens?: StoredOAuthTokens;
+  /** What the sign-in allows. */
+  scope?: string;
   discovery?: OAuthDiscoveryState;
 }
 
@@ -262,25 +275,33 @@ export class McpSignIns {
   ) {}
 
   /** Starts signing in to a server; returns the page to open. */
-  async start(server: string, target: { url: string; headers?: Record<string, string> }, redirectUrl: string): Promise<string> {
+  async start(server: string, target: McpSignInTarget, redirectUrl: string): Promise<string> {
     await this.secrets.check();
     const before = await readSignIn(this.secrets, server, target.url);
     // A registered client is used again only with the return address it was registered with.
-    const client = before?.redirectUrl === redirectUrl ? before.client : undefined;
+    const client: StoredOAuthClientInformation | undefined = target.client
+      ? { client_id: target.client.clientId, ...(target.client.clientSecret ? { client_secret: target.client.clientSecret } : {}) }
+      : before?.redirectUrl === redirectUrl
+        ? before.client
+        : undefined;
+    // Asking for more keeps what was allowed before.
+    const scope = target.more ? computeScopeUnion(before?.scope, before?.tokens?.scope, target.more.scope) : undefined;
     const flow = new SignInFlow(server, { url: target.url, redirectUrl, ...(client ? { client } : {}) }, this.clientMetadataUrl);
     // Connecting lets the server say which sign-in and scope it wants.
     const connecting = new Client({ name: 'sfagents', version: '0.1.0' }, { versionNegotiation: { mode: 'auto' } });
     const fetchFn = fetchWithOwnHeaders(target.url, target.headers);
     let failure: unknown;
     try {
-      await connecting.connect(new StreamableHTTPClientTransport(new URL(target.url), { authProvider: flow, fetch: fetchFn }), { timeout: CONNECT_MS });
+      if (!target.more) await connecting.connect(new StreamableHTTPClientTransport(new URL(target.url), { authProvider: flow, fetch: fetchFn }), { timeout: CONNECT_MS });
     } catch (error) {
       failure = error;
     } finally {
       await connecting.close().catch(() => {});
     }
     // Some servers connect without a sign-in and only want one for their tools.
-    if (!flow.page && !failure) await auth(flow, { serverUrl: target.url, fetchFn });
+    if (!flow.page && !failure) {
+      await auth(flow, { serverUrl: target.url, fetchFn, ...(scope ? { scope } : {}), ...(target.more?.resourceMetadataUrl ? { resourceMetadataUrl: target.more.resourceMetadataUrl } : {}) });
+    }
     if (!flow.page) throw failure ?? new Error('the server gave no sign-in page');
     for (const [id, f] of this.flows) if (f.flow.server === server) this.drop(id);
     const timer = setTimeout(() => this.drop(flow.id), SIGN_IN_MS);
@@ -297,6 +318,9 @@ export class McpSignIns {
     this.drop(id); // a state works once
     await new StreamableHTTPClientTransport(new URL(flow.data.url), { authProvider: flow }).finishAuth(params);
     if (!flow.data.tokens) throw new Error('the server gave no access');
+    // A server that names no scope allowed what was asked for.
+    const scope = (flow.data.tokens as StoredOAuthTokens).scope ?? flow.page?.searchParams.get('scope');
+    if (scope) flow.data.scope = scope;
     await inTurn(flow.server, () => this.secrets.set(entryOf(flow.server), JSON.stringify(flow.data)));
     return flow.server;
   }

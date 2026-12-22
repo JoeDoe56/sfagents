@@ -153,6 +153,8 @@ function openServer({ name, definition, isNew = false, onSaved }) {
     env: pairs(d.env),
     url: d.httpUrl ?? '',
     headers: pairs(d.headers),
+    clientId: d.oauth?.clientId ?? '',
+    clientSecret: '', // typed now; a stored one is never shown again
     timeout: d.timeout ? String(d.timeout / 1000) : '',
     callLimit: d.callLimit ? String(d.callLimit) : '',
     network: d.network ?? '',
@@ -162,7 +164,7 @@ function openServer({ name, definition, isNew = false, onSaved }) {
   /** What the server is sent: the definition, and typed secrets by name. */
   function request() {
     const server = { ...d };
-    for (const k of ['command', 'args', 'cwd', 'env', 'httpUrl', 'headers', 'timeout', 'callLimit', 'network']) delete server[k];
+    for (const k of ['command', 'args', 'cwd', 'env', 'httpUrl', 'headers', 'oauth', 'timeout', 'callLimit', 'network']) delete server[k];
     const secrets = {};
     const record = (list) =>
       Object.fromEntries(
@@ -182,6 +184,14 @@ function openServer({ name, definition, isNew = false, onSaved }) {
     } else {
       server.httpUrl = form.url.trim();
       if (form.headers.length) server.headers = record(form.headers);
+      if (form.clientId.trim()) {
+        server.oauth = { clientId: form.clientId.trim() };
+        if (form.clientSecret) {
+          // With spaces, so no header can have the same name.
+          secrets['oauth client secret'] = form.clientSecret;
+          server.oauth.clientSecret = '${secret:oauth client secret}';
+        } else if (d.oauth?.clientSecret) server.oauth.clientSecret = d.oauth.clientSecret;
+      }
     }
     if (form.timeout.trim()) server.timeout = Math.round(Number(form.timeout) * 1000);
     if (form.callLimit.trim()) server.callLimit = Number(form.callLimit);
@@ -313,6 +323,16 @@ function openServer({ name, definition, isNew = false, onSaved }) {
       first.push(field('Address', form.url, set('url'), { placeholder: 'https://example.com/mcp', inputMode: 'url' }));
       nodes.push(section(null, first, 'The address is saved in mcp.json as typed, so put a key in a secret header instead.'));
       nodes.push(section('Headers', pairRows(form.headers, 'Header')));
+      nodes.push(
+        section(
+          'Sign-In App',
+          [
+            field('Client ID', form.clientId, set('clientId'), { placeholder: 'Optional' }),
+            field('Client Secret', form.clientSecret, set('clientSecret'), { type: 'password', placeholder: d.oauth?.clientSecret ? 'Unchanged' : 'Optional' }),
+          ],
+          `Only for services where you register an app yourself first. Give them this return address: ${location.origin}/mcp/callback`,
+        ),
+      );
     }
     testRow = createRow({
       title: 'Test Connection',

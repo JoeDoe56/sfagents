@@ -27,6 +27,8 @@ export interface McpServerConfig {
   /** Streamable HTTP transport */
   httpUrl?: string;
   headers?: Record<string, string>;
+  /** An app registered with the server's sign-in beforehand, for servers that do not register clients themselves. */
+  oauth?: { clientId: string; clientSecret?: string };
   /** Connection and per-request timeout in milliseconds. */
   timeout?: number;
   /** Most calls to this server per agent run (undefined = no limit). */
@@ -61,6 +63,7 @@ const SERVER_KEYS = [
   'cwd',
   'httpUrl',
   'headers',
+  'oauth',
   'timeout',
   'callLimit',
   'network',
@@ -164,6 +167,13 @@ function parseServer(name: string, value: unknown, file: string, baseDir: string
   }
   cfg.headers = stringRecord(v['headers'], file, `${f}.headers`);
   if (cfg.headers && cfg.command) fail(file, `${f}.headers`, 'is only valid for HTTP servers');
+  const oauth = stringRecord(v['oauth'], file, `${f}.oauth`);
+  if (oauth) {
+    if (cfg.command) fail(file, `${f}.oauth`, 'is only valid for HTTP servers');
+    for (const key of Object.keys(oauth)) if (key !== 'clientId' && key !== 'clientSecret') fail(file, `${f}.oauth.${key}`, 'unknown field. Allowed fields: clientId, clientSecret');
+    if (!oauth['clientId']) fail(file, `${f}.oauth.clientId`, 'must be a non-empty string');
+    cfg.oauth = { clientId: oauth['clientId'], ...(oauth['clientSecret'] ? { clientSecret: oauth['clientSecret'] } : {}) };
+  }
   if (v['timeout'] !== undefined) {
     if (typeof v['timeout'] !== 'number' || !Number.isInteger(v['timeout']) || v['timeout'] < 100 || v['timeout'] > 3_600_000) {
       fail(file, `${f}.timeout`, 'must be an integer number of milliseconds between 100 and 3600000');
@@ -243,5 +253,8 @@ export function resolveServerConfig(cfg: McpServerConfig, env: NodeJS.ProcessEnv
     env: mapRecord(cfg.env),
     httpUrl: cfg.httpUrl !== undefined ? resolveEnvVarsInString(cfg.httpUrl, env) : undefined,
     headers: mapRecord(cfg.headers),
+    ...(cfg.oauth
+      ? { oauth: { clientId: resolveEnvVarsInString(cfg.oauth.clientId, env), ...(cfg.oauth.clientSecret ? { clientSecret: resolveEnvVarsInString(cfg.oauth.clientSecret, env) } : {}) } }
+      : {}),
   };
 }

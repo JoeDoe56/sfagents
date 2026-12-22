@@ -18,7 +18,7 @@
 
 import { setTimeout as sleep } from 'node:timers/promises';
 import { TasksClientExtension } from '@modelcontextprotocol/client/ext/tasks';
-import { Client, isInputRequiredResult, StreamableHTTPClientTransport, type ElicitResult, type Transport } from '@modelcontextprotocol/client';
+import { Client, extractWWWAuthenticateParams, isInputRequiredResult, StreamableHTTPClientTransport, type ElicitResult, type Transport } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import fs from 'node:fs';
 import type { SecretStore } from '../providers/secrets.js';
@@ -29,7 +29,7 @@ import {
   type McpServerConfig,
   type McpTransportKind,
 } from './config.js';
-import { isSignedIn, StoredSignInAuth } from './oauth.js';
+import { isSignedIn, StoredSignInAuth, type McpSignInTarget } from './oauth.js';
 import { sanitizeChildEnv } from '../utils/child-env.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { createDebugLogger } from '../utils/debug.js';
@@ -163,6 +163,7 @@ async function expandKeyringRefs(cfg: McpServerConfig, secrets: SecretStore | un
     env: await mapRecord(cfg.env),
     httpUrl: cfg.httpUrl !== undefined ? await expandUrl(cfg.httpUrl) : undefined,
     headers: await mapRecord(cfg.headers),
+    ...(cfg.oauth ? { oauth: { clientId: await expand(cfg.oauth.clientId), ...(cfg.oauth.clientSecret ? { clientSecret: await expand(cfg.oauth.clientSecret) } : {}) } } : {}),
   };
 }
 
@@ -210,6 +211,8 @@ export class McpManager {
   private readonly stderrTails = new Map<string, string>();
   /** Servers whose last answer was 401 and that a sign-in may open. */
   private readonly unauthorized = new Set<string>();
+  /** Servers that refused a call because the sign-in does not allow enough, and what they want. */
+  private readonly moreAccess = new Map<string, NonNullable<McpSignInTarget['more']>>();
   private disposed = false;
 
   constructor(
@@ -231,17 +234,18 @@ export class McpManager {
   }
 
   /** An HTTP server's address and headers with everything filled in, to sign in to it. */
-  async signInTarget(name: string): Promise<{ url: string; headers?: Record<string, string> }> {
+  async signInTarget(name: string): Promise<McpSignInTarget> {
     const raw = this.config.servers[name];
     if (!raw?.httpUrl) throw new Error(`"${name}" is not an HTTP server, so there is nothing to sign in to`);
     if (hasOwnAuthorization(raw)) throw new Error(`"${name}" has its own Authorization header; remove it to sign in instead`);
     const cfg = await expandKeyringRefs(resolveServerConfig(raw, this.options.env ?? process.env), this.options.secrets, new Set());
-    return { url: cfg.httpUrl!, ...(cfg.headers ? { headers: cfg.headers } : {}) };
+    const more = this.moreAccess.get(name);
+    return { url: cfg.httpUrl!, ...(cfg.headers ? { headers: cfg.headers } : {}), ...(cfg.oauth ? { client: cfg.oauth } : {}), ...(more ? { more } : {}) };
   }
 
   private async signInState(name: string): Promise<{ signIn?: 'needed' | 'done' }> {
     const { secrets } = this.options;
-    if (this.unauthorized.has(name)) return { signIn: 'needed' };
+    if (this.unauthorized.has(name) || this.moreAccess.has(name)) return { signIn: 'needed' };
     if (!secrets || !this.config.servers[name]?.httpUrl) return {};
     try {
       return (await isSignedIn(secrets, name, (await this.signInTarget(name)).url)) ? { signIn: 'done' } : {};
@@ -270,6 +274,14 @@ export class McpManager {
                     this.unauthorized.add(name);
                     signIn.refused(response, init);
                   } else this.unauthorized.delete(name);
+                  if (response.status === 403 && init?.method === 'POST') {
+                    const { error, scope, resourceMetadataUrl } = extractWWWAuthenticateParams(response);
+                    if (error === 'insufficient_scope') {
+                      this.moreAccess.set(name, { ...(scope ? { scope } : {}), ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}) });
+                      await response.body?.cancel().catch(() => undefined);
+                      throw new Error('it needs more access than the sign-in allows; the person can sign in again (Settings → MCP Servers)');
+                    }
+                  }
                 }
                 return response;
               },
@@ -573,6 +585,7 @@ export class McpManager {
 
   /** Closes a server's connection; its next use connects again. */
   async disconnect(name: string): Promise<void> {
+    this.moreAccess.delete(name);
     const pending = this.connections.get(name);
     this.connections.delete(name);
     await pending?.then((conn) => conn.client.close()).catch(() => undefined);
