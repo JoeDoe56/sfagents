@@ -182,7 +182,8 @@ export class McpManager {
     const cfg = this.config.servers[name];
     if (!cfg) throw new Error(`Unknown MCP server "${name}"`);
     const timeoutMs = cfg.timeout ?? DEFAULT_MCP_CONNECT_TIMEOUT_MS;
-    const client = new Client({ name: 'sfagents', version: '0.1.0' }, { capabilities: {} });
+    // "auto": server/discover first (2026-07-28), then the initialize handshake for older servers. The SDK's default only does the latter.
+    const client = new Client({ name: 'sfagents', version: '0.1.0' }, { capabilities: {}, versionNegotiation: { mode: 'auto' } });
     let transport: Transport | undefined;
     try {
       transport = await this.createTransport(name, cfg);
