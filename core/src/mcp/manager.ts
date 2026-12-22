@@ -125,9 +125,9 @@ export interface McpManagerOptions {
 
 const KEYRING_REF = /\$\{keyring:((?:web:)?[A-Za-z0-9_.-]{1,80})\}/g;
 
-/** Replaces each `${keyring:NAME}` with the secret stored as `mcp:NAME`. Errors name the reference, never the value. */
-async function expandKeyringRefs(cfg: McpServerConfig, secrets: SecretStore | undefined): Promise<McpServerConfig> {
-  const expand = async (value: string): Promise<string> => {
+/** Replaces each `${keyring:NAME}` with the secret stored as `mcp:NAME`, noting the values in `used`. Errors name the reference, never the value. */
+async function expandKeyringRefs(cfg: McpServerConfig, secrets: SecretStore | undefined, used: Set<string>): Promise<McpServerConfig> {
+  const expand = async (value: string, encode: (secret: string) => string = (s) => s): Promise<string> => {
     const names = [...new Set([...value.matchAll(KEYRING_REF)].map((m) => m[1]!))];
     let out = value;
     for (const name of names) {
@@ -135,20 +135,35 @@ async function expandKeyringRefs(cfg: McpServerConfig, secrets: SecretStore | un
       // "web:NAME" names an existing keyring entry as it is; other names are mcp:NAME.
       const secret = await secrets.get(name.startsWith('web:') ? name : `mcp:${name}`);
       if (secret === null) throw new Error(`keyring entry "${name}" is not set (add it in Settings → MCP Servers)`);
-      out = out.split("${keyring:" + name + "}").join(secret);
+      used.add(secret);
+      out = out.split("${keyring:" + name + "}").join(encode(secret));
     }
     return out;
+  };
+  // In an address's query a secret is one value: a "+" or "&" in it must arrive as it is.
+  const expandUrl = async (url: string): Promise<string> => {
+    const q = url.indexOf('?');
+    return q < 0 ? expand(url) : (await expand(url.slice(0, q))) + (await expand(url.slice(q), encodeURIComponent));
   };
   const mapRecord = async (r?: Record<string, string>) =>
     r ? Object.fromEntries(await Promise.all(Object.entries(r).map(async ([k, v]) => [k, await expand(v)] as const))) : undefined;
   return {
     ...cfg,
     command: cfg.command !== undefined ? await expand(cfg.command) : undefined,
-    args: cfg.args ? await Promise.all(cfg.args.map(expand)) : undefined,
+    args: cfg.args ? await Promise.all(cfg.args.map((a) => expand(a))) : undefined,
     env: await mapRecord(cfg.env),
-    httpUrl: cfg.httpUrl !== undefined ? await expand(cfg.httpUrl) : undefined,
+    httpUrl: cfg.httpUrl !== undefined ? await expandUrl(cfg.httpUrl) : undefined,
     headers: await mapRecord(cfg.headers),
   };
+}
+
+/** Takes keyring values out of an error text (a server's address or its stderr may repeat them). */
+function withoutSecrets(text: string, used: ReadonlySet<string>): string {
+  let out = text;
+  for (const secret of [...used].filter(Boolean).sort((a, b) => b.length - a.length)) {
+    for (const form of new Set([secret, encodeURIComponent(secret)])) out = out.split(form).join('[hidden]');
+  }
+  return out;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
@@ -194,8 +209,9 @@ export class McpManager {
     return this.config.servers[name];
   }
 
-  private async createTransport(name: string, raw: McpServerConfig): Promise<Transport> {
-    const cfg = resolveServerConfig(await expandKeyringRefs(raw, this.options.secrets), this.options.env ?? process.env);
+  private async createTransport(name: string, raw: McpServerConfig, used: Set<string>): Promise<Transport> {
+    // The keyring comes last, so a "$" in a secret is never read as a variable.
+    const cfg = await expandKeyringRefs(resolveServerConfig(raw, this.options.env ?? process.env), this.options.secrets, used);
     if (cfg.httpUrl) {
       return new StreamableHTTPClientTransport(new URL(cfg.httpUrl), {
         requestInit: cfg.headers ? { headers: cfg.headers } : undefined,
@@ -252,8 +268,9 @@ export class McpManager {
       return (await only.ask(questionOf(name, request.params as Record<string, unknown>), only.signal)) as ElicitResult;
     });
     let transport: Transport | undefined;
+    const used = new Set<string>();
     try {
-      transport = await this.createTransport(name, cfg);
+      transport = await this.createTransport(name, cfg, used);
       await withTimeout(client.connect(transport, { timeout: timeoutMs }), timeoutMs, `connecting to MCP server "${name}"`);
       // A server whose tools cannot be listed is not usable.
       await this.readTools(client, cfg, timeoutMs);
@@ -268,7 +285,9 @@ export class McpManager {
     } catch (error) {
       await client.close().catch(() => {});
       const tail = this.stderrTails.get(name)?.trim();
-      const message = `${getErrorMessage(error)}${tail ? ` (server stderr: ${tail.slice(-500)})` : ''}`;
+      // Secrets go before the text is shortened, so a cut never leaves part of one.
+      const shownTail = tail ? withoutSecrets(tail, used).slice(-500) : '';
+      const message = `${withoutSecrets(getErrorMessage(error), used)}${shownTail ? ` (server stderr: ${shownTail})` : ''}`;
       this.errors.set(name, message);
       throw new Error(`MCP server "${name}" (${transportKind(cfg)}) failed: ${message}`);
     }

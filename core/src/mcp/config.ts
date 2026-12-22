@@ -221,6 +221,8 @@ export function loadMcpConfig(file: string): McpConfigFile {
 export function resolveEnvVarsInString(value: string, env: NodeJS.ProcessEnv = process.env): string {
   return value.replace(/\$(?:(\w+)|{([^}]+)})/g, (match, bare: string | undefined, braced: string | undefined) => {
     const name = (bare ?? braced)!;
+    // ${keyring:NAME} is filled in afterwards, by the manager.
+    if (braced?.startsWith('keyring:')) return match;
     const resolved = env[name];
     if (typeof resolved === 'string') return resolved;
     if (braced !== undefined) {
