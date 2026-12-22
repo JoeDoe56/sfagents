@@ -38,7 +38,10 @@ export function createDomGlass({ host, scroller, quality, scheduler, units = UNI
   // Glass inside a scroller of its own (a sheet's body: tiles, sliders) draws
   // on a canvas inside that scroller, so it scrolls with its elements on the
   // compositor instead of trailing them by a frame or more.
-  const scrollSurface = scroller && scroller !== host ? glass.surface({ host: scroller, bounds: 'scroll', z: 2 }) : null;
+  // Only for a scroller inside the host: a sheet's layer has the whole page as
+  // its scroller, and the sheet's own glass would land in the page, under the
+  // scrim and the sheets below.
+  const scrollSurface = scroller && scroller !== host && host.contains(scroller) ? glass.surface({ host: scroller, bounds: 'scroll', z: 2 }) : null;
   const surfaceFor = (el) => (scrollSurface && scroller.contains(el) ? scrollSurface : surface);
   const unregister = registerGlass(glass);
   const canvas = document.createElement('canvas');
