@@ -344,6 +344,8 @@ export async function main(argv: string[], streams: Streams = { stdout: process.
         git: defaultGitWorkspaces(conversation?.database ? { database: conversation.database } : {}),
       });
       registerCleanup(() => runtime.dispose());
+      // The bridge to the agents' containers keeps a docker exec open; without this the process never exits.
+      registerCleanup(() => containerManager().bridge.stop());
       if (conversation) registerCleanup(() => conversation.close());
       // Edits to agent files or mcp.json apply from the next turn.
       const watcher = watchProject({

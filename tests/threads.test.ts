@@ -218,7 +218,8 @@ describe('agents messaging each other in threads', () => {
     // Ungranted agents still cannot be messaged.
     const mainTools = providers.get('main')!.requests.flatMap((r) => r.messages.filter((m: unknown) => (m as { role: string }).role === 'tool').map(content));
     assert.ok(mainTools.some((t) => /params\/to must be equal to one of the allowed values/.test(t)), mainTools.join(' | '));
-    assert.deepEqual(events.filter((e) => e.type === 'agent_message').map((e) => (e as { from: string }).from), ['worker', 'worker']);
+    // The worker's question, main's answer joining the worker's run, and the worker's result.
+    assert.deepEqual(events.filter((e) => e.type === 'agent_message').map((e) => (e as { from: string }).from), ['worker', 'main', 'worker']);
     // Both messages from the worker are in the conversation, as the agent's (not the person's) messages.
     const notes = conversation.state.messages.filter((m) => m.event === 'agent');
     assert.deepEqual(notes.map((m) => m.agent), ['worker', 'worker']);

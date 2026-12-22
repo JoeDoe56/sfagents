@@ -72,7 +72,7 @@ describe('working context', () => {
     let ctx = buildWorkingContext(conv.state, TARGET, {}, '', { retrievable: true });
     let tools = toolTexts(ctx);
     assert.equal(tools.length, 3);
-    assert.match(tools[0]!, /^\[Output of shell from an earlier reply, \d+ chars.*"output" and call_id "c\d+"/);
+    assert.match(tools[0]!, /^\[Output of shell from an earlier reply, \d+ chars.*sfa-msg output c\d+ shows all of it/);
     assert.match(tools[1]!, /^\[Output of shell/);
     assert.equal(tools[2], `run 2\n${big}`, 'the current reply keeps its output');
     // The next reply keeps the same stubs: the reply before it stays whole, so the start is unchanged for the cache.
@@ -86,18 +86,18 @@ describe('working context', () => {
     assert.match(toolTexts(ctx)[2]!, /^\[Output of shell/);
     // Without a way to get it back, nothing is stubbed.
     assert.equal(toolTexts(buildWorkingContext(conv.state, TARGET, {}, '', { retrievable: false }))[0], `run 0\n${big}`);
-    // The message tool's "output" action shows it all.
-    const id = /call_id "(c\d+)"/.exec(toolTexts(ctx)[0]!)![1]!;
+    // sfa-msg output shows it all.
+    const id = /sfa-msg output (c\d+)/.exec(toolTexts(ctx)[0]!)![1]!;
     const shown = new ConversationActions(conv, 'read').output({ call_id: id });
     assert.equal(shown.error, undefined);
     assert.match(String(shown.llmContent), new RegExp(`Output:\\nrun 0\\n`));
   });
 
-  test('long tool output is shortened for the model and kept whole for message action "output"', () => {
+  test('long tool output is shortened for the model and kept whole for sfa-msg output', () => {
     const big = Array.from({ length: 3000 }, (_, i) => `line ${i}${i === 1234 ? ' NEEDLE' : ''}`).join('\n');
     const short = shortenToolOutput('call_big', big, 12_000);
     assert.ok(short.length <= 12_000, `${short.length}`);
-    assert.match(short, /message action "output" with call_id "call_big"/);
+    assert.match(short, /sfa-msg output call_big reads it/);
     assert.equal(shortenToolOutput('call_small', 'ok', 12_000), 'ok');
     assert.match(String(toolOutput({ call_id: 'call_big', grep: 'needle' }).llmContent), /^1 matching line\(s\).*\n1235: line 1234 NEEDLE$/);
     assert.match(String(toolOutput({ call_id: 'call_big', page: 2 }).llmContent), /^Page 2 of \d+/);
@@ -138,7 +138,7 @@ describe('working context', () => {
       if (msg.role === 'assistant' && msg.tool_calls) assert.equal(m[i + 1]!.role, 'tool');
       if (msg.role === 'tool') assert.ok(m[i - 1]!.role === 'assistant');
     });
-    assert.match(byWindow.systemExtra!, /25 earlier exchange\(s\) since the last context reset are not shown[\s\S]*action "search" or "sections"/);
+    assert.match(byWindow.systemExtra!, /25 earlier exchange\(s\) since the last context reset are not shown[\s\S]*sfa-msg search or sfa-msg sections/);
 
     const byBudget = buildWorkingContext(conv.state, TARGET, { recentExchanges: 100, maxInputTokens: 1500 }, '', { retrievable: true });
     assert.ok(byBudget.report.includedExchanges < 10 && byBudget.report.includedExchanges >= 1);
@@ -172,7 +172,7 @@ describe('working context', () => {
     assert.ok(ctx.messages.length <= 24);
     assert.ok(ctx.report.indexEntries <= 60 && ctx.report.indexEntries > 10, `${ctx.report.indexEntries}`);
     assert.equal(ctx.report.indexTotal, 150);
-    assert.match(ctx.systemExtra!, /more section\(s\) not listed — message action "sections" lists them \(paginated\)/);
+    assert.match(ctx.systemExtra!, /more section\(s\) not listed — sfa-msg sections list shows them \(paginated\)/);
     assert.match(ctx.systemExtra!, /\[s150\] Topic 149 detail .* ← current/);
     assert.match(ctx.systemExtra!, /\[s146\] Topic 145 area/, 'the current section\'s parent is shown');
     assert.match(ctx.systemExtra!, /current section \[s150\] has 2 earlier message\(s\) outside this context/);
@@ -198,7 +198,7 @@ describe('working context', () => {
       const last = req.messages[req.messages.length - 1]!;
       if (last.role === 'user') return { toolCalls: [msgCall({ action: 'search', query: 'migration', sections: true })] };
       const out = lastToolContent(req)!;
-      if (out.startsWith('Sections matching')) return { toolCalls: [msgCall({ action: 'sections', op: 'fetch', section: /\[(s\d+)\]/.exec(out)![1] })] };
+      if (out.includes('Sections matching')) return { toolCalls: [msgCall({ action: 'sections', op: 'fetch', section: /\[(s\d+)\]/.exec(out)![1] })] };
       return { text: `The ticket is ${/OPS-\d+/.exec(out)?.[0]}, window ${/Sunday \d\d:\d\d UTC/.exec(out)?.[0]}.` };
     };
     const { factory, providers } = scriptedFactory(script);

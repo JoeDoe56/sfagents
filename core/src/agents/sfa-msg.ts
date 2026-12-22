@@ -68,7 +68,7 @@ const EXTRA_OPS = new Set(['waits', 'unwait', 'status', 'plan', 'done', 'memory'
 /** plan, done, memory, usage and schedules. Throws readable errors. */
 async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin: string, signal: AbortSignal): Promise<HostCommandReply> {
   // `done --verify` alone runs the plan's check.
-  const s = split(op === 'done' && args[args.length - 1] === '--verify' ? [...args, ''] : args);
+  const s = split(op, op === 'done' && args[args.length - 1] === '--verify' ? [...args, ''] : args);
   if (typeof s === 'string') return { ok: false, error: s };
   const { words, flags } = s;
   const rev = int(flags, '--revision');
@@ -185,7 +185,32 @@ const NO_BLOCKING = 'keep working, or end your turn if there is nothing else to 
 const FLAGS_WITH_VALUE = new Set(['--agent', '--from', '--to', '--kind', '--until', '--note', '--reason', '--verify', '--goal', '--steps', '--section', '--summary', '--thread', '--timeout', '--reply-to', '--page', '--before', '--limit', '--title', '--parent', '--messages', '--merge', '--revision', '--grep']);
 const BOOLEAN_FLAGS = new Set(['--script', '--wait', '--no-wait', '--titles', '--no-current']);
 
-function split(args: readonly string[]): { words: string[]; flags: Map<string, string | true> } | string {
+/** The options each command takes. Others are refused: an ignored one would look as if it had worked. */
+const FLAGS_OF = new Map<string, readonly string[]>([
+  ['send', ['--section', '--summary', '--thread', '--reply-to', '--wait', '--no-wait']],
+  ['ask', ['--section', '--summary', '--no-wait']],
+  ['reply', []],
+  ['react', []],
+  ['wait', ['--until', '--note', '--timeout']],
+  ['waits', []],
+  ['unwait', []],
+  ['search', ['--thread', '--section', '--agent', '--from', '--to', '--kind', '--titles', '--page']],
+  ['history', ['--thread', '--before', '--limit']],
+  ['sections', ['--thread', '--section', '--title', '--parent', '--messages', '--merge', '--revision', '--page', '--no-current']],
+  ['output', ['--grep', '--page']],
+  ['thread', ['--thread', '--limit']],
+  ['control', []],
+  ['plan', ['--revision', '--reason', '--goal', '--steps']],
+  ['done', ['--verify']],
+  ['memory', ['--revision']],
+  ['usage', []],
+  ['status', ['--thread']],
+  ['schedule', ['--script', '--note']],
+  ['schedules', []],
+  ['unschedule', []],
+]);
+
+function split(op: string | undefined, args: readonly string[]): { words: string[]; flags: Map<string, string | true> } | string {
   const words: string[] = [];
   const flags = new Map<string, string | true>();
   for (let i = 0; i < args.length; i++) {
@@ -202,6 +227,9 @@ function split(args: readonly string[]): { words: string[]; flags: Map<string, s
     else if (a.startsWith('--')) return `Unknown option ${a}.`;
     else words.push(a);
   }
+  const takes = FLAGS_OF.get(op ?? '');
+  const stray = takes && [...flags.keys()].find((f) => !takes.includes(f));
+  if (takes && stray) return `Nothing was done: ${stray} does not belong to sfa-msg ${op} (${takes.length ? `it takes: ${takes.join(', ')}` : 'it takes no options'}).`;
   return { words, flags };
 }
 
@@ -221,7 +249,7 @@ function list(v: string | undefined): string[] | undefined {
 /** Reads an sfa-msg command line (and stdin) into message tool parameters. */
 export function parseMsgCommand(args: readonly string[], stdin?: string): Parsed {
   const [op, ...rest] = args;
-  const s = split(rest);
+  const s = split(op, rest);
   if (typeof s === 'string') return { ok: false, error: `${s}\n${MSG_USAGE}` };
   const { words, flags } = s;
   const nums: Record<string, number | undefined> = {};

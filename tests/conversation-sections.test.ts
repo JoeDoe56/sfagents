@@ -96,7 +96,7 @@ describe('sections: operations', () => {
     editSection(conversation.main, { section: b.section, current: true });
     const before = conversation.state.messages.map((m) => [m.id, m.content]);
 
-    assert.throws(() => editSection(conversation.main, { section: a.section, merge: [b.section] }), /expected_revision is required/);
+    assert.throws(() => editSection(conversation.main, { section: a.section, merge: [b.section] }), /--revision is required/);
     assert.throws(() => editSection(conversation.main, { section: sub.section, merge: [b.section], expectedRevision: 6 }), /is inside s2; merge s3 into s2 instead/);
     assert.throws(() => editSection(conversation.main, { section: a.section, merge: [a.section], expectedRevision: 6 }), /into itself/);
     const r = editSection(conversation.main, { section: a.section, title: 'Uploader project', merge: [b.section, 's5'], expectedRevision: 6 });
@@ -216,10 +216,8 @@ describe('sections: the message tool', () => {
     assert.equal(state.sectionOf(byText('What retry limit').id), 's1', 'an earlier topic returns by its ID');
     const first = providers.get('main')!.requests[0]!;
     const tools = first.request.tools as FunctionDeclaration[];
-    assert.deepEqual(tools.map((t) => t.name).sort(), ['message', 'shell']);
-    const actions = ((tools.find((t) => t.name === 'message')!.parameters as { properties: { action: { enum: string[] } } }).properties.action.enum);
-    assert.deepEqual(actions, ['full_control', 'send', 'react', 'wait', 'search', 'history', 'output', 'sections']);
-    assert.match((first.messages[0] as { content: string }).content, /<conversation_memory>[\s\S]*"section": "keep"/);
+    assert.deepEqual(tools.map((t) => t.name), ['shell']);
+    assert.match((first.messages[0] as { content: string }).content, /<conversation_memory>[\s\S]*--section: keep/);
     const afterClear = providers.get('main')!.requests.find((r) => (r.messages as ChatMessage[]).some((m) => m.role === 'user' && String(m.content).startsWith('What retry limit')))!;
     assert.doesNotMatch(JSON.stringify(afterClear.messages), /retry limit is 5/);
     await runtime.dispose();
@@ -237,7 +235,7 @@ describe('sections: the message tool', () => {
     const { factory, providers } = scriptedFactory(script);
     const runtime = new AgentRuntime({ tree, providerFactory: factory, conversation });
     const r1 = await runtime.createSession().run('hello');
-    assert.match(r1.text, /"section" is required: "keep"/);
+    assert.match(r1.text, /--section is required/);
     assert.match(r1.text, /"s9" is none of these/);
     const r2 = await runtime.createSession().run('again');
     assert.equal(r2.text, 'Plain.');
@@ -270,12 +268,12 @@ describe('sections: the message tool', () => {
     conversation.close();
   });
 
-  test('fields that do not belong to the action are refused', async () => {
+  test('options that do not belong to the command are refused', async () => {
     const dir = project();
     const { tree, conversation } = open(dir);
-    const { factory } = scriptedFactory((req, n) => (n === 0 ? { toolCalls: [{ name: 'message', args: { action: 'search', query: 'x', to: 'user' } }] } : { text: lastToolContent(req)! }));
+    const { factory } = scriptedFactory((req, n) => (n === 0 ? { toolCalls: [{ name: 'shell', args: { command: 'sfa-msg search x --title T' } }] } : { text: lastToolContent(req)! }));
     const runtime = new AgentRuntime({ tree, providerFactory: factory, conversation });
-    assert.match((await runtime.createSession().run('x')).text, /"to" does not belong to action "search"/);
+    assert.match((await runtime.createSession().run('x')).text, /--title does not belong to sfa-msg search/);
     await runtime.dispose();
     conversation.close();
   });
@@ -289,12 +287,12 @@ describe('sections: the message tool', () => {
     seed(conversation, tree, [['the secret project codename is OSPREY', 'ok']]);
     const script: Script = (req, n, agent) => {
       if (agent === 'main') {
-        if (n === 0) return { toolCalls: [{ name: 'message', args: { to: 'reader', text: 'find the codename', wait: true } }, { name: 'message', args: { to: 'blind', text: 'find the codename', wait: true } }] };
+        if (n === 0) return { toolCalls: [msgCall({ to: 'reader', text: 'find the codename' }), msgCall({ to: 'blind', text: 'find the codename' })] };
         return { text: 'done' };
       }
       if (agent === 'reader') {
         return n === 0
-          ? { toolCalls: [msgCall({ action: 'search', query: 'codename' }), msgCall({ action: 'sections', op: 'add', title: 'Hijack' })] }
+          ? { toolCalls: [msgCall({ action: 'search', query: 'codename' }), { name: 'shell', args: { command: 'sfa-msg sections add --thread user --title Hijack' } }] }
           : { text: lastToolContent(req)! };
       }
       return n === 0 ? { toolCalls: [msgCall({ action: 'search', query: 'codename' })] } : { text: lastToolContent(req)! };
@@ -302,22 +300,17 @@ describe('sections: the message tool', () => {
     const { factory, providers } = scriptedFactory(script);
     const runtime = new AgentRuntime({ tree, providerFactory: factory, conversation });
     await runtime.createSession().run('delegate');
-    const actionsOf = (agent: string) => {
-      const tools = providers.get(agent)!.requests[0]!.request.tools as FunctionDeclaration[];
-      return (tools.find((t) => t.name === 'message')!.parameters as { properties: { action: { enum: string[] } } }).properties.action.enum;
-    };
-    assert.deepEqual(actionsOf('reader'), ['send', 'react', 'wait', 'search', 'history', 'output', 'thread', 'sections']);
-    // Search is offered to every agent with threads, but a blind agent only searches its own threads with other agents.
-    assert.deepEqual(actionsOf('blind'), ['send', 'react', 'wait', 'search', 'output', 'thread']);
     const readerReq = providers.get('reader')!.requests[1]!.messages as ChatMessage[];
     const toolOut = readerReq.filter((m) => m.role === 'tool').map((m) => (m as { content: string }).content);
     assert.match(toolOut[0]!, /OSPREY/);
-    assert.match(toolOut[1]!, /params\/op must be equal to one of the allowed values/);
+    assert.match(toolOut[1]!, /may read the sections but not change them/);
+    assert.doesNotMatch(toolOut[1]!, /Created section/);
     const blindReq = providers.get('blind')!.requests[1]!.messages as ChatMessage[];
     const blindOut = (blindReq.at(-1) as { content: string }).content;
     assert.doesNotMatch(blindOut, /OSPREY/);
     assert.equal(conversation.state.sections.size, 0);
-    assert.equal(searchConversation(conversation.state, 'find the codename').hits.filter((h) => h.role === 'user').length, 0);
+    // The helper's reply may quote the question; nothing from its thread counts as the person's own message.
+    assert.equal(searchConversation(conversation.state, 'find the codename').hits.filter((h) => h.role === 'user' && !conversation.state.messageById.get(h.messageId)?.event).length, 0);
     await runtime.dispose();
     conversation.close();
   });
@@ -328,8 +321,7 @@ describe('sections: the message tool', () => {
     const { factory, providers } = scriptedFactory(() => ({ text: 'ok' }));
     await new AgentRuntime({ tree, providerFactory: factory }).createSession().run('hi');
     const tools = providers.get('main')!.requests[0]!.request.tools!;
-    assert.deepEqual(tools.map((t) => t.name), ['shell', 'message']);
-    assert.deepEqual((tools[1]!.parameters as { properties: { action: { enum: string[] } } }).properties.action.enum, ['full_control', 'wait', 'output']);
+    assert.deepEqual(tools.map((t) => t.name), ['shell']);
   });
 });
 

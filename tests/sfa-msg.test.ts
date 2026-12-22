@@ -80,7 +80,7 @@ describe('sfa-msg', () => {
     const signal = new AbortController().signal;
     assert.ok(availableHostCommands({ msg: grant }).includes('sfa-msg'));
     assert.deepEqual(await runHostCommand(['sfa-msg', 'send', 'user', '--section', 'keep'], { msg: grant }, { stdin: 'Hi', signal }), { ok: true, text: 'Sent.' });
-    assert.deepEqual(seen, [{ action: 'send', to: 'user', text: 'Hi', section: 'keep' }]);
+    assert.deepEqual(seen, [{ action: 'send', to: 'user', text: 'Hi', section: 'keep', wait: false }]);
     assert.deepEqual(await runHostCommand(['sfa-msg', 'send', 'nobody'], { msg: grant }, { stdin: 'x', signal }), { ok: false, error: '"main" may not message "nobody".' });
     assert.deepEqual(await runHostCommand(['sfa-msg', '--help'], { msg: grant }, { signal }), { ok: true, text: MSG_USAGE });
     assert.equal((await runHostCommand(['sfa-msg', 'wait'], {}, { signal })).ok, false, 'no grant, no command');

@@ -179,7 +179,7 @@ describe('agents folder', () => {
     expectLeftOut({ x: { command: 'a', httpUrl: 'http://x' } }, /exactly one of/);
     expectLeftOut({ x: { httpUrl: 'ftp://x' } }, /must be an http\(s\) URL/);
     expectLeftOut({ x: { url: 'http://x/sse' } }, /legacy SSE servers are not supported/);
-    expectLeftOut({ x: { command: 'a', oauth: {} } }, /"x" was left out: \[mcpServers.x.oauth\]: unknown field/);
+    expectLeftOut({ x: { command: 'a', oauth: {} } }, /"x" was left out: \[mcpServers.x.oauth\]: is only valid for HTTP servers/);
   });
 
   test('an agent granted a broken MCP server loads without it; a broken mcp.json loads no servers', () => {

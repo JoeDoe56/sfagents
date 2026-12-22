@@ -25,7 +25,7 @@ describe('plans', () => {
     assert.match(text, /Goal: Fix the parser\./);
     assert.match(text, /1\. \[x\] Read the code/);
     assert.match(text, /2\.1\. \[ \] Edit parser/);
-    assert.match(text, /command: sfa-msg done --verify/);
+    assert.match(text, /command: npm test/);
     db.close();
   });
 
@@ -68,7 +68,7 @@ describe('plans', () => {
       ['no goal', { steps: PLAN.steps }, /goal/],
       ['no steps', { goal: 'x', steps: [] }, /steps/],
       ['no check last', { goal: 'x', steps: [{ title: 'a' }] }, /last step must be the check/],
-      ['wrong check command', { goal: 'x', steps: [{ title: 'a', command: 'sfa-msg done' }] }, /exactly/],
+      ['wrong check command', { goal: 'x', steps: [{ title: 'a', command: 'sfa-msg done' }] }, /name the command that checks the work/],
       ['command not last', { goal: 'x', steps: [{ title: 'a', command: 'npm test' }, { title: 'b', command: 'npm test' }] }, /only the last/],
       ['unknown state', { goal: 'x', steps: [{ title: 'a', state: 'later', command: 'npm test' }] }, /unknown state/],
       ['skipped without reason', { goal: 'x', steps: [{ title: 'a', state: 'skipped' }, { title: 'c', command: 'npm test' }] }, /reason/],

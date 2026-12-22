@@ -516,7 +516,8 @@ describe('web server', () => {
       assert.equal(items2.filter((i) => i.kind === 'user').length, 1);
       const inline = items2.find((i) => i.kind === 'assistant' && i.text === 'Noted, aside.')!;
       assert.equal(inline.replyTo, 'm2');
-      assert.ok(!items2.some((i) => i.kind === 'activity' && /react|Reply/.test(i.text)));
+      // The only steps are the shell commands themselves (they fold into the status sheet).
+      assert.ok(items2.filter((i) => i.kind === 'activity').every((i) => i.text.startsWith('Ran `sfa-msg ')), JSON.stringify(items2));
       const state = JSON.parse((await request(s.base, '/api/state')).body.toString()) as { agentReactions: Record<string, string> };
       assert.deepEqual(state.agentReactions, { m2: '👍' });
     } finally {
@@ -666,9 +667,9 @@ describe('web server', () => {
       const first = await ev.wait((e) => e.event === 'run_end');
       type Item = { kind: string; text?: string; answered?: boolean };
       const before = first.data['items'] as Item[];
-      assert.deepEqual(before.map((i) => i.kind), ['user', 'assistant', 'questions']);
-      assert.equal(before[1]!.text, 'Two things first.');
-      assert.equal(before[2]!.answered, false);
+      assert.deepEqual(before.map((i) => i.kind), ['user', 'activity', 'assistant', 'questions']);
+      assert.equal(before[2]!.text, 'Two things first.');
+      assert.equal(before[3]!.answered, false);
       await postJson(s.base, '/api/messages', { text: 'Which color?\nblue' });
       const second = await ev.wait((e) => e.event === 'run_end' && e !== first);
       const after = second.data['items'] as Item[];
@@ -729,9 +730,10 @@ describe('web server', () => {
       const items = end.data['items'] as Array<{ kind: string; id: string; text: string }>;
       const bubble = items.find((i) => i.kind === 'assistant' && i.text === 'Sent through the tool.')!;
       assert.ok(bubble, 'the send shows as a bubble');
-      assert.match(bubble.id, /^m\d+:/, 'its id is <message id>:<call id> (the same id it has mid-run)');
-      const stored = bubble.id.split(':')[0]!;
-      const failed = `${stored}:${bubble.id.split(':')[1]!.replace(/.$/, '')}x`;
+      assert.match(bubble.id, /^m\d+$/, 'what was sent has a message id of its own');
+      const stored = s.conversation.state.messages.find((m) => m.role === 'assistant' && m.toolCalls?.some((c) => c.arguments.includes('Sent through the tool.')))!.id;
+      assert.notEqual(stored, bubble.id);
+      const failed = `${stored}:no-such-call`;
 
       // React by the bubble id and by the stored message (whose own text is empty).
       assert.equal((await postJson(s.base, '/api/reactions', { id: bubble.id, emoji: '👍' })).status, 200);
@@ -782,7 +784,8 @@ describe('web server', () => {
       assert.equal(chatMessage(state, `${owner.id}:${badCall.id}`), undefined, 'a failed send is refused as a reply target');
       const result = state.messages.find((m) => m.role === 'tool' && m.callId === badCall.id)!;
       assert.equal(chatMessage(state, result.id), undefined, 'a tool result is refused as a reply target');
-      assert.ok(chatMessage(state, `${owner.id}:${owner.toolCalls![0]!.id}`), 'the good send is accepted');
+      const good = [...state.sentById.values()].find((r) => r.text === 'Sent through the tool.')!;
+      assert.ok(chatMessage(state, good.id), 'the good send is accepted');
       // A send with no tool result (its outcome unknown) is shown, but the server refuses a reply to it.
       const orphanRun = 'r-orphan';
       s.conversation.main.append({ kind: 'message', id: `m${state.nextSeq}`, run: orphanRun, role: 'assistant', agent: 'main', content: '', toolCalls: [{ id: 'c-orphan', name: 'message', arguments: JSON.stringify({ action: 'send', to: 'user', text: 'No result yet.' }) }] });
@@ -953,7 +956,7 @@ describe('agent settings and context', () => {
       const byId = Object.fromEntries(c.categories.map((x: { id: string }) => [x.id, x]));
       assert.ok(byId.system.tokens > 0);
       assert.ok(byId.messages.tokens > 0);
-      assert.ok(byId.agents.items.some((t: { name: string }) => t.name === 'message'));
+      assert.equal(byId.builtin.items.find((t: { name: string }) => t.name === 'sfa-msg')?.partOf, 'shell', 'messaging is a command in the shell');
       // sfa-artifact is listed with the tools, as a command in the shell (its tokens are the shell's).
       type Item = { name: string; tokens: number; partOf?: string; schema: { usage?: string } };
       const art = (byId.builtin.items as Item[]).find((t) => t.name === 'sfa-artifact')!;

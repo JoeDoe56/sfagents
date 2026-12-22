@@ -43,10 +43,10 @@ test('network level decides what the agent is told it can install and reach', as
 
 test('only the main agent hears about full control and the host shell', async () => {
   const main = await shellFor({});
-  assert.match(main.description, /full_control/);
+  assert.match(main.description, /sfa-msg control request/);
   assert.ok(JSON.stringify(main.schema).includes('"host"'));
   const sub = await shellFor({}, { main: false });
-  assert.doesNotMatch(sub.description, /full_control|target: "host"|--host/);
+  assert.doesNotMatch(sub.description, /control request|target: "host"|--host/);
   assert.ok(!JSON.stringify(sub.schema).includes('"host"'), 'no host target in the schema');
 });
 
