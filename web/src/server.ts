@@ -69,6 +69,11 @@ import {
   parseOrigin,
   chatEffects,
   forgetPrivateOutput,
+  searchArtifacts,
+  SectionOperationError,
+  searchDate,
+  SEARCH_KINDS,
+  ownerOfToolResult,
   useContextWindowDatabase,
   chatMessage,
   readJsonFile,
@@ -1480,7 +1485,7 @@ export class WebServer {
         return sendJson(res, 200, await this.providersApi.handle('POST', parts, ((await readJson(req)) ?? {}) as Record<string, unknown>));
       case 'GET search':
         this.checkFetchSite(req);
-        return sendJson(res, 200, await this.search(url.searchParams.get('q') ?? ''));
+        return sendJson(res, 200, await this.search(url.searchParams));
       case 'GET terminals':
         this.checkFetchSite(req);
         return sendJson(res, 200, { terminals: this.terminals.list() });
@@ -3042,41 +3047,40 @@ export class WebServer {
   }
 
   /** The search sheet: words in the conversation's messages, and in the artifacts' titles and text. */
-  private async search(query: string) {
-    const q = query.trim().slice(0, 200);
+  /** ?q= with the optional filters agent, from, to, section, kind (message, tool, artifact) and where=threads (between agents). */
+  private async search(p: URLSearchParams) {
+    const q = (p.get('q') ?? '').trim().slice(0, 200);
     if (!q) return { query: q, messages: [], artifacts: [], semantic: false };
-    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    // The same search the agents run (sfa-msg search): words and, once the model is ready, meaning.
     const conv = this.conversation;
-    const result = await searchThreads([{ id: conv.threadId ?? 'main', label: 'user', state: conv.state }], q, {
-      pageSize: 50,
-      kinds: ['message'],
-      database: conv.threadId ? conv.database : undefined,
-      embedder: conv.embedder,
-    });
-    const messages = result.hits
-      .filter((h) => h.role === 'user' || h.role === 'assistant')
-      .map((h) => ({ id: h.messageId, seq: h.seq, role: h.role, agent: h.agent, time: h.time, excerpt: h.excerpt, section: h.sectionTitle ?? null, via: h.via }));
-    const artifacts: Array<{ id: string; title: string; type: string; excerpt: string }> = [];
-    for (const a of this.displayArtifacts()) {
-      const title = a.title.toLowerCase();
-      let text = '';
-      if (a.type !== 'app' && a.type !== 'image') {
-        try {
-          const content = this.conversation.artifactContent(a.id);
-          if (content.data.length < 2_000_000) text = content.data.toString('utf8');
-        } catch {
-          text = '';
-        }
-      }
-      const lower = text.toLowerCase();
-      if (!words.every((w) => title.includes(w) || lower.includes(w))) continue;
-      const at = words.map((w) => lower.indexOf(w)).filter((i) => i >= 0).sort((x, y) => x - y)[0];
-      const excerpt = at === undefined ? '' : `${at > 60 ? '…' : ''}${text.slice(Math.max(0, at - 60), at + 140).replace(/\s+/g, ' ').trim()}…`;
-      artifacts.push({ id: a.id, title: a.title, type: a.type, excerpt });
-      if (artifacts.length >= 30) break;
+    const kind = p.get('kind');
+    if (kind && !(SEARCH_KINDS as readonly string[]).includes(kind)) throw new HttpError(400, `"kind" must be ${SEARCH_KINDS.join(', ')}.`);
+    const between = p.get('where') === 'threads';
+    try {
+      const get = (k: string) => p.get(k) || undefined;
+      const [agent, from, to, section] = [get('agent'), get('from'), get('to'), between ? undefined : get('section')];
+      const filters = { ...(agent ? { agent } : {}), ...(from ? { from: searchDate(from) } : {}), ...(to ? { to: searchDate(to) } : {}), ...(section ? { section } : {}) };
+      const store = this.runtime.threadsOf(conv);
+      const threads = between
+        ? store.list().flatMap((t) => {
+            const state = store.read(t.key);
+            return state ? [{ id: t.key, label: t.key, state }] : [];
+          })
+        : [{ id: conv.threadId ?? 'main', label: 'user', state: conv.state }];
+      // The same search the agents run (sfa-msg search): words and, once the model is ready, meaning.
+      const result = kind === 'artifact' || !threads.length
+        ? undefined
+        : await searchThreads(threads, q, { ...filters, pageSize: 50, kinds: [kind === 'tool' ? 'tool' : 'message'], database: conv.threadId ? conv.database : undefined, embedder: conv.embedder });
+      const messages = (result?.hits ?? []).map((h) => {
+        const tool = h.role.startsWith('tool:') ? conv.state.messageById.get(h.messageId) : undefined;
+        const owner = tool && !between ? ownerOfToolResult(conv.state, tool) : undefined;
+        return { id: h.messageId, seq: h.seq, role: h.role, agent: h.agent, time: h.time, excerpt: h.excerpt, section: h.sectionTitle ?? null, via: h.via, ...(between ? { thread: h.thread } : {}), ...(owner && tool ? { step: `${owner.id}:${tool.callId}` } : {}) };
+      });
+      const artifacts = between || (kind && kind !== 'artifact') ? [] : searchArtifacts(conv, q, filters);
+      return { query: q, messages, artifacts, semantic: result?.semantic ?? false };
+    } catch (error) {
+      if (error instanceof SectionOperationError) throw new HttpError(400, error.message);
+      throw error;
     }
-    return { query: q, messages, artifacts, semantic: result.semantic };
   }
 
   /** The conversation's artifacts as the page shows them (threads between agents are listed apart). */

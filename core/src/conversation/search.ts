@@ -10,6 +10,9 @@
  * the database.
  */
 
+import type { ConversationService } from './service.js';
+import type { MessageRecord } from './types.js';
+import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -29,7 +32,74 @@ const RRF_K = 60;
 /** Cosine distance past which a vector hit is noise (see searchThreads). */
 export const SEMANTIC_MAX_DISTANCE = 0.3;
 
-export type SearchKind = 'message' | 'tool';
+export type SearchKind = 'message' | 'tool' | 'artifact';
+export const SEARCH_KINDS: readonly SearchKind[] = ['message', 'tool', 'artifact'];
+
+/** A date (2026-12-20) or time for `from` and `to`, as stored times are compared. Throws a readable error. */
+export function searchDate(value: string): string {
+  const v = value.trim();
+  if (!/^\d{4}-\d{2}(-\d{2}(T.+)?)?$/.test(v) || Number.isNaN(Date.parse(v))) throw new SectionOperationError(`"${value}" is not a date: use 2026-12-20 or 2026-12-20T14:00.`);
+  return v.includes('T') ? new Date(v).toISOString() : v;
+}
+
+function inTime(time: string, o: Pick<SearchOptions, 'from' | 'to'>): boolean {
+  return !(o.from && time < o.from) && !(o.to && time.slice(0, o.to.length) > o.to);
+}
+
+/** The filters on one message. In the conversation with the person, their messages are by "user", not by the agent they wrote to. */
+function accepts(o: SearchOptions, thread: SearchThread, m: MessageRecord): boolean {
+  if (o.kinds && !o.kinds.includes(m.role === 'tool' ? 'tool' : 'message')) return false;
+  if (m.role === 'user' && m.event) return false;
+  const author = m.role === 'user' && thread.label === 'user' ? 'user' : m.agent;
+  return (!o.agent || author === o.agent) && inTime(m.time, o);
+}
+
+export interface ArtifactHit {
+  id: string;
+  title: string;
+  type: string;
+  time: string;
+  agent?: string;
+  excerpt: string;
+}
+
+const MAX_ARTIFACT_BYTES = 2_000_000;
+
+/** Artifacts whose title and text hold every word, newest first. Threads between agents are not listed as artifacts. */
+export function searchArtifacts(service: Pick<ConversationService, 'state' | 'artifacts' | 'artifactFile' | 'artifactContent'>, query: string, o: Pick<SearchOptions, 'section' | 'agent' | 'from' | 'to'> = {}, limit = 30): ArtifactHit[] {
+  const needles = words(query);
+  const { state } = service;
+  const scope = o.section ? sectionScope(state, o.section) : undefined;
+  const out: ArtifactHit[] = [];
+  for (const a of service.artifacts()) {
+    if (a.type === 'agent_transcript') continue;
+    const record = state.artifactById.get(a.id);
+    const run = record?.run ? state.runs.get(record.run) : undefined;
+    const agent = run?.start?.agent;
+    const time = state.artifactViews.get(a.id)?.updatedTime ?? record?.time ?? '';
+    if ((o.agent && agent !== o.agent) || !inTime(time, o)) continue;
+    if (scope) {
+      const message = record?.message ?? run?.requested.get(record?.callId ?? '')?.messageId;
+      if (!scope.has((message && state.sectionOf(message)) || UNASSIGNED)) continue;
+    }
+    let text = '';
+    if (a.type !== 'app' && a.type !== 'image') {
+      try {
+        const file = service.artifactFile(a.id);
+        if (!file || fs.statSync(file).size < MAX_ARTIFACT_BYTES) text = service.artifactContent(a.id).data.toString('utf8');
+      } catch {
+        // missing, a folder: the title still counts
+      }
+    }
+    const lower = text.toLowerCase();
+    const title = a.title.toLowerCase();
+    if (!needles.every((w) => title.includes(w) || lower.includes(w))) continue;
+    const at = needles.map((w) => lower.indexOf(w)).filter((i) => i >= 0).sort((x, y) => x - y)[0];
+    const excerpt = at === undefined ? '' : `${at > 60 ? '…' : ''}${text.slice(Math.max(0, at - 60), at + 140).replace(/\s+/g, ' ').trim()}…`;
+    out.push({ id: a.id, title: a.title, type: a.type, time, ...(agent ? { agent } : {}), excerpt });
+  }
+  return out.sort((x, y) => y.time.localeCompare(x.time)).slice(0, limit);
+}
 
 /** A thread the reader may search, with its state (to check sections, modes and owners). */
 export interface SearchThread {
@@ -214,7 +284,7 @@ export async function searchThreads(
   if (!db) {
     const t = threads[0];
     if (!t) return { hits: [], total: 0, page: 1, pages: 1, scannedMessages: 0, truncatedScan: false, semantic: false };
-    const r = searchConversation(t.state, query, { section: options.section, page: options.page, pageSize, signal: options.signal });
+    const r = searchConversation(t.state, query, { accept: (m) => accepts(options, t, m), section: options.section, page: options.page, pageSize, signal: options.signal });
     return { ...r, hits: r.hits.map((h) => ({ ...h, thread: t.id, threadLabel: t.label, via: ['words'] })), semantic: false };
   }
 
@@ -229,12 +299,11 @@ export async function searchThreads(
     if (v) {
       usedVectors = true;
       // Only close vectors count. Measured with embeddinggemma-2 (q4): related messages sit at 0.20-0.30 cosine distance, unrelated ones from about 0.31 up.
-      semantic = db.vectorSearch(v, ids, 50).filter((h) => h.score <= SEMANTIC_MAX_DISTANCE);
+      semantic = db.vectorSearch(v, ids, options.agent || options.from || options.to || options.kinds || options.section ? 400 : 50).filter((h) => h.score <= SEMANTIC_MAX_DISTANCE);
     }
   }
 
   const scope = options.section ? sectionScope(threads[0]!.state, options.section) : undefined;
-  const kinds = new Set(options.kinds ?? ['message', 'tool']);
   const fused = new Map<string, { score: number; hit: IndexHit; via: Set<'words' | 'meaning'> }>();
   const add = (list: IndexHit[], via: 'words' | 'meaning') => {
     let rank = 0;
@@ -255,14 +324,10 @@ export async function searchThreads(
     const m = t?.state.messageById.get(hit.id) ?? t?.state.sentAsMessage(hit.id);
     if (!t || !m) continue;
     const state = t.state;
-    if (!kinds.has(m.role === 'tool' ? 'tool' : 'message')) continue;
-    if (m.role === 'user' && m.event) continue;
+    if (!accepts(options, t, m)) continue;
     const owner = m.role === 'tool' ? ownerOfToolResult(state, m) : m;
     // What was said in a temporary mode is not part of the thread (unless merged), except in the mode that is on now.
     if (owner && !state.countsAsMain(owner) && owner.mode !== state.activeMode?.id) continue;
-    if (options.agent && m.agent !== options.agent) continue;
-    if (options.from && m.time < options.from) continue;
-    if (options.to && m.time.slice(0, options.to.length) > options.to) continue;
     const section = owner ? state.sectionOf(owner.id) : undefined;
     if (scope && !(section ? scope.has(section) : scope.has(UNASSIGNED))) continue;
     const lower = m.content.toLowerCase();

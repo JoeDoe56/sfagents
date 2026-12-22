@@ -365,7 +365,7 @@ export function excerptAround(text: string, needles: string[], width = 320): str
 export function searchConversation(
   state: ConversationState,
   query: string,
-  options: { section?: string; page?: number; pageSize?: number; signal?: AbortSignal } = {},
+  options: { accept?: (m: MessageRecord) => boolean; section?: string; page?: number; pageSize?: number; signal?: AbortSignal } = {},
 ): SearchResult {
   const t = terms(query);
   const pageSize = Math.max(1, Math.min(options.pageSize ?? 8, 50));
@@ -379,6 +379,7 @@ export function searchConversation(
   for (let i = all.length - 1; i >= 0; i--) {
     if (options.signal?.aborted) throw new SectionOperationError('Search cancelled');
     const m = all[i]!;
+    if (options.accept && !options.accept(m)) continue;
     const owner = m.role === 'tool' ? ownerOfToolResult(state, m) : m;
     // What was said in a temporary mode is not part of the thread (unless merged), except in the mode that is on now.
     if (owner && !state.countsAsMain(owner) && owner.mode !== state.activeMode?.id) continue;

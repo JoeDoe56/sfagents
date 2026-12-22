@@ -19,7 +19,7 @@ export const MSG_USAGE = [
   '  sfa-msg react <message id|agent> [emoji]                     no emoji removes your reaction',
   '  sfa-msg wait --until <+30m|09:00|ISO|job:<id>|file:<path>|reply:<agent>> [--note <text>] [--timeout <s>]   registers a wake-up and returns; end your turn to sleep',
   '  sfa-msg waits | sfa-msg unwait <id>',
-  '  sfa-msg search <words...> [--thread user|<agent>|<agent>#<n>] [--section <s>] [--titles] [--page <n>]   every thread you take part in, or one',
+  '  sfa-msg search <words...> [--thread user|<agent>|<agent>#<n>] [--section <s>] [--agent <name|user>] [--from <date>] [--to <date>] [--kind message,tool,artifact] [--titles] [--page <n>]   every thread you take part in, or one',
   '  sfa-msg history [--thread user|<agent>|<agent>#<n>] [--before <id>] [--limit <n>]   the thread you are working in, unless you name one',
   '  sfa-msg sections list|fetch|add [--thread user|<agent>|<agent>#<n>] [--section <s>] [--title <t>] [--parent <s|null>] [--messages m1,m2-m5] [--merge s1,s2] [--revision <n>] [--page <n>] [--no-current]   add: a summary on stdin',
   '  sfa-msg output <call id> [--grep <regex>] [--page <n>]',
@@ -182,7 +182,7 @@ type Parsed = { ok: true; params: MessageParams } | { ok: false; error: string }
 
 const NO_BLOCKING = 'keep working, or end your turn if there is nothing else to do; messages from the person and agents reach you either way.';
 
-const FLAGS_WITH_VALUE = new Set(['--until', '--note', '--reason', '--verify', '--goal', '--steps', '--section', '--summary', '--thread', '--timeout', '--reply-to', '--page', '--before', '--limit', '--title', '--parent', '--messages', '--merge', '--revision', '--grep']);
+const FLAGS_WITH_VALUE = new Set(['--agent', '--from', '--to', '--kind', '--until', '--note', '--reason', '--verify', '--goal', '--steps', '--section', '--summary', '--thread', '--timeout', '--reply-to', '--page', '--before', '--limit', '--title', '--parent', '--messages', '--merge', '--revision', '--grep']);
 const BOOLEAN_FLAGS = new Set(['--script', '--wait', '--no-wait', '--titles', '--no-current']);
 
 function split(args: readonly string[]): { words: string[]; flags: Map<string, string | true> } | string {
@@ -288,6 +288,10 @@ export function parseMsgCommand(args: readonly string[], stdin?: string): Parsed
       set('scope', str(flags, '--thread'));
       set('section', str(flags, '--section'));
       set('page', nums['--page']);
+      set('by', str(flags, '--agent'));
+      set('since', str(flags, '--from'));
+      set('until', str(flags, '--to'));
+      set('kinds', list(str(flags, '--kind')));
       if (flags.has('--titles')) p.sections = true;
       return { ok: true, params: p };
     case 'history':

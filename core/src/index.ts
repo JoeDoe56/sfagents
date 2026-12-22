@@ -234,3 +234,5 @@ export { MSG_COMMAND, MSG_USAGE, msgHelp, parseMsgCommand, runMsgCommand, type M
 export { closingTextSent, threadWriter } from './agents/threads.js';
 export { forgetPrivateOutput } from './runtime/full-output.js';
 export { useContextWindowDatabase } from './providers/context-windows.js';
+export { searchArtifacts, searchDate, SEARCH_KINDS } from './conversation/search.js';
+export { ownerOfToolResult } from './conversation/sections.js';

@@ -2241,6 +2241,9 @@ $('tasksBtn').addEventListener('click', () => openTasks().catch((error) => notic
 $('remoteBtn').addEventListener('click', () => openRemoteDesktop().catch((error) => notice(error.message, 'error')));
 $('searchBtn').addEventListener('click', () =>
   openSearch({
+    onStep: (id) => openStep(id),
+    onThread: (key) => openTranscript(key),
+    sections: () => rail.sections ?? [],
     onMessage: (id) => jumpToMessage(id),
     onArtifact: (id) => {
       const a = state.artifacts.find((x) => x.id === id);

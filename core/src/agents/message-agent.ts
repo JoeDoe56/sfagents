@@ -28,7 +28,8 @@ import type { ConversationState } from '../conversation/state.js';
 import { conversationActions, SECTION_CHOICE_HELP, toolOutput, type ConversationAccess, type ActionTarget, ConversationActions, type SectionsParams } from '../conversation/tools.js';
 import { MAX_SECTION_SUMMARY_CHARS, SectionOperationError } from '../conversation/sections.js';
 import { threadKey } from './threads.js';
-import { formatThreadSearch, searchThreads, type SearchThread } from '../conversation/search.js';
+import { formatThreadSearch, searchArtifacts, searchDate, searchThreads, SEARCH_KINDS, type SearchKind, type SearchThread } from '../conversation/search.js';
+import { artifactAccess } from './definition.js';
 import type { SentFields } from '../conversation/types.js';
 import { threadLog } from './threads.js';
 
@@ -76,6 +77,13 @@ export type MessageAction = (typeof MESSAGE_ACTIONS)[number];
 export const USER_REACTIONS = ['👍', '👎'] as const;
 
 export interface MessageParams extends SectionsParams {
+  /** search: only what this agent said ("user": the person). */
+  by?: string;
+  /** search: dates or times, inclusive. */
+  since?: string;
+  until?: string;
+  /** search: message, tool (output) and artifact; all by default. */
+  kinds?: string[];
   reason?: string;
   plan?: string;
   folders?: string[];
@@ -123,7 +131,7 @@ const ACTION_FIELDS: Record<MessageAction, readonly string[]> = {
   send: ['to', 'text', 'questions', 'reply_to', 'thread', 'wait', 'timeout_seconds', 'section', 'section_summary'],
   react: ['to', 'message_id', 'emoji'],
   wait: ['wait', 'timeout_seconds'],
-  search: ['query', 'sections', 'section', 'page', 'scope'],
+  search: ['query', 'sections', 'section', 'page', 'scope', 'by', 'since', 'until', 'kinds'],
   history: ['before', 'limit', 'scope'],
   output: ['call_id', 'grep', 'page'],
   thread: ['agent', 'thread', 'limit'],
@@ -507,12 +515,10 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
     const query = p.query?.trim();
     if (!query) return invalid('"query" is required.');
     const scope = p.scope?.trim();
-    if (scope === USER) {
-      return conv ? conv.search({ query, sections: p.sections, section: p.section, page: p.page }, signal) : invalid('This agent has no access to the conversation with the person.');
-    }
+    if (scope === USER && !conv) return invalid('This agent has no access to the conversation with the person.');
     const threads: SearchThread[] = [];
     const service = conv?.service ?? this.tool.conversation;
-    if (conv && !scope) threads.push({ id: conv.service.threadId ?? 'main', label: USER, state: conv.service.state });
+    if (conv && (!scope || scope === USER)) threads.push({ id: conv.service.threadId ?? 'main', label: USER, state: conv.service.state });
     for (const { key, label } of this.threads()) {
       if (scope && scope !== label && scope !== `${label}#1`) continue;
       const state = this.tool.messenger.readThread?.(key, this.tool.conversation);
@@ -522,11 +528,21 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
       if (scope) return invalid(`You have no thread "${scope}". Use "user", an agent's name, or "<agent>#<n>".`);
       return invalid('There is nothing you can search: no conversation access and no threads with other agents yet.');
     }
-    if (p.section && threads.length > 1) return invalid('"section" narrows one thread: add "scope" ("user" or an agent).');
+    if (p.section && threads.length > 1) return invalid('--section narrows one thread: add --thread (user or an agent).');
     try {
       const db = service?.database;
-      const r = await searchThreads(threads, query, { section: p.section, page: p.page, signal, database: db && threads.every((t) => db.hasThread(t.id)) ? db : undefined, embedder: service?.embedder });
-      return { llmContent: formatThreadSearch(query, r, threads.length > 1), returnDisplay: `${r.total} match(es)` };
+      const kinds = p.kinds as SearchKind[] | undefined;
+      const wrong = kinds?.find((k) => !SEARCH_KINDS.includes(k));
+      if (wrong) return invalid(`--kind takes ${SEARCH_KINDS.join(', ')}; "${wrong}" is none of these.`);
+      const filters = { ...(p.section ? { section: p.section } : {}), ...(p.by ? { agent: p.by } : {}), ...(p.since ? { from: searchDate(p.since) } : {}), ...(p.until ? { to: searchDate(p.until) } : {}) };
+      // Artifacts belong to the conversation with the person.
+      const own = this.tool.conversation;
+      const mayRead = conv && own?.file && (!scope || scope === USER) && artifactAccess(this.tool.from.definition, this.tool.canMessageUser ? 0 : 1) !== 'none';
+      const artifacts = mayRead && (kinds ? kinds.includes('artifact') : (p.page ?? 1) === 1) ? searchArtifacts(own, query, filters, 10) : [];
+      const found = artifacts.length ? `Artifacts matching "${query}":\n${artifacts.map((h) => `- [${h.id}] ${h.title} (${h.type}, ${h.time.slice(0, 16).replace('T', ' ')})${h.excerpt ? `\n  ${h.excerpt}` : ''}`).join('\n')}` : '';
+      if (kinds?.length && kinds.every((k) => k === 'artifact')) return { llmContent: found || `No artifacts match "${query}".`, returnDisplay: `${artifacts.length} match(es)` };
+      const r = await searchThreads(threads, query, { ...filters, ...(kinds ? { kinds } : {}), page: p.page, signal, database: db && threads.every((t) => db.hasThread(t.id)) ? db : undefined, embedder: service?.embedder });
+      return { llmContent: [formatThreadSearch(query, r, threads.length > 1), found].filter(Boolean).join('\n\n'), returnDisplay: `${r.total + artifacts.length} match(es)` };
     } catch (error) {
       return invalid(getErrorMessage(error));
     }
