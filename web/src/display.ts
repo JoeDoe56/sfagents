@@ -495,7 +495,9 @@ export interface DisplaySection {
  */
 export function displaySections(state: ConversationState): DisplaySection[] {
   const own = new Map<string, MessageRecord[]>();
-  for (const m of state.messages) {
+  // What agents said with sfa-msg counts like any message.
+  const said = [...state.sentById.keys()].map((id) => state.sentAsMessage(id)).filter((m) => m !== undefined);
+  for (const m of [...state.messages, ...said].sort((a, b) => a.seq - b.seq)) {
     if (m.role === 'tool') continue;
     const s = state.sectionOf(m.id);
     if (!s) continue;
