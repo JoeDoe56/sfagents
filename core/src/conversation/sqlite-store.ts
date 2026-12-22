@@ -426,7 +426,7 @@ export class ConversationDatabase {
   /** @internal Writes one record and its derived rows in one transaction. */
   write(thread: string, record: ConversationRecord): void {
     this.transaction(() => this.writeRow(thread, record));
-    if (record.kind === 'message') this.onMessage?.();
+    if (record.kind === 'message' || (record.kind === 'sent' && record.text)) this.onMessage?.();
   }
 
   /**
@@ -490,6 +490,21 @@ export class ConversationDatabase {
         );
         // The full-text index is written in the same transaction as the message.
         db.prepare("INSERT INTO message_fts (rowid, content) SELECT rowid, content FROM messages WHERE id = ?").run(globalMessageId(thread, m.id));
+      } else if (record.kind === 'sent' && record.text) {
+        // What the agent said is searchable like any message (role "sent").
+        const id = globalMessageId(thread, record.id);
+        db.prepare('INSERT INTO messages (id, thread, seq, run, role, agent, time, mode, content) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+          id,
+          thread,
+          record.seq,
+          record.run,
+          'sent',
+          record.agent,
+          record.time,
+          record.mode ?? null,
+          record.text,
+        );
+        db.prepare('INSERT INTO message_fts (rowid, content) SELECT rowid, content FROM messages WHERE id = ?').run(id);
       }
     }
   }

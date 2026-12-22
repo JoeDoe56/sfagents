@@ -23,7 +23,7 @@ import { ConversationState } from '../conversation/state.js';
 import type { ConversationDatabase } from '../conversation/sqlite-store.js';
 import { toChatMessages, type ReplayTarget } from '../conversation/service.js';
 import { estimateMessages } from '../conversation/context.js';
-import type { MessageRecord, ToolMessageStatus } from '../conversation/types.js';
+import type { MessageRecord, ToolMessageStatus, SentFields } from '../conversation/types.js';
 import type { AssistantMessage, ToolMessage } from '../providers/types.js';
 import type { RunRecorder } from '../runtime/recorder.js';
 import type { AgentRunResult } from '../runtime/events.js';
@@ -343,6 +343,14 @@ export class ThreadRecorder implements RunRecorder {
 
   note(from: string, content: string): void {
     this.store.append({ kind: 'message', id: `m${this.store.state.nextSeq}`, run: this.runId, agent: from, role: 'user', content, event: 'agent' });
+  }
+
+  sent(message: SentFields): string {
+    const id = `m${this.store.state.nextSeq}`;
+    // Sections belong to the conversation with the person, not to a thread.
+    const { section: _none, ...fields } = message;
+    this.store.append({ kind: 'sent', id, run: this.runId, agent: this.agent, ...fields });
+    return id;
   }
 
   start(node: AgentNode): void {

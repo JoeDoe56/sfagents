@@ -252,7 +252,7 @@ export async function searchThreads(
   const hits: ThreadSearchHit[] = [];
   for (const { score, hit, via } of [...fused.values()].sort((a, b) => b.score - a.score)) {
     const t = byId.get(hit.thread);
-    const m = t?.state.messageById.get(hit.id);
+    const m = t?.state.messageById.get(hit.id) ?? t?.state.sentAsMessage(hit.id);
     if (!t || !m) continue;
     const state = t.state;
     if (!kinds.has(m.role === 'tool' ? 'tool' : 'message')) continue;

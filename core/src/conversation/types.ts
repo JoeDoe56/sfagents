@@ -247,6 +247,9 @@ export interface SentRecord extends RecordBase {
   emoji?: string | null;
 }
 
+/** What the runtime gives a recorder for a SentRecord; the recorder fills in the rest. */
+export type SentFields = Omit<SentRecord, 'kind' | 'seq' | 'time' | 'id' | 'run' | 'agent' | 'mode'>;
+
 export interface InterruptedRecord extends RecordBase {
   kind: 'interrupted';
   run: string;

@@ -79,7 +79,7 @@ export async function runHostCommand(
 ): Promise<HostCommandReply> {
   const [name, ...args] = argv;
   try {
-    if (name === MSG_COMMAND) return await runMsgCommand(cmds.msg, args, { ...(o.stdin !== undefined ? { stdin: o.stdin } : {}), signal: o.signal });
+    if (name === MSG_COMMAND) return await runMsgCommand(cmds.msg, args, { ...(o.stdin !== undefined ? { stdin: o.stdin } : {}), ...(o.callId ? { callId: o.callId } : {}), signal: o.signal });
     if (name === UI_COMMAND) return await runUiCommand(cmds.ui, args, { signal: o.signal, ...(o.images ? { images: o.images } : {}) });
     if (name === ARTIFACT_COMMAND) {
       if (!cmds.artifact) return { ok: false, error: 'This agent may not create artifacts (artifacts.access).' };

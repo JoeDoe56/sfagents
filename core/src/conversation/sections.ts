@@ -145,9 +145,13 @@ export function resolveMessageRefs(state: ConversationState, refs: readonly stri
     const range = /^m(\d+)\s*(?:-|\.\.)\s*m?(\d+)$/.exec(ref);
     if (range) {
       const [a, b] = [Number(range[1]), Number(range[2])].sort((x, y) => x - y);
-      const hits = semantic(state).filter((m) => m.seq >= a! && m.seq <= b!);
+      const hits = [...semantic(state), ...state.sentById.values()].filter((m) => m.seq >= a! && m.seq <= b!);
       if (hits.length === 0) throw new SectionOperationError(`No user or assistant messages in ${ref}`);
       hits.forEach((m) => out.add(m.id));
+      continue;
+    }
+    if (state.sentById.has(ref)) {
+      out.add(ref);
       continue;
     }
     const m = state.messageById.get(ref);
@@ -364,9 +368,11 @@ export function searchConversation(
   let truncatedScan = false;
   const hits: SearchHit[] = [];
   const scope = options.section ? sectionScope(state, options.section) : undefined;
-  for (let i = state.messages.length - 1; i >= 0; i--) {
+  const said = [...state.sentById.keys()].map((id) => state.sentAsMessage(id)).filter((m) => m !== undefined);
+  const all = said.length ? [...state.messages, ...said].sort((a, b) => a.seq - b.seq) : state.messages;
+  for (let i = all.length - 1; i >= 0; i--) {
     if (options.signal?.aborted) throw new SectionOperationError('Search cancelled');
-    const m = state.messages[i]!;
+    const m = all[i]!;
     const owner = m.role === 'tool' ? ownerOfToolResult(state, m) : m;
     // What was said in a temporary mode is not part of the thread (unless merged), except in the mode that is on now.
     if (owner && !state.countsAsMain(owner) && owner.mode !== state.activeMode?.id) continue;

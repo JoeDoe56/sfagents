@@ -8,7 +8,7 @@
 
 import type { AgentNode } from '../agents/loader.js';
 import type { AssistantMessage, ToolMessage } from '../providers/types.js';
-import type { AttachmentRef, ToolMessageStatus } from '../conversation/types.js';
+import type { AttachmentRef, ToolMessageStatus, SentFields } from '../conversation/types.js';
 import type { AgentRunResult } from './events.js';
 import type { ToolImage } from '../tools/tools.js';
 
@@ -24,6 +24,8 @@ export interface RunRecorder {
   user(content: string, attachments?: AttachmentRef[], replyTo?: string, event?: 'reaction' | 'resume' | 'schedule' | 'agent', from?: ViewSource, note?: string): string | void;
   /** Another agent's message that joined the run while it worked (see Mailbox). */
   note?(from: string, content: string): void;
+  /** Something the agent said with sfa-msg, once it went through. Returns its message id. */
+  sent?(message: SentFields): string;
   /** Run start with the configuration in effect (provenance only). */
   start(node: AgentNode): void;
   /** A complete assistant message (never a streaming fragment). */

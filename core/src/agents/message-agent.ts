@@ -28,6 +28,7 @@ import { conversationActions, SECTION_CHOICE_HELP, toolOutput, type Conversation
 import { MAX_SECTION_SUMMARY_CHARS, SectionOperationError } from '../conversation/sections.js';
 import { threadKey } from './threads.js';
 import { formatThreadSearch, searchThreads, type SearchThread } from '../conversation/search.js';
+import type { SentFields } from '../conversation/types.js';
 
 /** Upper bound on one message. */
 export const MAX_AGENT_MESSAGE_CHARS = 32_000;
@@ -281,7 +282,7 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
       case 'wait':
         return waitForMessages(this.tool.link, p.timeout_seconds, signal);
       case 'react':
-        return this.react();
+        return this.react(context?.callId);
       case 'search':
         return this.search(signal);
       case 'history':
@@ -296,13 +297,13 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
         break;
     }
     if (p.to === undefined) return invalid('Say who it is for: "to": "user" or an agent\'s name.');
-    if (p.to === USER) return this.toUser(signal);
+    if (p.to === USER) return this.toUser(signal, context?.callId);
     if (p.questions !== undefined) return invalid('questions are for the person ("to": "user"); write an agent plain text.');
     if (p.section !== undefined) return invalid('"section" is for messages to the person.');
     if (typeof p.text !== 'string' || !p.text.trim()) return invalid('text must not be empty.');
     const text = p.reply_to ? `[replying to: "${p.reply_to.replace(/\s+/g, ' ').slice(0, 300)}"]\n${p.text}` : p.text;
     const partner = this.tool.link?.partner;
-    if (partner && p.to === partner.id) return this.toPartner(partner, text, signal);
+    if (partner && p.to === partner.id) return this.toPartner(partner, text, signal, context?.callId);
     const max = this.tool.from.grants.get(p.to);
     const to = this.tool.agents.get(p.to);
     if (!max || !to) {
@@ -364,8 +365,14 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
     return { llmContent, returnDisplay: display, metadata };
   }
 
+  /** Records something that went through (see SentRecord) and shows it live. */
+  private sent(message: SentFields): void {
+    const id = this.tool.link?.recorder?.sent?.(message);
+    this.tool.emit({ type: 'sent', agentPath: this.tool.fromPath, ...(id ? { id } : {}), message });
+  }
+
   /** To the person: a chat message (or an inline reply), questions they answer on a card, and the section it is filed under. */
-  private async toUser(signal: AbortSignal): Promise<ToolResult> {
+  private async toUser(signal: AbortSignal, callId?: string): Promise<ToolResult> {
     const p = this.params;
     if (!this.tool.canMessageUser) {
       const message = 'Only the agent replying in the conversation can message the person. Put what they should know in your reply.';
@@ -394,6 +401,18 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
       return invalid('"section_summary" goes with "section" on a message filed in the conversation.');
     }
     const metadata = { said: p.text ?? '', ...(p.reply_to ? { replyTo: p.reply_to } : {}) };
+    // An inline reply belongs to the section of the message it answers.
+    const answers = p.reply_to && conv ? shownMessage(conv.service.state, p.reply_to) : undefined;
+    const section = answers && conv ? conv.service.state.sectionOf(answers.id) : undefined;
+    this.sent({
+      op: 'send',
+      to: USER,
+      ...(callId ? { callId } : {}),
+      ...(p.text ? { text: p.text } : {}),
+      ...(p.questions?.length ? { questions: p.questions } : {}),
+      ...(p.reply_to ? { target: p.reply_to } : {}),
+      ...(section ? { section } : {}),
+    });
     const link = this.tool.link;
     // Questions wait for their answers unless told not to.
     if (!(p.wait ?? asks > 0)) {
@@ -413,7 +432,7 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
   }
 
   /** A reaction: on one of the person's messages (by id), or on an agent's latest message (by name). */
-  private react(): ToolResult {
+  private react(callId?: string): ToolResult {
     const p = this.params;
     if (p.message_id !== undefined) {
       const conv = this.tool.conversationActions;
@@ -421,6 +440,7 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
       const m = shownMessage(conv.service.state, p.message_id);
       if (!m || m.role !== 'user') return invalid(`"${p.message_id}" is not one of the person's messages.`);
       if (p.emoji !== null && !(USER_REACTIONS as readonly string[]).includes(String(p.emoji))) return invalid(`On the person's messages, emoji must be ${USER_REACTIONS.join(' or ')} (or null to remove yours).`);
+      this.sent({ op: 'react', to: USER, target: m.id, emoji: p.emoji ?? null, ...(callId ? { callId } : {}) });
       return { llmContent: p.emoji ? `Reacted ${p.emoji} to ${m.id}.` : `Removed your reaction from ${m.id}.`, returnDisplay: p.emoji ? `Reacted ${p.emoji}` : 'Reaction removed' };
     }
     if (!p.to || p.to === USER) return invalid('Give "message_id" (one of the person\'s messages) or "to" (an agent, for its latest message).');
@@ -430,12 +450,14 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
     const partner = this.tool.link?.partner;
     if (partner && p.to === partner.id) {
       deliverTo(partner.link, { from, thread: partner.thread, content: mailText(from, partner.instance, `reacted ${p.emoji} to your last message`), record: () => partner.link.recorder?.note?.(from, content) });
+      this.sent({ op: 'react', to: p.to, thread: partner.thread, emoji: p.emoji, ...(callId ? { callId } : {}) });
       return { llmContent: `Reacted ${p.emoji}; ${p.to} sees it at its next step.`, returnDisplay: `Reacted ${p.emoji}` };
     }
     const child = [...(this.tool.link?.children.values() ?? [])].filter((c) => c.agent === p.to).pop();
     if (!child) return invalid(`${p.to} is not working now; a reaction reaches an agent only while it works. Send it a message instead.`);
     const text = mailText(from, child.instance, `reacted ${p.emoji} to your last message`);
     deliverTo(child.link, { from, thread: child.thread, content: text, record: () => child.record(`(reacted ${p.emoji})`) });
+    this.sent({ op: 'react', to: p.to, thread: child.thread, emoji: p.emoji, ...(callId ? { callId } : {}) });
     return { llmContent: `Reacted ${p.emoji}; ${p.to} sees it at its next step.`, returnDisplay: `Reacted ${p.emoji}` };
   }
 
@@ -498,11 +520,12 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
   }
 
   /** To the agent this one is working for: it gets it at its next step. */
-  private async toPartner(partner: NonNullable<RunLink['partner']>, text: string, signal: AbortSignal): Promise<ToolResult> {
+  private async toPartner(partner: NonNullable<RunLink['partner']>, text: string, signal: AbortSignal, callId?: string): Promise<ToolResult> {
     const link = this.tool.link!;
     const from = this.tool.from.id;
     const content = mailText(from, partner.instance, text);
     deliverTo(partner.link, { from, thread: partner.thread, content, record: () => partner.link.recorder?.note?.(from, content) });
+    this.sent({ op: 'send', to: partner.id, thread: partner.thread, text, ...(callId ? { callId } : {}) });
     if (!this.params.wait) {
       return { llmContent: JSON.stringify({ agent: partner.id, status: 'delivered', note: `${partner.id} gets it at its next step; its answer arrives as a message. Keep working meanwhile.` }), returnDisplay: `${partner.id}: delivered` };
     }

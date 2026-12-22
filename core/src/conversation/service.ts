@@ -22,7 +22,7 @@ import { ConversationDatabase, SqliteConversationStore } from './sqlite-store.js
 import type { Embedder } from './search.js';
 import { ConversationState as StateClass } from './state.js';
 import type { ConversationState } from './state.js';
-import type { AttachmentRef, MessageRecord, ModeKind, ModeResolution, ToolMessageStatus } from './types.js';
+import type { AttachmentRef, MessageRecord, ModeKind, ModeResolution, ToolMessageStatus, SentFields } from './types.js';
 import type { ArtifactView } from './state.js';
 import type { ToolImage } from '../tools/tools.js';
 import { toolImagesMessage, userMessageFor, type ShownImage } from './attachments.js';
@@ -881,6 +881,25 @@ class StoreRunRecorder implements RunRecorder {
 
   note(from: string, content: string): void {
     this.message({ role: 'user', content, event: 'agent', agent: from });
+  }
+
+  sent(message: SentFields): string {
+    const state = this.store.state;
+    const main = this.store === this.service.main;
+    const mode = main ? state.activeMode?.id : undefined;
+    const section = message.section ?? (main ? (state.currentSection ?? undefined) : undefined);
+    const { section: _filed, ...fields } = message;
+    const id = `m${state.nextSeq}`;
+    this.store.append({
+      kind: 'sent',
+      id,
+      run: this.runId,
+      agent: this.agent,
+      ...fields,
+      ...(section && !mode ? { section } : {}),
+      ...(mode ? { mode } : {}),
+    });
+    return id;
   }
 
   start(node: AgentNode): void {

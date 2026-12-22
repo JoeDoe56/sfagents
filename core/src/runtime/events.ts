@@ -15,6 +15,7 @@
 import type { ToolCallConfirmationDetails } from '../tools/tools.js';
 import type { ToolErrorType } from '../tools/tool-error.js';
 import type { TokenUsage } from '../providers/types.js';
+import type { SentFields } from '../conversation/types.js';
 
 /** Why an agent run stopped (qwen-code agents/runtime/agent-types.ts). */
 export enum AgentTerminateMode {
@@ -97,6 +98,13 @@ export type RuntimeEvent =
       /** Thread key it came through. */
       thread?: string;
       text: string;
+    })
+  | (EventBase & {
+      /** Something the agent said with sfa-msg went through (see SentRecord). */
+      type: 'sent';
+      /** Its message id; absent when the run is not recorded. */
+      id?: string;
+      message: SentFields;
     })
   | (EventBase & { type: 'warning'; message: string })
   | (EventBase & { type: 'error'; message: string })

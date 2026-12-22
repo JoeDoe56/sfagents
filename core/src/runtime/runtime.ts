@@ -42,6 +42,7 @@ import {
   type RunLink,
 } from '../agents/message-agent.js';
 import { Mailbox, type MailItem } from '../agents/mailbox.js';
+import type { SentFields } from '../conversation/types.js';
 import { ThreadRecorder, ThreadService, threadMessages, threadKey } from '../agents/threads.js';
 import { newRunId, toChatMessages } from '../conversation/service.js';
 import { TURN_RESERVE, DEFAULT_MAX_INPUT_TOKENS } from '../conversation/context.js';
@@ -489,7 +490,7 @@ export class AgentRuntime implements AgentMessenger {
     const messageTool = new MessageTool(this, node, this.tree.byId, agentPath, emit, conversation, link, toUser, conversation?.file ? conversationAccess(d, depth) : 'none', role === 'main' && agentPath.length === 1 ? { manager: this.fullControl, owner: link } : undefined);
     tools.set(ToolNames.MESSAGE, messageTool);
     // sfa-msg runs the same actions, with the same checks, from the shell.
-    commands.msg = { run: (params, signal) => messageTool.validateBuildAndExecute(params as never, signal), extras: this.msgExtras(node, conversation, role, link, ctx) };
+    commands.msg = { run: (params, signal, callId) => messageTool.validateBuildAndExecute(params as never, signal, callId ? { callId } : undefined), extras: this.msgExtras(node, conversation, role, link, ctx) };
     // Built last: its description lists the commands it has, sfa-msg included.
     // Listed first, as before (shell, then message).
     tools.delete(ToolNames.MESSAGE);
@@ -1211,6 +1212,11 @@ export class AgentRuntime implements AgentMessenger {
     }
     const writer = params.link;
     const wait = params.wait !== false || !writer;
+    const sent = (thread: string) => {
+      const message: SentFields = { op: 'send', to: to.id, thread, text: params.message, ...(params.callId ? { callId: params.callId } : {}) };
+      const id = writer?.recorder?.sent?.(message);
+      params.emit({ type: 'sent', agentPath: params.fromPath, ...(id ? { id } : {}), message });
+    };
 
     // Still working for this writer: the message joins its run.
     const running = writer ? [...writer.children.values()].filter((c) => c.agent === to.id) : [];
@@ -1221,6 +1227,7 @@ export class AgentRuntime implements AgentMessenger {
       const content = mailText(from.id, child.instance, params.message);
       const c = child;
       deliverTo(c.link, { from: from.id, thread: c.thread, content, record: () => c.record(params.message) });
+      sent(c.thread);
       if (!wait) return { kind: 'delivered', agent: to.id, thread: c.thread, instance: c.instance };
       return this.awaitChild(c, writer, signal);
     }
@@ -1234,6 +1241,7 @@ export class AgentRuntime implements AgentMessenger {
       const parentThread = writer?.partner?.thread;
       store.append({ kind: 'message', id: `m${store.state.nextSeq}`, run, role: 'user', agent: from.id, content: params.message, ...(parentThread ? { extra: { parentThread } } : {}) });
       params.conversation?.noteThread?.(lease.relPath, `${from.id} ↔ ${to.id}${lease.instance > 1 ? ` (${lease.instance})` : ''}`);
+      sent(lease.key);
       const recorder = new ThreadRecorder(store, run, to.id, this.tree.configDir);
       const d = to.definition;
       const budget = d.context?.maxInputTokens ?? DEFAULT_MAX_INPUT_TOKENS;

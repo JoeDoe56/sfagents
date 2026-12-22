@@ -55,8 +55,8 @@ export interface MsgExtras {
 
 /** What sfa-msg needs from the run: the agent's message tool. */
 export interface MsgGrant {
-  /** Runs one message action with the tool's own checks. Never throws. */
-  run(params: MessageParams, signal: AbortSignal): Promise<ToolResult>;
+  /** Runs one message action with the tool's own checks. `callId` is the shell call it came from. Never throws. */
+  run(params: MessageParams, signal: AbortSignal, callId?: string): Promise<ToolResult>;
   extras?: MsgExtras;
 }
 
@@ -350,7 +350,7 @@ export function msgHelp(sub: string | undefined): string {
 }
 
 /** Runs one sfa-msg command line. */
-export async function runMsgCommand(grant: MsgGrant | undefined, args: readonly string[], o: { stdin?: string; signal: AbortSignal }): Promise<HostCommandReply> {
+export async function runMsgCommand(grant: MsgGrant | undefined, args: readonly string[], o: { stdin?: string; callId?: string; signal: AbortSignal }): Promise<HostCommandReply> {
   if (!grant) return { ok: false, error: 'This agent has no sfa-msg here.' };
   if (!args.length) return { ok: false, error: MSG_USAGE };
   if (args.includes('--help') || args.includes('-h')) {
@@ -362,6 +362,6 @@ export async function runMsgCommand(grant: MsgGrant | undefined, args: readonly 
   if (EXTRA_OPS.has(args[0]!)) return runExtra(grant.extras ?? {}, args[0]!, args.slice(1), o.stdin ?? '', o.signal);
   const parsed = parseMsgCommand(args, o.stdin);
   if (!parsed.ok) return parsed;
-  const result = await grant.run(parsed.params, o.signal);
+  const result = await grant.run(parsed.params, o.signal, o.callId);
   return result.error ? { ok: false, error: result.llmContent || result.error.message } : { ok: true, text: result.llmContent };
 }

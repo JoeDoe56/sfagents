@@ -15,6 +15,7 @@ import type {
   RunEndRecord,
   RunStartRecord,
   SectionRecord,
+  SentRecord,
 } from './types.js';
 import { ConversationFormatError } from './types.js';
 
@@ -82,6 +83,8 @@ export class ConversationState {
   readonly records: ConversationRecord[] = [];
   readonly messages: MessageRecord[] = [];
   readonly messageById = new Map<string, MessageRecord>();
+  /** What the agent said with sfa-msg, by message id (they share the numbering). */
+  readonly sentById = new Map<string, SentRecord>();
   readonly sections = new Map<string, SectionState>();
   /** Explicit (re)assignments: message ID → section ID, or null for unassigned. */
   readonly assignment = new Map<string, string | null>();
@@ -108,7 +111,7 @@ export class ConversationState {
 
   /** The section a message belongs to, or undefined when unassigned. */
   sectionOf(messageId: string): string | undefined {
-    const filed = this.assignment.has(messageId) ? (this.assignment.get(messageId) ?? undefined) : this.messageById.get(messageId)?.section;
+    const filed = this.assignment.has(messageId) ? (this.assignment.get(messageId) ?? undefined) : (this.messageById.get(messageId) ?? this.sentById.get(messageId))?.section;
     return filed === undefined ? undefined : this.liveSection(filed);
   }
 
@@ -151,6 +154,24 @@ export class ConversationState {
       });
     }
     return notes.length ? [...out, ...notes].sort((a, b) => a.seq - b.seq) : out;
+  }
+
+  /** What the agent said with sfa-msg, in the shape of a message (search, listings). */
+  sentAsMessage(id: string): MessageRecord | undefined {
+    const s = this.sentById.get(id);
+    if (!s || !s.text) return undefined;
+    return {
+      kind: 'message',
+      seq: s.seq,
+      time: s.time,
+      id: s.id,
+      run: s.run,
+      agent: s.agent,
+      role: 'assistant',
+      content: s.text,
+      ...(s.section ? { section: s.section } : {}),
+      ...(s.mode ? { mode: s.mode } : {}),
+    };
   }
 
   nextSectionId(): string {
@@ -224,6 +245,11 @@ export class ConversationState {
         if (run!.end) fail(`run ${record.run} ended twice`);
         return;
       }
+      case 'sent':
+        if (this.messageById.has(record.id) || this.sentById.has(record.id)) fail(`duplicate message id ${record.id}`);
+        if (!this.runs.get(record.run)?.start) fail(`sent record for unknown run ${record.run}`);
+        if (record.section !== undefined && !this.sections.has(record.section)) fail(`message ${record.id} names unknown section ${record.section}`);
+        return;
       case 'interrupted':
         if (!this.runs.get(record.run)?.start) fail(`interrupted record for unknown run ${record.run}`);
         return;
@@ -294,6 +320,7 @@ export class ConversationState {
       }
     }
     for (const id of [...(record.assign ?? []), ...(record.unassign ?? [])]) {
+      if (this.sentById.has(id)) continue;
       const m = this.messageById.get(id);
       if (!m) fail(`unknown message ${id}`);
       if (m!.role === 'tool') fail(`${id} is a tool result; assign the assistant message that requested it`);
@@ -318,6 +345,9 @@ export class ConversationState {
         if (record.role === 'tool') run.results.set(record.callId!, record);
         break;
       }
+      case 'sent':
+        this.sentById.set(record.id, record);
+        break;
       case 'run_start':
         this.run(record.run).start = record;
         break;

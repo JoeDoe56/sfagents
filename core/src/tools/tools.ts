@@ -197,6 +197,7 @@ export abstract class DeclarativeTool<
   async validateBuildAndExecute(
     params: TParams,
     abortSignal: AbortSignal,
+    context?: ToolCallContext,
   ): Promise<ToolResult> {
     let invocation: ToolInvocation<TParams, TResult>;
     try {
@@ -210,7 +211,7 @@ export abstract class DeclarativeTool<
       };
     }
     try {
-      return await invocation.execute(abortSignal);
+      return await invocation.execute(abortSignal, undefined, context);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       return {
