@@ -28,6 +28,8 @@ export interface ToolContext {
   readonly patchFormat?: PatchFormat;
   /** SF Agents' own commands this agent may run (`sfa-artifact`, `sfa-mcp`). */
   readonly commands?: HostCommands;
+  /** Incognito: nothing said or run may reach the disk (the network log leaves out the command). */
+  readonly keepNothing?: boolean;
   /** Refuses a command before it runs (the plan-first rule): the reason, or undefined to allow it. */
   readonly gate?: (command: string) => string | undefined;
 }

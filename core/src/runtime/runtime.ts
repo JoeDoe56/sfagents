@@ -469,6 +469,7 @@ export class AgentRuntime implements AgentMessenger {
       get container() { return { level: level(), roots: runtime.projectFolders(node.id), hidden: runtime.hiddenPaths(), ...current()?.container }; },
       patchFormat: this.patchFormat(d),
       commands,
+      ...(conversation && !conversation.file ? { keepNothing: true } : {}),
       ...(planGate ? { gate: planGate } : {}),
     };
     const hostGrant = role === 'main' && agentPath.length === 1 ? { manager: this.fullControl, owner: link } : undefined;
@@ -771,7 +772,7 @@ export class AgentRuntime implements AgentMessenger {
       this.activeRuns--;
       if (params.link) this.fullControl.endRun(params.link);
       // Every task this agent touched gets a checkpoint commit, so the run can be undone and reviewed.
-      if (this.git) await this.git.checkpointAgent(params.node.id, params.task.replace(/\s+/g, ' ').slice(0, 72)).catch(() => undefined);
+      if (this.git) await this.git.checkpointAgent(params.node.id, params.conversation && !params.conversation.file ? 'incognito' : params.task.replace(/\s+/g, ' ').slice(0, 72)).catch(() => undefined);
       this.closeRetired();
     }
   }
@@ -1080,6 +1081,7 @@ export class AgentRuntime implements AgentMessenger {
         confirm: this.confirm,
         toolTimeoutMs: (d.limits?.toolTimeoutSeconds ?? DEFAULT_TOOL_TIMEOUT_MS / 1000) * 1000,
         maxOutputChars: d.limits?.maxToolOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS,
+        ...(params.conversation && !params.conversation.file ? { keepNothing: true } : {}),
         emit,
         beforeExecute: (callId: string, tool: string) => recordTurn((r) => r.toolStart(callId, tool)),
       };

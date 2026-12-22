@@ -68,6 +68,7 @@ import {
   BrightDataWeb,
   parseOrigin,
   chatEffects,
+  forgetPrivateOutput,
   chatMessage,
   readJsonFile,
   writeFileAtomic,
@@ -2846,6 +2847,7 @@ export class WebServer {
     if (!inc) return;
     inc.chat.live?.controller.abort(new Error('incognito ended'));
     this.runtime.releaseAgentSession(inc.chat.conversation);
+    forgetPrivateOutput();
     this.chat = inc.saved;
     this.incognito = undefined;
     this.log('mode: incognito ended; its messages were discarded');

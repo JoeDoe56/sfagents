@@ -381,7 +381,7 @@ class ShellToolInvocation extends BaseToolInvocation<ShellToolParams, ToolResult
     if (this.params.background) {
       // SF Agents' commands the job runs keep working until it ends.
       const jobControl = new AbortController();
-      const release = manager.beginCommand(this.ctx.agentId, { cmds: this.ctx.commands ?? {}, callId, signal: jobControl.signal, command: this.params.command });
+      const release = manager.beginCommand(this.ctx.agentId, { cmds: this.ctx.commands ?? {}, callId, signal: jobControl.signal, ...(this.ctx.keepNothing ? {} : { command: this.params.command }) });
       let job: BackgroundJob;
       try {
         job = startJob(this.params.command!, this.jobOwner(), { cwd, env, container, ...stdin }, () => {
@@ -399,7 +399,7 @@ class ShellToolInvocation extends BaseToolInvocation<ShellToolParams, ToolResult
     const images: ToolImage[] = [];
     const commandControl = new AbortController();
     const commandSignal = AbortSignal.any([signal, commandControl.signal, AbortSignal.timeout(timeoutMs)]);
-    const release = manager.beginCommand(this.ctx.agentId, { cmds: this.ctx.commands ?? {}, callId, signal: commandSignal, command: this.params.command, images });
+    const release = manager.beginCommand(this.ctx.agentId, { cmds: this.ctx.commands ?? {}, callId, signal: commandSignal, ...(this.ctx.keepNothing ? {} : { command: this.params.command }), images });
     let result: ShellRunResult;
     try {
       result = await runShellCommand(this.params.command!, { cwd, env, container, timeoutMs, signal, ...stdin });

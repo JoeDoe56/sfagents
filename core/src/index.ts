@@ -232,3 +232,4 @@ export { shortenToolOutput } from './runtime/tool-executor.js';
 export { CONTEXT_STOPS, contextStops, contextLabel, knownContextWindow, rememberContextWindow, rememberedContextWindow } from './providers/context-windows.js';
 export { MSG_COMMAND, MSG_USAGE, msgHelp, parseMsgCommand, runMsgCommand, type MsgGrant, type MsgExtras } from './agents/sfa-msg.js';
 export { closingTextSent, threadWriter } from './agents/threads.js';
+export { forgetPrivateOutput } from './runtime/full-output.js';

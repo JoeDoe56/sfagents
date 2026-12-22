@@ -20,8 +20,20 @@ function file(callId: string): string {
   return path.join(dir(), `${callId.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 120)}.txt`);
 }
 
-/** Keeps a call's whole output. Never throws: the model still gets the shortened text. */
-export function saveFullOutput(callId: string, text: string): boolean {
+/** Output of incognito calls: in memory only, until the mode ends. */
+const privateOutput = new Map<string, string>();
+
+/** Drops what incognito calls printed (the mode ended). */
+export function forgetPrivateOutput(): void {
+  privateOutput.clear();
+}
+
+/** Keeps a call's whole output (`inMemory`: never on disk). Never throws: the model still gets the shortened text. */
+export function saveFullOutput(callId: string, text: string, inMemory = false): boolean {
+  if (inMemory) {
+    privateOutput.set(callId, text);
+    return true;
+  }
   try {
     fs.mkdirSync(dir(), { recursive: true });
     fs.writeFileSync(file(callId), text);
@@ -43,6 +55,8 @@ export function saveFullOutput(callId: string, text: string): boolean {
 }
 
 export function readFullOutput(callId: string): string | undefined {
+  const kept = privateOutput.get(callId);
+  if (kept !== undefined) return kept;
   try {
     return fs.readFileSync(file(callId), 'utf8');
   } catch {

@@ -36,6 +36,8 @@ export interface ToolExecutionContext {
   confirm?: ConfirmationHandler;
   toolTimeoutMs: number;
   maxOutputChars: number;
+  /** Incognito: long output is kept in memory, not on disk. */
+  keepNothing?: boolean;
   emit: (event: RuntimeEvent) => void;
   /**
    * Called after approval, immediately before execution (records the
@@ -104,9 +106,9 @@ async function runWithTimeout(
 }
 
 /** Output too long for the model: the start and end, with the whole kept for message action "output". */
-export function shortenToolOutput(callId: string, text: string, max: number): string {
+export function shortenToolOutput(callId: string, text: string, max: number, inMemory = false): string {
   if (text.length <= max) return text;
-  const note = saveFullOutput(callId, text) ? `\n[The whole output (${text.length} chars) is kept: sfa-msg output ${callId} reads it (--page <n>, or --grep <regex> for only the matching lines).]` : '';
+  const note = saveFullOutput(callId, text, inMemory) ? `\n[The whole output (${text.length} chars) is kept: sfa-msg output ${callId} reads it (--page <n>, or --grep <regex> for only the matching lines).]` : '';
   return truncateForModel(text, Math.max(1000, max - note.length)) + note;
 }
 
@@ -131,7 +133,7 @@ export async function executeToolCall(
     message: {
       role: 'tool',
       tool_call_id: call.id,
-      content: shortenToolOutput(call.id, result.llmContent || (ok ? '(no output)' : 'Error'), ctx.maxOutputChars),
+      content: shortenToolOutput(call.id, result.llmContent || (ok ? '(no output)' : 'Error'), ctx.maxOutputChars, ctx.keepNothing),
     },
     activity: { name: call.name, ok, errorType: result.error?.type },
     status: statusOf(result),
