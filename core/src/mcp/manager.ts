@@ -29,6 +29,7 @@ import {
   type McpServerConfig,
   type McpTransportKind,
 } from './config.js';
+import { isSignedIn, StoredSignInAuth } from './oauth.js';
 import { sanitizeChildEnv } from '../utils/child-env.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { createDebugLogger } from '../utils/debug.js';
@@ -56,6 +57,8 @@ export interface McpServerState {
   status: McpServerStatus;
   tools: McpToolInfo[];
   error?: string;
+  /** HTTP servers: the server wants a sign-in, or one is stored for it. */
+  signIn?: 'needed' | 'done';
 }
 
 export interface McpCallResult {
@@ -182,6 +185,9 @@ export function isToolEnabledByServer(toolName: string, cfg: McpServerConfig): b
   return !cfg.includeTools || cfg.includeTools.some((t) => t === toolName || t.startsWith(`${toolName}(`));
 }
 
+/** A server with its own Authorization header uses that instead of a sign-in. */
+const hasOwnAuthorization = (cfg: McpServerConfig) => Object.keys(cfg.headers ?? {}).some((k) => k.toLowerCase() === 'authorization');
+
 /** A task that is over without a result. */
 class TaskEnded extends Error {}
 
@@ -189,6 +195,8 @@ export class McpManager {
   private readonly connections = new Map<string, Promise<Connection>>();
   private readonly errors = new Map<string, string>();
   private readonly stderrTails = new Map<string, string>();
+  /** Servers whose last answer was 401 and that a sign-in may open. */
+  private readonly unauthorized = new Set<string>();
   private disposed = false;
 
   constructor(
@@ -209,12 +217,51 @@ export class McpManager {
     return this.config.servers[name];
   }
 
+  /** An HTTP server's address and headers with everything filled in, to sign in to it. */
+  async signInTarget(name: string): Promise<{ url: string; headers?: Record<string, string> }> {
+    const raw = this.config.servers[name];
+    if (!raw?.httpUrl) throw new Error(`"${name}" is not an HTTP server, so there is nothing to sign in to`);
+    if (hasOwnAuthorization(raw)) throw new Error(`"${name}" has its own Authorization header; remove it to sign in instead`);
+    const cfg = await expandKeyringRefs(resolveServerConfig(raw, this.options.env ?? process.env), this.options.secrets, new Set());
+    return { url: cfg.httpUrl!, ...(cfg.headers ? { headers: cfg.headers } : {}) };
+  }
+
+  private async signInState(name: string): Promise<{ signIn?: 'needed' | 'done' }> {
+    const { secrets } = this.options;
+    if (this.unauthorized.has(name)) return { signIn: 'needed' };
+    if (!secrets || !this.config.servers[name]?.httpUrl) return {};
+    try {
+      return (await isSignedIn(secrets, name, (await this.signInTarget(name)).url)) ? { signIn: 'done' } : {};
+    } catch {
+      return {}; // no keyring, or a value that is not set: the connection's own error says so
+    }
+  }
+
   private async createTransport(name: string, raw: McpServerConfig, used: Set<string>): Promise<Transport> {
     // The keyring comes last, so a "$" in a secret is never read as a variable.
     const cfg = await expandKeyringRefs(resolveServerConfig(raw, this.options.env ?? process.env), this.options.secrets, used);
     if (cfg.httpUrl) {
-      return new StreamableHTTPClientTransport(new URL(cfg.httpUrl), {
+      const address = new URL(cfg.httpUrl);
+      const { secrets } = this.options;
+      const signIn = secrets && !hasOwnAuthorization(cfg) ? new StoredSignInAuth(secrets, name, cfg.httpUrl, cfg.headers) : undefined;
+      return new StreamableHTTPClientTransport(address, {
         requestInit: cfg.headers ? { headers: cfg.headers } : undefined,
+        ...(signIn
+          ? {
+              authProvider: signIn,
+              fetch: async (url: string | URL, init?: RequestInit) => {
+                const response = await fetch(url, init);
+                // The sign-in's own requests go to other addresses.
+                if (new URL(url).href === address.href) {
+                  if (response.status === 401) {
+                    this.unauthorized.add(name);
+                    signIn.refused(response, init);
+                  } else this.unauthorized.delete(name);
+                }
+                return response;
+              },
+            }
+          : {}),
       });
     }
     if (cfg.command) {
@@ -287,7 +334,9 @@ export class McpManager {
       const tail = this.stderrTails.get(name)?.trim();
       // Secrets go before the text is shortened, so a cut never leaves part of one.
       const shownTail = tail ? withoutSecrets(tail, used).slice(-500) : '';
-      const message = `${withoutSecrets(getErrorMessage(error), used)}${shownTail ? ` (server stderr: ${shownTail})` : ''}`;
+      const message = this.unauthorized.has(name)
+        ? 'it needs you to sign in (Settings → MCP Servers), or a key in a header'
+        : `${withoutSecrets(getErrorMessage(error), used)}${shownTail ? ` (server stderr: ${shownTail})` : ''}`;
       this.errors.set(name, message);
       throw new Error(`MCP server "${name}" (${transportKind(cfg)}) failed: ${message}`);
     }
@@ -500,9 +549,9 @@ export class McpManager {
     const cfg = this.config.servers[name]!;
     try {
       const tools = await this.getTools(name);
-      return { name, transport: transportKind(cfg), status: 'connected', tools };
+      return { name, transport: transportKind(cfg), status: 'connected', tools, ...(await this.signInState(name)) };
     } catch (error) {
-      return { name, transport: transportKind(cfg), status: 'error', tools: [], error: this.errors.get(name) ?? getErrorMessage(error) };
+      return { name, transport: transportKind(cfg), status: 'error', tools: [], error: this.errors.get(name) ?? getErrorMessage(error), ...(await this.signInState(name)) };
     }
   }
 
