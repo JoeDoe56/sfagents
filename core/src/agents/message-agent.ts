@@ -47,7 +47,7 @@ Replies are other agents' work: check what matters before relying on it.
 
 /** What an agent answering another is told about talking back (thread runs). */
 export const THREAD_MESSAGING_GUIDANCE = `<talking_back>
-You may message the agent that wrote to you at any time with message ("to": its name), without ending your work: ask it a question as soon as one comes up, report a finding it needs early, or tell it you are blocked. Its answers, and any follow-ups it sends, arrive in your context as messages between your steps. With "wait": true you wait for its answer; otherwise keep working and it arrives when it comes. Your final reply still goes back to it as the answer.
+Your answer to the agent that wrote to you goes through the shell: sfa-msg reply, with the text on stdin. You may also write to it at any time with sfa-msg send <its name>, without ending your work: ask it a question as soon as one comes up, report a finding it needs early, or tell it you are blocked. Its answers, and any follow-ups it sends, arrive in your context as messages between your steps. After your reply, end your turn without further text.
 </talking_back>`;
 
 /** The person, as the message tool's "to". */
@@ -142,7 +142,14 @@ export interface RunLink {
   /** Agents this run started and that are still working, by thread key. */
   children: Map<string, ChildRun>;
   /** A thread run: the agent that wrote to it, which may be messaged back at any time. */
-  partner?: { id: string; thread: string; instance: number; link: RunLink };
+  partner?: {
+    id: string;
+    thread: string;
+    instance: number;
+    link: RunLink;
+    /** Answered with `sfa-msg reply` since its last message, so the run's closing text is not sent too. */
+    replied?: boolean;
+  };
   /** The person can answer (the main conversation): resolves when their next message is waiting. */
   waitForPerson?: (signal: AbortSignal) => Promise<void>;
   /** The run on this link has ended (the agent sleeps). */

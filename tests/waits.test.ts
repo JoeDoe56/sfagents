@@ -101,8 +101,8 @@ describe('sfa-msg wait --until', () => {
       assert.equal(db.agentUsage('main', budgetDay()).selfWakes, 2);
       const bad = await run(['wait', '--until', 'later']);
       assert.ok(!bad.ok);
-      // Plain wait (for messages) still goes to the message tool.
-      assert.equal(((await import('@sfagents/core')).parseMsgCommand(['wait', '--timeout', '5']) as { ok: boolean }).ok, true);
+      // Waiting for messages needs no command: a plain wait is refused.
+      assert.equal(((await import('@sfagents/core')).parseMsgCommand(['wait', '--timeout', '5']) as { ok: boolean }).ok, false);
     } finally {
       await runtime.dispose();
       conversation.close();

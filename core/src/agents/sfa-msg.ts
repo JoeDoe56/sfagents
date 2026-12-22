@@ -13,11 +13,10 @@ export const MSG_COMMAND = 'sfa-msg';
 
 export const MSG_USAGE = [
   'Usage (message text, questions and JSON come on stdin):',
-  '  sfa-msg send <user|agent> [--section <s>] [--summary <text>] [--thread <n>] [--wait] [--timeout <s>] [--reply-to <id or quote>]',
-  '  sfa-msg ask [--section <s>] [--summary <text>] [--no-wait]   questions for the person: JSON array of {question, options?, multiple?}',
-  '  sfa-msg reply <message id>                                   an inline reply to one of the person\'s messages',
+  '  sfa-msg send <user|agent> [--section <s>] [--summary <text>] [--thread <n>] [--reply-to <id or quote>]   returns at once; an agent\'s answer arrives as a message',
+  '  sfa-msg ask [--section <s>] [--summary <text>]               questions for the person: JSON array of {question, options?, multiple?}; returns at once, the answers arrive as their next message',
+  '  sfa-msg reply [<message id>]                                 with an id: an inline reply to that message of the person\'s; without: your answer to the agent that wrote to you',
   '  sfa-msg react <message id|agent> [emoji]                     no emoji removes your reaction',
-  '  sfa-msg wait [--timeout <s>]                                 waits for messages from agents or the person',
   '  sfa-msg wait --until <+30m|09:00|ISO|job:<id>|file:<path>|reply:<agent>> [--note <text>] [--timeout <s>]   registers a wake-up and returns; end your turn to sleep',
   '  sfa-msg waits | sfa-msg unwait <id>',
   '  sfa-msg search <words...> [--thread user|<agent>|<agent>#<n>] [--section <s>] [--titles] [--page <n>]   every thread you take part in, or one',
@@ -58,6 +57,8 @@ export interface MsgGrant {
   /** Runs one message action with the tool's own checks. `callId` is the shell call it came from. Never throws. */
   run(params: MessageParams, signal: AbortSignal, callId?: string): Promise<ToolResult>;
   extras?: MsgExtras;
+  /** A thread run: the agent that wrote, which `sfa-msg reply` answers; `sent` is called once the answer went through. */
+  answer?: { to: string; sent(): void };
 }
 
 const EXTRA_OPS = new Set(['waits', 'unwait', 'status', 'plan', 'done', 'memory', 'usage', 'schedule', 'schedules', 'unschedule']);
@@ -176,6 +177,8 @@ async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin
 
 type Parsed = { ok: true; params: MessageParams } | { ok: false; error: string };
 
+const NO_BLOCKING = 'keep working, or end your turn if there is nothing else to do; messages from the person and agents reach you either way.';
+
 const FLAGS_WITH_VALUE = new Set(['--until', '--note', '--reason', '--verify', '--goal', '--steps', '--section', '--summary', '--thread', '--timeout', '--reply-to', '--page', '--before', '--limit', '--title', '--parent', '--messages', '--merge', '--revision', '--grep']);
 const BOOLEAN_FLAGS = new Set(['--script', '--wait', '--no-wait', '--titles', '--no-current']);
 
@@ -239,9 +242,10 @@ export function parseMsgCommand(args: readonly string[], stdin?: string): Parsed
       set('section', str(flags, '--section'));
       set('section_summary', str(flags, '--summary'));
       set('thread', nums['--thread']);
-      set('timeout_seconds', nums['--timeout']);
       set('reply_to', str(flags, '--reply-to'));
-      if (flags.has('--wait')) p.wait = true;
+      // Nothing in sfa-msg blocks the shell call: answers wake the agent.
+      if (flags.has('--wait')) return { ok: false, error: `Not sent: sending never waits, so there is no --wait. Send without it; ${NO_BLOCKING}` };
+      p.wait = false;
       return { ok: true, params: p };
     }
     case 'ask': {
@@ -257,7 +261,7 @@ export function parseMsgCommand(args: readonly string[], stdin?: string): Parsed
       p.questions = questions as MessageQuestion[];
       set('section', str(flags, '--section'));
       set('section_summary', str(flags, '--summary'));
-      if (flags.has('--no-wait')) p.wait = false;
+      p.wait = false;
       return { ok: true, params: p };
     }
     case 'reply': {
@@ -272,9 +276,8 @@ export function parseMsgCommand(args: readonly string[], stdin?: string): Parsed
       return { ok: true, params: /^m\d+$/.test(target) ? { action: 'react', message_id: target, emoji } : { action: 'react', to: target, emoji } };
     }
     case 'wait':
-      p.action = 'wait';
-      set('timeout_seconds', nums['--timeout']);
-      return { ok: true, params: p };
+      // With --until it is handled before this (runMsgCommand).
+      return { ok: false, error: `sfa-msg wait needs --until <+30m|09:00|ISO time|job:<id>|file:<path>|reply:<agent>>. For messages no wait is needed: ${NO_BLOCKING}` };
     case 'search':
       if (!words.length) return { ok: false, error: 'sfa-msg search <words...>' };
       p.action = 'search';
@@ -360,8 +363,12 @@ export async function runMsgCommand(grant: MsgGrant | undefined, args: readonly 
   }
   if (args[0] === 'wait' && args.includes('--until')) return runExtra(grant.extras ?? {}, 'wait', args.slice(1), o.stdin ?? '', o.signal);
   if (EXTRA_OPS.has(args[0]!)) return runExtra(grant.extras ?? {}, args[0]!, args.slice(1), o.stdin ?? '', o.signal);
-  const parsed = parseMsgCommand(args, o.stdin);
+  // `reply` without a message id answers the agent that wrote (thread runs).
+  const answer = args[0] === 'reply' && args.length === 1 ? grant.answer : undefined;
+  if (args[0] === 'reply' && args.length === 1 && !answer) return { ok: false, error: 'No agent wrote to you here. To answer the person, use sfa-msg send user, or sfa-msg reply <message id> for an inline reply.' };
+  const parsed = parseMsgCommand(answer ? ['send', answer.to] : args, o.stdin);
   if (!parsed.ok) return parsed;
   const result = await grant.run(parsed.params, o.signal, o.callId);
+  if (answer && !result.error) answer.sent();
   return result.error ? { ok: false, error: result.llmContent || result.error.message } : { ok: true, text: result.llmContent };
 }

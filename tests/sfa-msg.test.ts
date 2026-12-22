@@ -16,11 +16,10 @@ const bad = (args: string[], stdin?: string) => {
 describe('sfa-msg', () => {
   test('send reads the text from stdin and the options from the line', () => {
     assert.deepEqual(ok(['send', 'user', '--section', 'new: Plans', '--summary', 'S'], 'Hello `x` $y "z"\n'), {
-      action: 'send', to: 'user', text: 'Hello `x` $y "z"', section: 'new: Plans', section_summary: 'S',
+      action: 'send', to: 'user', text: 'Hello `x` $y "z"', section: 'new: Plans', section_summary: 'S', wait: false,
     });
-    assert.deepEqual(ok(['send', 'helper', '--thread', '2', '--wait', '--timeout', '60'], 'go'), {
-      action: 'send', to: 'helper', text: 'go', thread: 2, wait: true, timeout_seconds: 60,
-    });
+    assert.deepEqual(ok(['send', 'helper', '--thread', '2'], 'go'), { action: 'send', to: 'helper', text: 'go', thread: 2, wait: false });
+    assert.match(bad(['send', 'helper', '--wait'], 'go'), /sending never waits/);
     assert.match(bad(['send', 'user']), /stdin/);
     assert.match(bad(['send'], 'x'), /one recipient/);
     assert.match(bad(['send', 'user', '--thread', 'x'], 'x'), /whole number/);
@@ -28,7 +27,7 @@ describe('sfa-msg', () => {
   });
 
   test('ask, reply, react, wait', () => {
-    assert.deepEqual(ok(['ask', '--section', 'keep', '--no-wait'], '[{"question":"Which?","options":["A","B"]}]'), {
+    assert.deepEqual(ok(['ask', '--section', 'keep'], '[{"question":"Which?","options":["A","B"]}]'), {
       action: 'send', to: 'user', questions: [{ question: 'Which?', options: ['A', 'B'] }], section: 'keep', wait: false,
     });
     assert.match(bad(['ask'], 'not json'), /JSON/);
@@ -37,7 +36,22 @@ describe('sfa-msg', () => {
     assert.deepEqual(ok(['react', 'm3', '👍']), { action: 'react', message_id: 'm3', emoji: '👍' });
     assert.deepEqual(ok(['react', 'm3']), { action: 'react', message_id: 'm3', emoji: null });
     assert.deepEqual(ok(['react', 'helper', '🎉']), { action: 'react', to: 'helper', emoji: '🎉' });
-    assert.deepEqual(ok(['wait', '--timeout', '30']), { action: 'wait', timeout_seconds: 30 });
+    assert.match(bad(['wait', '--timeout', '30']), /--until/);
+  });
+
+  test('reply without an id answers the agent that wrote', async () => {
+    const seen: unknown[] = [];
+    let answered = 0;
+    const run: MsgGrant['run'] = async (params) => {
+      seen.push(params);
+      return { llmContent: 'ok', returnDisplay: 'ok' };
+    };
+    const signal = new AbortController().signal;
+    const thread: MsgGrant = { run, answer: { to: 'main', sent: () => void answered++ } };
+    assert.ok((await runHostCommand(['sfa-msg', 'reply'], { msg: thread }, { signal, stdin: 'done' })).ok);
+    assert.deepEqual(seen, [{ action: 'send', to: 'main', text: 'done', wait: false }]);
+    assert.equal(answered, 1);
+    assert.equal((await runHostCommand(['sfa-msg', 'reply'], { msg: { run } }, { signal, stdin: 'done' })).ok, false, 'no agent wrote');
   });
 
   test('conversation subcommands', () => {

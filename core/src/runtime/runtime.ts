@@ -309,7 +309,7 @@ export function buildSystemPrompt(node: AgentNode, toolNames: readonly string[],
 /** What an agent answering another agent in a thread is told about it. */
 function threadNote(node: AgentNode, other: string, omitted: number): string {
   return `<thread>
-You are "${node.id}", answering "${other}" in your persistent thread with it. Its messages arrive as user messages; your final reply goes back to it as the answer. Answer what it asked, terse and structured for an agent to use. If you need something from it while you work, message it (it keeps working too, and its answer arrives as a message); it may also send you follow-ups while you work.${omitted ? ` ${omitted} earlier exchange(s) of this thread are not shown.` : ''}
+You are "${node.id}", answering "${other}" in your persistent thread with it. Its messages arrive as user messages; answer with sfa-msg reply in the shell (the text on stdin). Answer what it asked, terse and structured for an agent to use. If you need something from it while you work, message it (it keeps working too, and its answer arrives as a message); it may also send you follow-ups while you work.${omitted ? ` ${omitted} earlier exchange(s) of this thread are not shown.` : ''}
 </thread>`;
 }
 
@@ -490,7 +490,12 @@ export class AgentRuntime implements AgentMessenger {
     const messageTool = new MessageTool(this, node, this.tree.byId, agentPath, emit, conversation, link, toUser, conversation?.file ? conversationAccess(d, depth) : 'none', role === 'main' && agentPath.length === 1 ? { manager: this.fullControl, owner: link } : undefined);
     tools.set(ToolNames.MESSAGE, messageTool);
     // sfa-msg runs the same actions, with the same checks, from the shell.
-    commands.msg = { run: (params, signal, callId) => messageTool.validateBuildAndExecute(params as never, signal, callId ? { callId } : undefined), extras: this.msgExtras(node, conversation, role, link, ctx) };
+    const partner = link?.partner;
+    commands.msg = {
+      run: (params, signal, callId) => messageTool.validateBuildAndExecute(params as never, signal, callId ? { callId } : undefined),
+      extras: this.msgExtras(node, conversation, role, link, ctx),
+      ...(partner ? { answer: { to: partner.id, sent: () => void (partner.replied = true) } } : {}),
+    };
     // Built last: its description lists the commands it has, sfa-msg included.
     // Listed first, as before (shell, then message).
     tools.delete(ToolNames.MESSAGE);
@@ -911,6 +916,8 @@ export class AgentRuntime implements AgentMessenger {
     const takeInbox = (): boolean => {
       const arrived = params.inbox?.() ?? [];
       for (const item of link.mailbox.take()) {
+        // A follow-up from the agent it answers wants an answer of its own.
+        if (link.partner && item.from === link.partner.id) link.partner.replied = false;
         recordTurn(() => item.record?.());
         emit({ type: 'agent_message', agentPath, from: item.from, ...(item.thread ? { thread: item.thread } : {}), text: item.content });
         arrived.push({ role: 'user', content: item.content });
@@ -1295,6 +1302,8 @@ export class AgentRuntime implements AgentMessenger {
             // A writer waiting for this reply gets it as its call's result instead.
             await new Promise((resolve) => setImmediate(resolve));
             if (c.collected) return;
+            // It answered with sfa-msg reply. Without one, its closing text goes back, so no work is lost.
+            if (result.status === AgentTerminateMode.GOAL && childLink.partner?.replied) return;
             const status = result.status === AgentTerminateMode.GOAL ? 'replied' : `${result.status.toLowerCase()}${result.error ? `: ${result.error}` : ''}`;
             const content = mailText(to.id, c.instance, result.text || '(no reply text)', status);
             deliverTo(writer, { from: to.id, thread: c.thread, content, record: () => writer.recorder?.note?.(to.id, content) });
