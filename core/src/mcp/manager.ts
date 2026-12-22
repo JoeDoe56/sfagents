@@ -57,6 +57,8 @@ export interface McpToolInfo {
   appUri?: string;
   /** Only for the server's app, not for agents. */
   appOnly?: true;
+  /** Only for agents, not for the server's app. */
+  modelOnly?: true;
 }
 
 export type McpServerStatus = 'not_connected' | 'connecting' | 'connected' | 'error' | 'closed';
@@ -204,13 +206,14 @@ export interface McpAppPage {
 const asObject = (v: unknown): Record<string, unknown> | undefined => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
 
 /** What a tool's _meta says about its app (the older flat key too). */
-function appInfo(meta: Record<string, unknown> | undefined): Pick<McpToolInfo, 'appUri' | 'appOnly'> {
+function appInfo(meta: Record<string, unknown> | undefined): Pick<McpToolInfo, 'appUri' | 'appOnly' | 'modelOnly'> {
   const ui = asObject(meta?.['ui']);
   const uri = ui?.['resourceUri'] ?? meta?.['ui/resourceUri'];
   const visibility = ui?.['visibility'];
   return {
     ...(typeof uri === 'string' && uri.startsWith('ui://') ? { appUri: uri } : {}),
     ...(Array.isArray(visibility) && visibility.includes('app') && !visibility.includes('model') ? { appOnly: true as const } : {}),
+    ...(Array.isArray(visibility) && !visibility.includes('app') ? { modelOnly: true as const } : {}),
   };
 }
 

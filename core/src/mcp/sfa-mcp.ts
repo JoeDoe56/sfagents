@@ -73,6 +73,8 @@ export interface McpServerGrant {
 
 /** A tool call with the tool's own page (MCP Apps): everything needed to show it again later. */
 export interface McpApp {
+  /** Whose access the app's own calls use. */
+  agent?: string;
   server: string;
   tool: Pick<McpToolInfo, 'name' | 'title' | 'description' | 'inputSchema'>;
   arguments: Record<string, unknown>;

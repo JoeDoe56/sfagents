@@ -846,7 +846,7 @@ export class AgentRuntime implements AgentMessenger {
       needsApproval: (server, tool) => mcpNeedsApproval(servers, context, server, tool),
       // Incognito leaves nothing on disk.
       ...(isPrivate ? {} : { saveFile: saveMcpFile }),
-      ...(apps ? { showApp: (app, callId) => recordMcpApp(apps.conversation, app, { ...(apps.run ? { run: apps.run } : {}), ...(callId ? { callId } : {}) }) } : {}),
+      ...(apps ? { showApp: (app, callId) => recordMcpApp(apps.conversation, { ...app, agent: node.id }, { ...(apps.run ? { run: apps.run } : {}), ...(callId ? { callId } : {}) }) } : {}),
     };
     if (link && canWake(link)) {
       // The card outlives the shell call and the turn; stopping the turn or ending incognito withdraws it.
@@ -868,6 +868,33 @@ export class AgentRuntime implements AgentMessenger {
       };
     }
     return grant;
+  }
+
+  /** The access an MCP app has: its agent's, as it is now. */
+  private async appAccess(agent: string, server: string, conversation?: ConversationService) {
+    const node = this.tree.byId.get(agent);
+    const grant = node ? await this.mcpGrant(node, [node.id], () => undefined, conversation) : undefined;
+    const allowed = grant?.servers.get(server);
+    if (!grant || !allowed) throw new Error(`${agent} may not use the MCP server "${server}" now.`);
+    return { grant, allowed };
+  }
+
+  /** A tool call from an MCP app's page. `approved`: the person allowed this call. */
+  async callFromApp(o: { agent: string; server: string; tool: string; params: Record<string, unknown>; approved: boolean; conversation?: ConversationService; signal: AbortSignal }) {
+    const { grant, allowed } = await this.appAccess(o.agent, o.server, o.conversation);
+    const tool = (await grant.manager.getTools(o.server)).find((t) => t.name === o.tool);
+    if (!tool || tool.modelOnly || (allowed.tools && !allowed.tools.has(o.tool))) throw new Error(`"${o.tool}" is not available to this app.`);
+    if (!o.approved && grant.needsApproval?.(o.server, o.tool)) return { needsApproval: true as const };
+    const result = grant.manager.callTool(o.server, o.tool, o.params, o.signal);
+    this.holdManager(grant.manager, result.catch(() => undefined));
+    return { result: await result };
+  }
+
+  /** The server's resources, or one of them, for an MCP app's page. */
+  async resourcesForApp(o: { agent: string; server: string; uri?: string; conversation?: ConversationService; signal: AbortSignal }) {
+    const { grant } = await this.appAccess(o.agent, o.server, o.conversation);
+    if (o.uri === undefined) return { resources: (await grant.manager.listResources(o.server, o.signal)).resources };
+    return { contents: await grant.manager.readResource(o.server, o.uri, o.signal) };
   }
 
   private stopping = false;

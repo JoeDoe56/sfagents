@@ -72,6 +72,7 @@ import {
   checkAnswer,
   questionFields,
   type McpAnswer,
+  type McpApp,
   type McpQuestion,
   searchArtifacts,
   SectionOperationError,
@@ -109,6 +110,7 @@ import {
 } from '@sfagents/core';
 import { ApiError, ProvidersApi } from './providers-api.js';
 import { McpApi } from './mcp-api.js';
+import { appPolicy, appSites } from './mcp-app.js';
 import { pickNativeFolder } from './folder-dialog.js';
 import { AppProxy } from './apps.js';
 import { AuthError, WebAuth } from './auth.js';
@@ -1656,6 +1658,12 @@ export class WebServer {
         return this.answerApproval(parts[1] ?? '', req, res);
       case 'GET artifacts':
         if (parts[1] && parts[2] === 'raw') return this.serveArtifact(parts[1], url, res);
+        if (parts[1] && parts[2] === 'app') return this.serveMcpApp(parts[1], res);
+        if (parts[1] && parts[2] === 'app-info') {
+          const { page, server, tool, arguments: args, result } = this.mcpApp(parts[1]);
+          const sites = [...new Set(['connectDomains', 'resourceDomains', 'frameDomains'].flatMap((k) => appSites(page.csp, k)))];
+          return sendJson(res, 200, { server, tool, arguments: args, result, sites });
+        }
         if (parts[1] && parts[2] === 'view') return sendJson(res, 200, this.readView(parts[1]));
         return sendJson(res, 200, { artifacts: this.displayArtifacts() });
       case 'POST artifacts': {
@@ -1665,6 +1673,9 @@ export class WebServer {
           this.conversation.setArtifactSaved(parts[1], body.saved);
           this.publishArtifacts(true);
           return sendJson(res, 200, { ok: true });
+        }
+        if (parts[1] && parts[2] === 'app') {
+          return sendJson(res, 200, await this.mcpAppRequest(parts[1], ((await readJson(req)) ?? {}) as Record<string, unknown>, res));
         }
         if (parts[1] && parts[2] === 'state') {
           const body = (await readJson(req)) as { state?: unknown };
@@ -2006,6 +2017,45 @@ export class WebServer {
       'Referrer-Policy': 'no-referrer',
     });
     res.end(data);
+  }
+
+  private mcpApp(id: string): McpApp {
+    const content = this.conversation.artifactContent(id);
+    if (content.view.type !== 'mcp_app') throw new HttpError(404, `Artifact ${id} is not an app.`);
+    return JSON.parse(content.data.toString('utf8')) as McpApp;
+  }
+
+  private serveMcpApp(id: string, res: ServerResponse): void {
+    const { page } = this.mcpApp(id);
+    const data = Buffer.from(page.html, 'utf8');
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Length': data.length,
+      'Content-Security-Policy': appPolicy(page.csp),
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+    });
+    res.end(data);
+  }
+
+  /** What an app's page asks for. The server is the one in the record; the page names only a tool or resource. */
+  private async mcpAppRequest(id: string, body: Record<string, unknown>, res: ServerResponse): Promise<unknown> {
+    const app = this.mcpApp(id);
+    const gone = new AbortController();
+    res.once('close', () => gone.abort());
+    const who = { agent: app.agent ?? this.session.node.id, server: app.server, conversation: this.conversation, signal: gone.signal };
+    const { action, uri, arguments: args } = body;
+    if (action !== 'call' && action !== 'read' && action !== 'resources') throw new HttpError(400, '"action" must be "call", "read" or "resources".');
+    if (action === 'read' && typeof uri !== 'string') throw new HttpError(400, '"uri" is required.');
+    try {
+      if (action === 'resources') return await this.runtime.resourcesForApp(who);
+      if (action === 'read') return await this.runtime.resourcesForApp({ ...who, uri: uri as string });
+      const params = typeof args === 'object' && args !== null && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
+      return await this.runtime.callFromApp({ ...who, tool: String(body['tool'] ?? ''), params, approved: body['approved'] === true });
+    } catch (error) {
+      throw new HttpError(502, getErrorMessage(error));
+    }
   }
 
   private serveArtifact(id: string, url: URL, res: ServerResponse): void {

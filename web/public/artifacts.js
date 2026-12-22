@@ -7,6 +7,7 @@ import { applySymbol } from './vendor/sfgl/src/symbols.js';
 
 const ICONS = {
   app: 'macwindow',
+  mcp_app: 'macwindow',
   folder: 'folder',
   pdf: 'doc.richtext',
   video: 'film',

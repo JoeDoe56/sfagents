@@ -23,6 +23,7 @@ import { peekOpen } from './peek.js';
 import { createFileManager } from './files.js';
 import { sheetOpen, openSheet } from './modalsheet.js';
 import { openAgentSheet, agentSheetOpen } from './agentsheet.js';
+import { openMcpApp } from './mcpapp.js';
 import { openAgentTree } from './agenttree.js';
 import { openAgentEditor } from './agenteditor.js';
 import { openSettingsSheet, settingsEvent } from './settingssheet.js';
@@ -1834,6 +1835,7 @@ function setArtifacts(list) {
 /** A file artifact opens in the file manager's Quick Look, a folder in the file manager itself; without a file on disk, in the artifact viewer. */
 function openArtifact(a) {
   if (a.type === 'app') return openApp(a);
+  if (a.type === 'mcp_app') return openMcpApp(a, { send: (text) => submit({ text, jobs: [] }) });
   if (a.type === 'genui') return viewer.show(a);
   if (a.type === 'folder' && a.file && !a.missing) return openFiles(a.file);
   if (!a.file || a.missing) return viewer.show(a);
