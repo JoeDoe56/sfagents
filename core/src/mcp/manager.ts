@@ -35,6 +35,8 @@ const debugLogger = createDebugLogger('MCP');
 
 export const DEFAULT_MCP_CONNECT_TIMEOUT_MS = 30_000;
 export const DEFAULT_MCP_REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
+/** How long a list is kept when the server gives no ttlMs. */
+const DEFAULT_LIST_TTL_MS = 60 * 60 * 1000;
 
 export interface McpToolInfo {
   /** Tool name as the server knows it. */
@@ -92,7 +94,6 @@ function questionOf(server: string, params: Record<string, unknown>): McpQuestio
 interface Connection {
   client: Client;
   transport: Transport;
-  tools: McpToolInfo[];
   closed: boolean;
   onClosed?: () => void;
   /** Calls in progress that can put a question to the person. */
@@ -214,7 +215,15 @@ export class McpManager {
     if (!cfg) throw new Error(`Unknown MCP server "${name}"`);
     const timeoutMs = cfg.timeout ?? DEFAULT_MCP_CONNECT_TIMEOUT_MS;
     // "auto": server/discover first (2026-07-28), then the initialize handshake for older servers. The SDK's default only does the latter.
-    const client = new Client({ name: 'sfagents', version: '0.1.0' }, { capabilities: { elicitation: { form: {}, url: {} } }, versionNegotiation: { mode: 'auto' } });
+    const client = new Client({ name: 'sfagents', version: '0.1.0' }, { capabilities: { elicitation: { form: {}, url: {} } }, versionNegotiation: { mode: 'auto' },
+      // Lists are kept as long as the server says (ttlMs), or this long when it does not say, and read again when it reports a change.
+      defaultCacheTtlMs: DEFAULT_LIST_TTL_MS,
+      listChanged: {
+        tools: { onChanged: (error) => debugLogger.debug(`MCP ${name}: tools changed`, error ? getErrorMessage(error) : '') },
+        prompts: { onChanged: (error) => debugLogger.debug(`MCP ${name}: prompts changed`, error ? getErrorMessage(error) : '') },
+        resources: { onChanged: (error) => debugLogger.debug(`MCP ${name}: resources changed`, error ? getErrorMessage(error) : '') },
+      },
+    });
     const asking: Connection['asking'] = new Set();
     // Servers before 2026-07-28 ask without naming the call: answered only when a single call is running, so a
     // question never reaches the wrong agent. Newer ones answer the call itself with the question (see withInput).
@@ -227,22 +236,9 @@ export class McpManager {
     try {
       transport = await this.createTransport(name, cfg);
       await withTimeout(client.connect(transport, { timeout: timeoutMs }), timeoutMs, `connecting to MCP server "${name}"`);
-      const tools: McpToolInfo[] = [];
-      let cursor: string | undefined;
-      do {
-        const page = await client.listTools(cursor ? { cursor } : undefined, { timeout: timeoutMs });
-        for (const tool of page.tools) {
-          if (!isToolEnabledByServer(tool.name, cfg)) continue;
-          tools.push({
-            name: tool.name,
-            description: tool.description ?? '',
-            inputSchema: (tool.inputSchema as Record<string, unknown>) ?? { type: 'object', properties: {} },
-            annotations: tool.annotations as Record<string, unknown> | undefined,
-          });
-        }
-        cursor = page.nextCursor;
-      } while (cursor);
-      const connection: Connection = { client, transport, tools, closed: false, asking };
+      // A server whose tools cannot be listed is not usable.
+      await this.readTools(client, cfg, timeoutMs);
+      const connection: Connection = { client, transport, closed: false, asking };
       client.onclose = () => {
         connection.closed = true;
         // Next use reconnects; in-flight calls fail and are never replayed.
@@ -261,7 +257,22 @@ export class McpManager {
 
   /** Connects (once) and returns the server's enabled tools. */
   async getTools(name: string): Promise<McpToolInfo[]> {
-    return (await this.connection(name)).tools;
+    const { client } = await this.connection(name);
+    const cfg = this.config.servers[name]!;
+    return this.readTools(client, cfg, cfg.timeout ?? DEFAULT_MCP_CONNECT_TIMEOUT_MS);
+  }
+
+  /** The enabled tools, from the client's cache while the list is fresh. */
+  private async readTools(client: Client, cfg: McpServerConfig, timeout: number): Promise<McpToolInfo[]> {
+    const { tools } = await client.listTools(undefined, { timeout });
+    return tools
+      .filter((t) => isToolEnabledByServer(t.name, cfg))
+      .map((t) => ({
+        name: t.name,
+        description: t.description ?? '',
+        inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: 'object', properties: {} },
+        annotations: t.annotations as Record<string, unknown> | undefined,
+      }));
   }
 
   private connection(name: string): Promise<Connection> {
