@@ -290,7 +290,7 @@ describe('sleeping sessions: results of agents it started wake it', () => {
     const { tree, conversation } = project({ main: { agents: ['1-worker.json'] }, worker: {} });
     const script: Script = (req, _n, agent) => {
       if (agent === 'main') return hasToolResult(req) ? { text: 'started it, sleeping' } : { toolCalls: [msgCall({ to: 'worker', text: 'compute' })] };
-      return { text: 'result 42', delayMs: 400 };
+      return { text: 'result 42', delayMs: 3000 };
     };
     const { runtime } = start(tree, script, conversation);
     const session = runtime.createSession();
@@ -304,8 +304,9 @@ describe('sleeping sessions: results of agents it started wake it', () => {
     const t0 = Date.now();
     const result = await session.run('go');
     assert.equal(result.text, 'started it, sleeping');
-    assert.ok(Date.now() - t0 < 400, 'the turn did not wait for the worker');
-    await Promise.race([wokeP, new Promise((_, rej) => setTimeout(() => rej(new Error('no wake')), 5000))]);
+    assert.equal(woke.length, 0, 'the turn ended before the worker replied');
+    assert.ok(Date.now() - t0 < 3000, 'the turn did not wait for the worker');
+    await Promise.race([wokeP, new Promise((_, rej) => setTimeout(() => rej(new Error('no wake')), 10_000))]);
     assert.equal(woke.length, 1);
     assert.match(woke[0]!, /^worker: \[from worker, replied\] result 42/);
   });

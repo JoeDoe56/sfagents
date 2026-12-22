@@ -342,6 +342,8 @@ button.sf-row, .sf-row.tappable { cursor: pointer; }
   border-radius: 999px;
   pointer-events: none;
 }
+/* At rest the segment's pill is a plain fill: it lies under the labels, or it would grey the selected one. */
+.sf-tabs.segment .sf-tabs-thumb:not(.glass-thumb):not([data-lifted="1"]) { z-index: 0; }
 .sf-tabs-thumb::before, .sf-tabs-thumb::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
 /* Without glass: the flat fill gives way to a white pill with a shadow. */
 .sf-tabs-thumb::before { background: var(--sf-fill); opacity: calc(1 - var(--lift)); }
