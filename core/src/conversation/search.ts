@@ -83,7 +83,8 @@ export function searchArtifacts(service: Pick<ConversationService, 'state' | 'ar
       if (!scope.has((message && state.sectionOf(message)) || UNASSIGNED)) continue;
     }
     let text = '';
-    if (a.type !== 'app' && a.type !== 'image') {
+    // An MCP app's file holds its page's code: only its title counts.
+    if (a.type !== 'app' && a.type !== 'image' && a.type !== 'mcp_app') {
       try {
         const file = service.artifactFile(a.id);
         if (!file || fs.statSync(file).size < MAX_ARTIFACT_BYTES) text = service.artifactContent(a.id).data.toString('utf8');

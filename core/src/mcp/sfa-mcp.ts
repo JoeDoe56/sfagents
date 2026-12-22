@@ -7,7 +7,8 @@
  */
 
 import type { ConfirmationHandler } from '../runtime/events.js';
-import type { McpAsk, McpCallResult, McpManager, McpProgress } from './manager.js';
+import type { ConversationService } from '../conversation/service.js';
+import type { McpAppPage, McpAsk, McpCallResult, McpManager, McpProgress, McpToolInfo } from './manager.js';
 import { mcpApprovalKey, placeMcpData, transformMcpResult, type McpMedia } from './mcp-tool.js';
 import type { ToolImage } from '../tools/tools.js';
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
@@ -70,8 +71,34 @@ export interface McpServerGrant {
   used?: { calls: number };
 }
 
+/** A tool call with the tool's own page (MCP Apps): everything needed to show it again later. */
+export interface McpApp {
+  server: string;
+  tool: Pick<McpToolInfo, 'name' | 'title' | 'description' | 'inputSchema'>;
+  arguments: Record<string, unknown>;
+  result: McpCallResult;
+  page: McpAppPage;
+}
+
+/** Keeps an app as an artifact of the conversation; returns the artifact's id. */
+export function recordMcpApp(conversation: ConversationService, app: McpApp, o: { run?: string; callId?: string }): string {
+  return conversation.createArtifact({
+    title: app.tool.title || app.tool.name,
+    filename: `${app.tool.name}.mcp-app.json`,
+    content: JSON.stringify(app),
+    type: 'mcp_app',
+    mime: 'application/json',
+    ...(o.run ? { run: o.run } : {}),
+    ...(o.callId ? { callId: o.callId } : {}),
+  }).id;
+}
+
 /** An agent's MCP access for one run. */
 export interface McpGrant extends McpMedia {
+  /** Shows the person a tool's page; returns the artifact's id. Absent when the agent may not make artifacts. */
+  showApp?: (app: McpApp, callId?: string) => string;
+  /** The shell call the command belongs to. */
+  callId?: string;
   manager: McpManager;
   servers: ReadonlyMap<string, McpServerGrant>;
   /**
@@ -141,7 +168,7 @@ export function mcpApprover(servers: ReadonlyMap<string, McpServerGrant>, a: Mcp
 }
 
 async function toolsOf(grant: McpGrant, server: string) {
-  const all = await grant.manager.getTools(server);
+  const all = (await grant.manager.getTools(server)).filter((t) => !t.appOnly);
   const allowed = grant.servers.get(server)?.tools;
   return allowed ? all.filter((t) => allowed.has(t.name)) : all;
 }
@@ -267,7 +294,20 @@ export async function runApprovedCall(grant: McpGrant, server: string, tool: str
     return { ok: false, error: `${server} ${tool} needs approval, and no approval is possible in this non-interactive run. Do not retry; continue without it. (The person can add it to tools.autoApprove or pass --yes.)` };
   }
   onAllowed?.();
-  return replyOf(grant, server, tool, signal, () => grant.manager.callTool(server, tool, params, signal, grant.ask, grant.onProgress, grant.onTask));
+  const got: { result?: McpCallResult } = {};
+  const reply = await replyOf(grant, server, tool, signal, async () => (got.result = await grant.manager.callTool(server, tool, params, signal, grant.ask, grant.onProgress, grant.onTask)));
+  if (!reply.ok || !got.result || !grant.showApp) return reply;
+  // The call itself worked: a page that cannot be shown only adds a note.
+  try {
+    const info = (await grant.manager.getTools(server)).find((t) => t.name === tool);
+    if (!info?.appUri) return reply;
+    const page = await grant.manager.readAppPage(server, info.appUri, signal);
+    const { name, title, description, inputSchema } = info;
+    const id = grant.showApp({ server, tool: { name, ...(title ? { title } : {}), description, inputSchema }, arguments: params, result: got.result, page }, grant.callId);
+    return { ok: true, text: `${reply.text}\n\n[The person can open this tool's own page: artifact ${id}.]` };
+  } catch (error) {
+    return { ok: true, text: `${reply.text}\n\n[The tool's own page could not be shown to the person: ${getErrorMessage(error)}]` };
+  }
 }
 
 /** Follows a task from before a restart to its result. */
@@ -368,6 +408,7 @@ export async function runMcpCommand(grant: McpGrant | undefined, args: readonly 
   if (!op || op === '-h' || op === '--help' || op === 'help') return { ok: true, text: MCP_USAGE };
   if (!grant) return { ok: false, error: 'This agent has no MCP servers (tools.mcpServers in its agent file).' };
   const { images } = o;
+  if (o.callId) grant = { ...grant, callId: o.callId };
   if (images) grant = { ...grant, showImage: (image) => images.list.length < images.max && images.list.push(image) > 0 };
   if (op === 'list') return list(grant, rest[0]);
   if (op === 'call') return call(withProgress(grant, o.callId), rest, o.stdin, o.signal);

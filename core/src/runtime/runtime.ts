@@ -1,5 +1,6 @@
 import { networkAtLeast } from '../container/network.js';
 import { saveMcpFile } from '../mcp/media.js';
+import { recordMcpApp } from '../mcp/sfa-mcp.js';
 import type { McpAnswer, McpQuestion } from '../mcp/manager.js';
 import type { McpReply } from '../mcp/sfa-mcp.js';
 import { inCurrentSection } from '../agents/threads.js';
@@ -563,7 +564,9 @@ export class AgentRuntime implements AgentMessenger {
     };
     if (!commands.artifact) delete commands.artifact;
     commands.view = { maxImages: d.limits?.viewImages ?? DEFAULT_VIEW_IMAGES, ...(this.transcribe ? { transcribe: this.transcribe } : {}) };
-    const mcp = await this.mcpGrant(node, agentPath, emit, conversation, link);
+    const runId = role === 'main' ? recorder?.runId : undefined;
+    const apps = conversation && artifactAccess(d, depth) === 'create' ? { conversation, ...(runId ? { run: runId } : {}) } : undefined;
+    const mcp = await this.mcpGrant(node, agentPath, emit, conversation, link, apps);
     if (mcp) commands.mcp = mcp;
     if (this.git) {
       const confirm = this.confirm;
@@ -796,7 +799,15 @@ export class AgentRuntime implements AgentMessenger {
    * granted. A server that does not start shows up in `sfa-mcp list` as
    * unavailable; a granted tool the server lacks is a warning.
    */
-  private async mcpGrant(node: AgentNode, agentPath: readonly string[], emit: (event: RuntimeEvent) => void, conversation?: ConversationService, link?: RunLink): Promise<McpGrant | undefined> {
+  private async mcpGrant(
+    node: AgentNode,
+    agentPath: readonly string[],
+    emit: (event: RuntimeEvent) => void,
+    conversation?: ConversationService,
+    link?: RunLink,
+    /** Where tools' own pages are kept as artifacts. */
+    apps?: { conversation: ConversationService; run?: string },
+  ): Promise<McpGrant | undefined> {
     const d = node.definition;
     const servers = new Map<string, McpServerGrant>();
     for (const [server, grantedTools] of mcpGrants(d)) {
@@ -835,6 +846,7 @@ export class AgentRuntime implements AgentMessenger {
       needsApproval: (server, tool) => mcpNeedsApproval(servers, context, server, tool),
       // Incognito leaves nothing on disk.
       ...(isPrivate ? {} : { saveFile: saveMcpFile }),
+      ...(apps ? { showApp: (app, callId) => recordMcpApp(apps.conversation, app, { ...(apps.run ? { run: apps.run } : {}), ...(callId ? { callId } : {}) }) } : {}),
     };
     if (link && canWake(link)) {
       // The card outlives the shell call and the turn; stopping the turn or ending incognito withdraws it.
