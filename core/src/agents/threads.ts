@@ -294,7 +294,7 @@ export function closingTextSent(state: ConversationState, run: string): boolean 
 
 /** What the two agents of a thread said to each other, oldest first. */
 export function threadLog(state: ConversationState): MessageRecord[] {
-  const messages = state.messages.filter((m) => m.content.trim() && (m.role === 'user' || (m.role === 'assistant' && closingTextSent(state, m.run))));
+  const messages = state.messages.filter((m) => m.content.trim() && m.event !== 'boundary' && (m.role === 'user' || (m.role === 'assistant' && closingTextSent(state, m.run))));
   const said: MessageRecord[] = [];
   for (const s of state.sentById.values()) {
     const m = s.op === 'send' && s.to === threadWriter(state, s.run) ? state.sentAsMessage(s.id) : undefined;
@@ -330,6 +330,11 @@ export function threadMessages(state: ConversationState, agent: string, target: 
     if (said.has(m.id)) {
       if (!current) exchanges.push((current = []));
       current.push({ role: 'user', content: m.content });
+      continue;
+    }
+    if (m.role === 'user' && m.event === 'boundary') {
+      // A long run went on in a new exchange: only the agent that ran it sees the mark.
+      if (runAgent(m) === agent) exchanges.push((current = [{ role: 'user', content: m.content }]));
       continue;
     }
     if (m.role === 'user' && m.event === 'agent') {
@@ -395,6 +400,10 @@ export class ThreadRecorder implements RunRecorder {
 
   user(content: string): void {
     this.message({ role: 'user', content });
+  }
+
+  boundary(content: string): void {
+    this.message({ role: 'user', content, event: 'boundary' });
   }
 
   note(from: string, content: string): void {

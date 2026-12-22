@@ -9,7 +9,8 @@ export const FORMAT_VERSION = 1;
 /** A thread is the persistent conversation between two agents (see agents/threads.ts). */
 export type ConversationKind = 'main' | 'transcript' | 'thread';
 export type MessageRole = 'user' | 'assistant' | 'tool';
-export type MessageEvent = 'reaction' | 'agent' | 'resume' | 'schedule';
+/** 'boundary': SF Agents' own mark in a long run, where a new exchange starts. */
+export type MessageEvent = 'reaction' | 'agent' | 'resume' | 'schedule' | 'boundary';
 export type ToolMessageStatus = 'ok' | 'error' | 'denied' | 'cancelled' | 'not_started';
 export type RunStatus = 'GOAL' | 'ERROR' | 'MAX_TURNS' | 'TIMEOUT' | 'CANCELLED';
 

@@ -879,6 +879,10 @@ class StoreRunRecorder implements RunRecorder {
     }).id;
   }
 
+  boundary(content: string): void {
+    this.message({ role: 'user', content, event: 'boundary' });
+  }
+
   note(from: string, content: string): void {
     this.message({ role: 'user', content, event: 'agent', agent: from });
   }

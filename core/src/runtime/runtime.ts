@@ -242,6 +242,16 @@ function addUsage(total: TokenUsage, add?: TokenUsage): void {
   addTokenUsage(total, add);
 }
 
+/** Steps a run takes without any message before a new exchange starts. */
+const BOUNDARY_STEPS = 25;
+const MAX_BOUNDARY_TASK_CHARS = 4000;
+
+/** Starts a new exchange in a long run. It repeats the request, which may leave the context with the older steps. */
+function boundaryText(steps: number, task: string): string {
+  const shown = task.length > MAX_BOUNDARY_TASK_CHARS ? `${task.slice(0, MAX_BOUNDARY_TASK_CHARS)}\n[cut: ${task.length} characters in all]` : task;
+  return `[Note from SF Agents, not a new message: you are ${steps} steps into this run. Carry on where you are; older steps may leave your context. The run started with:]\n${shown}`;
+}
+
 /** Tokens a usage report counts against budgets: input plus output. */
 export function budgetTokens(u?: TokenUsage): number {
   if (!u) return 0;
@@ -1178,33 +1188,36 @@ export class AgentRuntime implements AgentMessenger {
 
     const activeNames = () => [...tools.keys()];
     const declarations = () => activeNames().map((name) => tools.get(name)!.schema);
-    let systemExtra: string | undefined;
-    if (params.prepareContext) {
-      try {
-        const base = buildSystemPrompt(node, activeNames(), undefined, link, features(tools));
-        const prepared = params.prepareContext(base + JSON.stringify(declarations()));
-        messages.splice(0, messages.length, ...prepared.messages);
-        systemExtra = prepared.systemExtra || undefined;
-        if (prepared.report) emit({ type: 'context', agentPath, ...prepared.report });
-      } catch (error) {
-        const message = getErrorMessage(error);
-        emit({ type: 'error', agentPath, message });
-        return finish(AgentTerminateMode.ERROR, message);
+    /** Builds the messages from what is stored, and the system prompt; nothing changes when it throws. */
+    const applyContext = () => {
+      const base = buildSystemPrompt(node, activeNames(), undefined, link, features(tools));
+      const prepared = params.prepareContext?.(base + JSON.stringify(declarations()));
+      let systemExtra = prepared?.systemExtra || undefined;
+      if (params.conversation?.file && artifactAccess(node.definition, (params.role ?? 'main') === 'main' ? 0 : 1) !== 'none') {
+        const index = artifactIndex(params.conversation);
+        if (index) systemExtra = systemExtra ? `${systemExtra}\n\n${index}` : index;
       }
+      // The agent's long-term memory goes right after the system prompt in every request.
+      // Incognito (a conversation with no file, kept in memory) neither reads nor writes it.
+      const memory = params.conversation?.file ? memoryBlock(this.tree.dataDir, node.id) : '';
+      if (memory) systemExtra = systemExtra ? `${memory}\n\n${systemExtra}` : memory;
+      const full = buildSystemPrompt(node, activeNames(), systemExtra, link, features(tools));
+      const systemPrompt = params.stableSystem ? params.stableSystem({ base, full }) : full;
+      if (prepared) messages.splice(0, messages.length, ...prepared.messages);
+      if (messages[0]?.role === 'system') messages[0] = { role: 'system', content: systemPrompt };
+      else messages.unshift({ role: 'system', content: systemPrompt });
+      if (prepared?.report) emit({ type: 'context', agentPath, ...prepared.report });
+    };
+    try {
+      applyContext();
+    } catch (error) {
+      const message = getErrorMessage(error);
+      emit({ type: 'error', agentPath, message });
+      return finish(AgentTerminateMode.ERROR, message);
     }
-    if (params.conversation?.file && artifactAccess(node.definition, (params.role ?? 'main') === 'main' ? 0 : 1) !== 'none') {
-      const index = artifactIndex(params.conversation);
-      if (index) systemExtra = systemExtra ? `${systemExtra}\n\n${index}` : index;
-    }
-    // The agent's long-term memory goes right after the system prompt in every request.
-    // Incognito (a conversation with no file, kept in memory) neither reads nor writes it.
-    const memory = params.conversation?.file ? memoryBlock(this.tree.dataDir, node.id) : '';
-    if (memory) systemExtra = systemExtra ? `${memory}\n\n${systemExtra}` : memory;
-    const fullSystem = buildSystemPrompt(node, activeNames(), systemExtra, link, features(tools));
-    const systemPrompt = params.stableSystem ? params.stableSystem({ base: buildSystemPrompt(node, activeNames(), undefined, link, features(tools)), full: fullSystem }) : fullSystem;
-    if (messages[0]?.role === 'system') messages[0] = { role: 'system', content: systemPrompt };
-    else messages.unshift({ role: 'system', content: systemPrompt });
     const approvals = this.approvalsFor(node.id, params.conversation);
+    /** Steps since the last message reached the run (or since the last boundary). */
+    let quietSteps = 0;
 
     try {
     const recordTurn = record;
@@ -1220,6 +1233,7 @@ export class AgentRuntime implements AgentMessenger {
         arrived.push({ role: 'user', content: item.content });
       }
       if (!arrived.length) return false;
+      quietSteps = 0;
       messages.push(...arrived);
       return true;
     };
@@ -1432,6 +1446,21 @@ export class AgentRuntime implements AgentMessenger {
         wrapUpSent = true;
         emit({ type: 'warning', agentPath, message: `Budget reached (${overBudget}); the agent was told to wrap up.` });
         messages.push({ role: 'user', content: BUDGET_WRAP_UP.replace('{what}', overBudget) });
+      }
+      quietSteps++;
+      // A long stretch without messages goes on in a new exchange, so older steps leave the context by the
+      // same rules as older messages. Not in a step whose warning is only in this run's own messages.
+      if (quietSteps >= BOUNDARY_STEPS && params.prepareContext && recorder?.boundary && !warnings.length && !overBudget && !signal.aborted) {
+        quietSteps = 0;
+        const mark = boundaryText(turns, params.task);
+        recordTurn((r) => r.boundary?.(mark));
+        try {
+          applyContext();
+          this.log(`model: ${who}: new exchange after ${turns} steps`);
+        } catch (error) {
+          messages.push({ role: 'user', content: mark });
+          this.log(`model: ${who}: the context could not be rebuilt after ${turns} steps, so it goes on as it was: ${getErrorMessage(error)}`);
+        }
       }
     }
     } catch (e) {

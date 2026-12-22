@@ -24,6 +24,8 @@ export interface RunRecorder {
   user(content: string, attachments?: AttachmentRef[], replyTo?: string, event?: 'reaction' | 'resume' | 'schedule' | 'agent', from?: ViewSource, note?: string): string | void;
   /** Another agent's message that joined the run while it worked (see Mailbox). */
   note?(from: string, content: string): void;
+  /** A long run goes on in a new exchange, which starts with this text. */
+  boundary?(content: string): void;
   /** Something the agent said with sfa-msg, once it went through. Returns its message id. */
   sent?(message: SentFields): string;
   /** Run start with the configuration in effect (provenance only). */
