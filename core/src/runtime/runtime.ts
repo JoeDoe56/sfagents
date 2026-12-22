@@ -1,3 +1,4 @@
+import { shortenToolOutput } from './tool-executor.js';
 import { networkLog } from '../container/network-log.js';
 import { useJobDatabase } from '../tools/background-jobs.js';
 import type { ConversationDatabase } from '../conversation/sqlite-store.js';
@@ -37,6 +38,7 @@ import {
   THREAD_MESSAGING_GUIDANCE,
   mailText,
   deliverTo,
+  SYSTEM_SENDER,
   type AgentMessenger,
   type ChildRun,
   type MessageOutcome,
@@ -68,7 +70,7 @@ import { ProviderRegistry } from '../providers/registry.js';
 import { patchFormatFor, type PatchFormat } from '../tools/sfa-patch.js';
 import { McpManager, type McpToolInfo } from '../mcp/manager.js';
 import { KeyringSecretStore } from '../providers/secrets.js';
-import { mcpApprover, type McpGrant, type McpServerGrant } from '../mcp/sfa-mcp.js';
+import { mcpApprover, mcpNeedsApproval, type McpGrant, type McpServerGrant } from '../mcp/sfa-mcp.js';
 import type { ChatMessage, ModelProvider, ModelStreamEvent, ParsedToolCall, ReasoningEffort, TokenUsage } from '../providers/types.js';
 import { ProviderError, addTokenUsage, usageText } from '../providers/types.js';
 import { createDefaultProviderFactory, credentialEnvNames, providerChoices, type ProviderFactory } from '../providers/factory.js';
@@ -301,6 +303,11 @@ You are "${node.id}", answering "${other}" in your persistent thread with it. It
 </thread>`;
 }
 
+/** Whether something can reach the agent after its run ended: it can be woken itself, or the agent it works for can. */
+function canWake(link: RunLink): boolean {
+  return !!link.wake || (!!link.partner && canWake(link.partner.link));
+}
+
 /** An agent's "Always Allow" choices, kept in the database. */
 class SavedApprovals extends Set<string> {
   private readonly db: ConversationDatabase;
@@ -427,6 +434,7 @@ export class AgentRuntime implements AgentMessenger {
 
   /** Stops treating a conversation as one with the person (its session was closed). */
   releaseAgentSession(conversation: ConversationService): void {
+    this.privateEnds.get(conversation)?.abort(new Error('incognito ended'));
     this.personConversations.delete(conversation);
     const threads = this.privateThreads.get(conversation);
     if (!threads) return;
@@ -438,6 +446,22 @@ export class AgentRuntime implements AgentMessenger {
 
   /** Threads with other agents started from an incognito conversation: in memory only, one set per conversation. */
   private readonly privateThreads = new Map<ConversationService, ThreadService>();
+  private readonly privateEnds = new WeakMap<ConversationService, AbortController>();
+
+  /** Aborts when an incognito conversation ends. */
+  private privateEnd(conversation: ConversationService): AbortController {
+    let end = this.privateEnds.get(conversation);
+    if (!end) this.privateEnds.set(conversation, (end = new AbortController()));
+    return end;
+  }
+
+  /** An event from SF Agents for an agent: at its next step, or as a new turn when it sleeps. */
+  private tellAgent(agent: string, link: RunLink, text: string, conversation?: ConversationService): void {
+    const content = `[${SYSTEM_SENDER}] ${text}`;
+    if (link.ended && !link.wake && link.partner) return this.wakeThreadAgent(agent, link.partner.id, link.partner.thread, content, link.partner.link, conversation);
+    deliverTo(link, { from: SYSTEM_SENDER, content, record: () => link.recorder?.note?.(SYSTEM_SENDER, content) });
+  }
+
   private readonly privateStops = new WeakMap<ConversationService, Map<string, AbortController>>();
 
   private readonly privateApprovals = new WeakMap<ConversationService, Map<string, Set<string>>>();
@@ -506,7 +530,7 @@ export class AgentRuntime implements AgentMessenger {
     };
     if (!commands.artifact) delete commands.artifact;
     commands.view = { maxImages: d.limits?.viewImages ?? DEFAULT_VIEW_IMAGES, ...(this.transcribe ? { transcribe: this.transcribe } : {}) };
-    const mcp = await this.mcpGrant(node, agentPath, emit, conversation);
+    const mcp = await this.mcpGrant(node, agentPath, emit, conversation, link);
     if (mcp) commands.mcp = mcp;
     if (this.git) {
       const confirm = this.confirm;
@@ -739,7 +763,7 @@ export class AgentRuntime implements AgentMessenger {
    * granted. A server that does not start shows up in `sfa-mcp list` as
    * unavailable; a granted tool the server lacks is a warning.
    */
-  private async mcpGrant(node: AgentNode, agentPath: readonly string[], emit: (event: RuntimeEvent) => void, conversation?: ConversationService): Promise<McpGrant | undefined> {
+  private async mcpGrant(node: AgentNode, agentPath: readonly string[], emit: (event: RuntimeEvent) => void, conversation?: ConversationService, link?: RunLink): Promise<McpGrant | undefined> {
     const d = node.definition;
     const servers = new Map<string, McpServerGrant>();
     for (const [server, grantedTools] of mcpGrants(d)) {
@@ -767,10 +791,23 @@ export class AgentRuntime implements AgentMessenger {
     }
     if (!servers.size) return undefined;
     const sessionApprovals = this.approvalsFor(node.id, conversation);
+    const context = { agentPath, autoApprove: d.tools?.autoApprove ?? [], sessionApprovals, approveAll: this.approveAll, ...(this.confirm ? { confirm: this.confirm } : {}) };
+    const isPrivate = this.isPrivate(conversation);
     return {
       manager: this.mcp,
       servers,
-      approve: mcpApprover(servers, { agentPath, autoApprove: d.tools?.autoApprove ?? [], sessionApprovals, approveAll: this.approveAll, ...(this.confirm ? { confirm: this.confirm } : {}) }),
+      approve: mcpApprover(servers, context),
+      needsApproval: (server, tool) => mcpNeedsApproval(servers, context, server, tool),
+      ...(link && canWake(link)
+        ? {
+            later: {
+              // The card outlives the shell call and the turn; stopping the turn or ending incognito withdraws it.
+              signal: isPrivate ? AbortSignal.any([link.signal, this.privateEnd(conversation).signal]) : link.signal,
+              tell: (text: string) =>
+                this.tellAgent(node.id, link, shortenToolOutput(`mcp_${newRunId()}`, text, d.limits?.maxToolOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS, isPrivate), conversation),
+            },
+          }
+        : {}),
     };
   }
 
@@ -1245,7 +1282,7 @@ export class AgentRuntime implements AgentMessenger {
    * thread `key` with `partner` again, as if the partner had written `text`.
    * With the partner's session link, the reply wakes the partner as usual.
    */
-  wakeThreadAgent(agent: string, partner: string, key: string, text: string, partnerLink?: RunLink): void {
+  wakeThreadAgent(agent: string, partner: string, key: string, text: string, partnerLink?: RunLink, conversation: ConversationService | undefined = this.conversation): void {
     const to = this.tree.byId.get(agent);
     const from = this.tree.byId.get(partner);
     if (!to || !from) return;
@@ -1260,7 +1297,8 @@ export class AgentRuntime implements AgentMessenger {
       wait: false,
       signal: new AbortController().signal,
       emit: () => undefined,
-      ...(this.conversation ? { conversation: this.conversation } : {}),
+      event: true,
+      ...(conversation ? { conversation } : {}),
       ...(partnerLink ? { link: partnerLink } : {}),
     }).catch((error) => this.log(`wait: waking ${agent} in ${key} failed: ${getErrorMessage(error)}`));
   }
@@ -1281,6 +1319,8 @@ export class AgentRuntime implements AgentMessenger {
     signal: AbortSignal;
     emit: (event: RuntimeEvent) => void;
     callId?: string;
+    /** An event from SF Agents (a wait, an approval), not something the writer said: not recorded as sent by it. */
+    event?: boolean;
     conversation?: ConversationService;
     link?: RunLink;
   }): Promise<MessageOutcome> {
@@ -1293,6 +1333,7 @@ export class AgentRuntime implements AgentMessenger {
     const writer = params.link;
     const wait = params.wait !== false || !writer;
     const sent = (thread: string) => {
+      if (params.event) return;
       const message: SentFields = { op: 'send', to: to.id, thread, text: params.message, ...(params.callId ? { callId: params.callId } : {}) };
       const id = writer?.recorder?.sent?.(message);
       params.emit({ type: 'sent', agentPath: params.fromPath, ...(id ? { id } : {}), message });
