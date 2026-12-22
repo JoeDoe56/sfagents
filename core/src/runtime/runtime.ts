@@ -756,7 +756,8 @@ export class AgentRuntime implements AgentMessenger {
           if (cap !== undefined && wdb && wdb.agentUsage(node.id, budgetDay()).selfWakes >= cap) throw new Error(`You may wake yourself ${cap} time(s) a day (limits.selfWakesPerDay) and have used them; wait for the person or another agent instead.`);
           const w = waits.add(node.id, waitThread, spec, note, timeoutSeconds);
           wdb?.addAgentUsage(node.id, budgetDay(), 0, 1);
-          return `Registered ${line(w)}. End your turn now; you wake when it fires (messages from the person still wake you sooner).`;
+          const hook = w.address ? ` Its address, shown only now: ${w.address} (one POST to it wakes you, and its body comes with the message; a service elsewhere reaches it only if SF Agents has a public address).` : '';
+          return `Registered ${line(w)}.${hook} End your turn now; you wake when it fires (messages from the person still wake you sooner).`;
         },
         list: () => waits.list(node.id).map(line).join('\n') || 'No waits.',
         remove: (id) => {

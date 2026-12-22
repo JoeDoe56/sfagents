@@ -17,7 +17,7 @@ export const MSG_USAGE = [
   '  sfa-msg ask [--section <s>] [--summary <text>]               questions for the person: JSON array of {question, options?, multiple?}; returns at once, the answers arrive as their next message',
   '  sfa-msg reply [<message id>]                                 with an id: an inline reply to that message of the person\'s; without: your answer to the agent that wrote to you',
   '  sfa-msg react <message id|agent> [emoji]                     no emoji removes your reaction',
-  '  sfa-msg wait --until <+30m|09:00|ISO|job:<id>|file:<path>|reply:<agent>> [--note <text>] [--timeout <s>]   registers a wake-up and returns; end your turn to sleep',
+  '  sfa-msg wait --until <+30m|09:00|ISO|job:<id>|file:<path>|reply:<agent>|webhook[:name]> [--note <text>] [--timeout <s>]   registers a wake-up and returns; end your turn to sleep',
   '  sfa-msg waits | sfa-msg unwait <id>',
   '  sfa-msg search <words...> [--thread user|<agent>|<agent>#<n>] [--section <s>] [--agent <name|user>] [--from <date>] [--to <date>] [--kind message,tool,artifact] [--titles] [--page <n>]   every thread you take part in, or one',
   '  sfa-msg history [--thread user|<agent>|<agent>#<n>] [--before <id>] [--limit <n>]   the thread you are working in, unless you name one',
@@ -79,7 +79,7 @@ async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin
     case 'wait': {
       if (!x.waits) return { ok: false, error: 'wait --until needs a stored conversation; there is none here (incognito).' };
       const until = str(flags, '--until');
-      if (!until) return { ok: false, error: 'sfa-msg wait --until <+30m|09:00|ISO time|job:<id>|file:<path>|reply:<agent>> [--note <text>] [--timeout <s>]' };
+      if (!until) return { ok: false, error: 'sfa-msg wait --until <+30m|09:00|ISO time|job:<id>|file:<path>|reply:<agent>|webhook[:name]> [--note <text>] [--timeout <s>]' };
       const t = int(flags, '--timeout');
       if (typeof t === 'string') return { ok: false, error: t };
       return ok(x.waits.add(until, str(flags, '--note') ?? body, t));
@@ -280,7 +280,7 @@ export function parseMsgCommand(args: readonly string[], stdin?: string): Parsed
     }
     case 'wait':
       // With --until it is handled before this (runMsgCommand).
-      return { ok: false, error: `sfa-msg wait needs --until <+30m|09:00|ISO time|job:<id>|file:<path>|reply:<agent>>. For messages no wait is needed: ${NO_BLOCKING}` };
+      return { ok: false, error: `sfa-msg wait needs --until <+30m|09:00|ISO time|job:<id>|file:<path>|reply:<agent>|webhook[:name]>. For messages no wait is needed: ${NO_BLOCKING}` };
     case 'search':
       if (!words.length) return { ok: false, error: 'sfa-msg search <words...>' };
       p.action = 'search';

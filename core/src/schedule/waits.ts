@@ -1,15 +1,16 @@
 /**
  * Waits (Plan.md, "Agent loop and context redesign"): `sfa-msg wait --until …`
  * registers what should wake the agent (a time, a background job ending, a
- * file changing, or a reply from an agent it started), and returns at once.
+ * file changing, a reply from an agent it started, or a request to a one-time
+ * address), and returns at once.
  * The agent ends its turn and sleeps; the watcher wakes it when the wait
  * fires. Waits are stored in the conversation database, so they survive a
  * restart. What "waking" means is up to the caller (onFire).
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { ConversationDatabase } from '../conversation/sqlite-store.js';
 
-export type WaitKind = 'time' | 'job' | 'file' | 'reply';
+export type WaitKind = 'time' | 'job' | 'file' | 'reply' | 'webhook';
 
 export interface WaitRow {
   id: string;
@@ -17,13 +18,13 @@ export interface WaitRow {
   /** The conversation thread the agent wakes in. */
   thread: string;
   kind: WaitKind;
-  /** time: ISO time; job: job id; file: path in the container; reply: agent name. */
+  /** time: ISO time; job: job id; file: path in the container; reply: agent name; webhook: what the agent calls it. */
   target: string;
   note: string;
   created: number;
   /** time: when it fires; others: the deadline after which it fires anyway (null: none). */
   firesAt: number | null;
-  /** What the target looked like when the wait was registered (file stamp, reply count). */
+  /** What the target looked like when the wait was registered (file stamp, reply count); webhook: the hash of its secret. */
   baseline: string | null;
 }
 
@@ -39,6 +40,8 @@ export function parseUntil(spec: string, now: Date = new Date()): { kind: WaitKi
   const s = spec.trim();
   const m = /^(job|file|reply):(.+)$/.exec(s);
   if (m) return { kind: m[1] as WaitKind, target: m[2]!.trim() };
+  const hook = /^webhook(?::([\w .-]{1,60}))?$/.exec(s);
+  if (hook) return { kind: 'webhook', target: hook[1]?.trim() || 'webhook' };
   const rel = /^\+(\d+(?:\.\d+)?)\s*([smhd])$/.exec(s);
   if (rel) {
     const ms = Number(rel[1]) * UNITS[rel[2]!]!;
@@ -62,13 +65,13 @@ export function parseUntil(spec: string, now: Date = new Date()): { kind: WaitKi
     if (t - now.getTime() > 30 * UNITS['d']!) throw new WaitError('A wait can be at most 30 days away.');
     return { kind: 'time', target: new Date(t).toISOString(), firesAt: t };
   }
-  throw new WaitError(`Not a wait: "${s}". Use +30m, 09:00, 2026-12-22T09:00, job:<id>, file:<path> or reply:<agent>.`);
+  throw new WaitError(`Not a wait: "${s}". Use +30m, 09:00, 2026-12-22T09:00, job:<id>, file:<path>, reply:<agent> or webhook.`);
 }
 
 /** One line for the agent and the status line: "until 09:00", "for job-3". */
 export function describeWait(w: Pick<WaitRow, 'kind' | 'target' | 'firesAt'>): string {
   if (w.kind === 'time') return `until ${new Date(w.target).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
-  const what = w.kind === 'job' ? `job ${w.target} to end` : w.kind === 'file' ? `${w.target} to change` : `a reply from ${w.target}`;
+  const what = w.kind === 'job' ? `job ${w.target} to end` : w.kind === 'file' ? `${w.target} to change` : w.kind === 'webhook' ? (w.target === 'webhook' ? 'a webhook' : `the webhook "${w.target}"`) : `a reply from ${w.target}`;
   return `for ${what}${w.firesAt ? ` (at most until ${new Date(w.firesAt).toISOString().slice(0, 16).replace('T', ' ')} UTC)` : ''}`;
 }
 
@@ -84,8 +87,10 @@ export interface WaitChecks {
 export interface WaitWatcherOptions {
   database: ConversationDatabase;
   checks: WaitChecks;
-  /** A wait fired: wake the agent. `why` says what happened. */
-  onFire: (wait: WaitRow, why: string) => void;
+  /** A wait fired: wake the agent. `why` says what happened; `data` is what a webhook's request carried. */
+  onFire: (wait: WaitRow, why: string, data?: string) => void;
+  /** The address that reaches a webhook wait with this secret; without it there are no webhook waits. */
+  webhookUrl?: (secret: string) => string;
   onError?: (error: unknown) => void;
   now?: () => number;
   /** How often non-time waits are checked (default 2 s). */
@@ -93,6 +98,7 @@ export interface WaitWatcherOptions {
 }
 
 const MAX_WAITS_PER_AGENT = 20;
+const hashOf = (secret: string) => createHash('sha256').update(secret).digest('hex');
 
 export class WaitWatcher {
   private timer: NodeJS.Timeout | undefined;
@@ -116,7 +122,7 @@ export class WaitWatcher {
   }
 
   /** Registers a wait from a `--until` spec. `timeoutSeconds` bounds a job, file or reply wait. */
-  add(agent: string, thread: string, spec: string, note: string, timeoutSeconds?: number): WaitRow {
+  add(agent: string, thread: string, spec: string, note: string, timeoutSeconds?: number): WaitRow & { address?: string } {
     const parsed = parseUntil(spec, new Date(this.now));
     if (this.list(agent).length >= MAX_WAITS_PER_AGENT) throw new WaitError(`${agent} already has ${MAX_WAITS_PER_AGENT} waits; remove one with sfa-msg unwait <id>.`);
     const c = this.options.checks;
@@ -126,6 +132,13 @@ export class WaitWatcher {
     if (parsed.kind === 'job') {
       const ended = c.jobEnded(agent, parsed.target);
       if (ended) throw new WaitError(`${parsed.target}: ${ended}; nothing to wait for.`);
+    }
+    let address: string | undefined;
+    if (parsed.kind === 'webhook') {
+      if (!this.options.webhookUrl) throw new WaitError('Webhook waits need the web app.');
+      const secret = randomBytes(32).toString('base64url');
+      address = this.options.webhookUrl(secret);
+      baseline = hashOf(secret);
     }
     const row: WaitRow = {
       id: `w_${randomUUID().slice(0, 8)}`,
@@ -139,7 +152,7 @@ export class WaitWatcher {
       baseline,
     };
     this.options.database.putWait(row);
-    return row;
+    return { ...row, ...(address ? { address } : {}) };
   }
 
   list(agent?: string): WaitRow[] {
@@ -150,6 +163,16 @@ export class WaitWatcher {
     const row = this.list(agent).find((w) => w.id === id);
     if (!row) throw new WaitError(`No wait ${id}${agent ? ` for ${agent}` : ''}.`);
     this.options.database.deleteWait(id);
+  }
+
+  /** A request reached a webhook address: fires its wait, once. False when no wait has that secret. */
+  fireWebhook(secret: string, data: string): boolean {
+    const hash = hashOf(secret);
+    const w = this.list().find((x) => x.kind === 'webhook' && x.baseline === hash);
+    if (!w) return false;
+    this.options.database.deleteWait(w.id);
+    this.options.onFire(w, `${w.target === 'webhook' ? 'its webhook' : `the webhook "${w.target}"`} was called`, data);
+    return true;
   }
 
   /** Checks every wait once; fired waits are removed, then handed to onFire. */
