@@ -122,6 +122,8 @@ function openDatabase(file: string): Database {
     CREATE TABLE IF NOT EXISTS reactions (thread TEXT NOT NULL REFERENCES threads(id), target TEXT NOT NULL, message TEXT NOT NULL REFERENCES messages(id), emoji TEXT NOT NULL, PRIMARY KEY (thread, target));
     CREATE TABLE IF NOT EXISTS read_state (thread TEXT PRIMARY KEY REFERENCES threads(id), message TEXT NOT NULL, time TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS git_repos (name TEXT PRIMARY KEY, url TEXT NOT NULL, default_branch TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS git_tasks (repo TEXT NOT NULL REFERENCES git_repos(name), task TEXT NOT NULL, agent TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (repo, task));
     CREATE TABLE IF NOT EXISTS trash_log (trash_path TEXT PRIMARY KEY, original TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS model_windows (kind TEXT NOT NULL, model TEXT NOT NULL, tokens INTEGER NOT NULL, PRIMARY KEY (kind, model));
     CREATE TABLE IF NOT EXISTS web_auth (kind TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (kind, id));
@@ -490,6 +492,34 @@ export class ConversationDatabase {
 
   putModelWindow(kind: string, model: string, tokens: number): void {
     this.db.prepare('INSERT INTO model_windows (kind, model, tokens) VALUES (?, ?, ?) ON CONFLICT(kind, model) DO UPDATE SET tokens = excluded.tokens').run(kind, model, tokens);
+  }
+
+  /** The repositories cloned into /workspaces. */
+  gitRepos(): Array<{ name: string; url: string; defaultBranch: string }> {
+    return this.db
+      .prepare('SELECT name, url, default_branch FROM git_repos ORDER BY rowid')
+      .all()
+      .map((r) => ({ name: String(r['name']), url: String(r['url']), defaultBranch: String(r['default_branch']) }));
+  }
+
+  putGitRepo(r: { name: string; url: string; defaultBranch: string }): void {
+    this.db.prepare('INSERT INTO git_repos (name, url, default_branch) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET url = excluded.url, default_branch = excluded.default_branch').run(r.name, r.url, r.defaultBranch);
+  }
+
+  /** The task worktrees, with the agent that last used each. */
+  gitTasks(): unknown[] {
+    return this.db
+      .prepare('SELECT json FROM git_tasks ORDER BY rowid')
+      .all()
+      .map((r) => JSON.parse(String(r['json'])) as unknown);
+  }
+
+  putGitTask(t: { repo: string; task: string; agent: string }): void {
+    this.db.prepare('INSERT INTO git_tasks (repo, task, agent, json) VALUES (?, ?, ?, ?) ON CONFLICT(repo, task) DO UPDATE SET agent = excluded.agent, json = excluded.json').run(t.repo, t.task, t.agent, JSON.stringify(t));
+  }
+
+  deleteGitTask(repo: string, task: string): void {
+    this.db.prepare('DELETE FROM git_tasks WHERE repo = ? AND task = ?').run(repo, task);
   }
 
   /** Messages and events waiting for an agent, oldest first. They stay until the agent's conversation has them. */

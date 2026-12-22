@@ -688,7 +688,7 @@ export class WebServer {
         return this.dictation.transcribe(wav);
       },
       web: new BrightDataWeb(() => this.registry.webKey()),
-      git: options.git ?? defaultGitWorkspaces({ onChange: () => this.workspacesChanged() }),
+      git: options.git ?? defaultGitWorkspaces({ onChange: () => this.workspacesChanged(), ...(options.conversation.database ? { database: options.conversation.database } : {}) }),
       ...(this.scheduler ? { scheduler: this.scheduler } : {}),
       ...(this.waits ? { waits: this.waits } : {}),
       usageFor: (agent) => this.planUsageFor(agent),

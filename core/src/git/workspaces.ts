@@ -17,6 +17,7 @@
  * are squashed into one commit with a real message.
  */
 
+import type { ConversationDatabase } from '../conversation/sqlite-store.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -176,7 +177,38 @@ class WorkspaceStore {
   }
 }
 
+/** The same in the conversation database, one row per repository and task; workspaces.json from before it is imported once. */
+class DatabaseWorkspaceStore extends WorkspaceStore {
+  constructor(file: string, private readonly db: ConversationDatabase) {
+    super(file);
+    db.importOnce('workspaces', () => {
+      const old = super.read();
+      for (const r of Object.values(old.repos)) db.putGitRepo(r);
+      // A task whose repository is not known was never listed either.
+      for (const t of Object.values(old.tasks)) if (old.repos[t.repo]) db.putGitTask(t);
+    });
+  }
+
+  override read(): StoreData {
+    return {
+      repos: Object.fromEntries(this.db.gitRepos().map((r) => [r.name, r])),
+      tasks: Object.fromEntries((this.db.gitTasks() as TaskRecord[]).map((t) => [`${t.repo}/${t.task}`, t])),
+    };
+  }
+
+  /** Writes only the rows that changed. */
+  override write(d: StoreData): void {
+    const now = this.read();
+    const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    for (const [k, r] of Object.entries(d.repos)) if (!same(r, now.repos[k])) this.db.putGitRepo(r);
+    for (const [k, t] of Object.entries(d.tasks)) if (!same(t, now.tasks[k])) this.db.putGitTask(t);
+    for (const [k, t] of Object.entries(now.tasks)) if (!d.tasks[k]) this.db.deleteGitTask(t.repo, t.task);
+  }
+}
+
 export interface GitWorkspacesOptions {
+  /** Keeps the records (else `file`, workspaces.json). */
+  database?: ConversationDatabase;
   run: GitRunner;
   /** Logins for fetching and pushing (default: hostGitCredential). */
   credential?: (url: string) => Promise<GitCredential | undefined>;
@@ -194,7 +226,8 @@ export class GitWorkspaces {
   readonly fetchApi: typeof fetch;
 
   constructor(private readonly o: GitWorkspacesOptions) {
-    this.store = new WorkspaceStore(o.file ?? path.join(sfagentsHome(), 'workspaces.json'));
+    const file = o.file ?? path.join(sfagentsHome(), 'workspaces.json');
+    this.store = o.database ? new DatabaseWorkspaceStore(file, o.database) : new WorkspaceStore(file);
     this.fetchApi = o.fetch ?? fetch;
   }
 

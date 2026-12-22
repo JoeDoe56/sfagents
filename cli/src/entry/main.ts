@@ -341,7 +341,7 @@ export async function main(argv: string[], streams: Streams = { stdout: process.
         confirm: (request, signal) => (bound ? bound(request, signal) : Promise.resolve('deny')),
         conversation,
         providerFactory: providers().factory,
-        git: defaultGitWorkspaces(),
+        git: defaultGitWorkspaces(conversation?.database ? { database: conversation.database } : {}),
       });
       registerCleanup(() => runtime.dispose());
       if (conversation) registerCleanup(() => conversation.close());
@@ -421,7 +421,7 @@ async function runOnce(
     confirm: rl ? createTerminalConfirm(rl, streams.stderr, renderer) : undefined,
     conversation: opts.conversation,
     providerFactory: providers().factory,
-    git: defaultGitWorkspaces(),
+    git: defaultGitWorkspaces(opts.conversation?.database ? { database: opts.conversation.database } : {}),
   });
   registerCleanup(() => runtime.dispose());
   // The bridge to the agents' containers keeps a docker exec open; end it so
