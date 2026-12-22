@@ -233,3 +233,4 @@ export { CONTEXT_STOPS, contextStops, contextLabel, knownContextWindow, remember
 export { MSG_COMMAND, MSG_USAGE, msgHelp, parseMsgCommand, runMsgCommand, type MsgGrant, type MsgExtras } from './agents/sfa-msg.js';
 export { closingTextSent, threadWriter } from './agents/threads.js';
 export { forgetPrivateOutput } from './runtime/full-output.js';
+export { useContextWindowDatabase } from './providers/context-windows.js';

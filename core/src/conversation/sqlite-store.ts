@@ -122,6 +122,8 @@ function openDatabase(file: string): Database {
     CREATE TABLE IF NOT EXISTS reactions (thread TEXT NOT NULL REFERENCES threads(id), target TEXT NOT NULL, message TEXT NOT NULL REFERENCES messages(id), emoji TEXT NOT NULL, PRIMARY KEY (thread, target));
     CREATE TABLE IF NOT EXISTS read_state (thread TEXT PRIMARY KEY REFERENCES threads(id), message TEXT NOT NULL, time TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS trash_log (trash_path TEXT PRIMARY KEY, original TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS model_windows (kind TEXT NOT NULL, model TEXT NOT NULL, tokens INTEGER NOT NULL, PRIMARY KEY (kind, model));
     CREATE TABLE IF NOT EXISTS web_auth (kind TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (kind, id));
     CREATE TABLE IF NOT EXISTS event_queue (n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, agent TEXT NOT NULL, json TEXT NOT NULL);
   `);
@@ -460,6 +462,34 @@ export class ConversationDatabase {
   /** Signs every device out and removes every passkey (the access token was replaced). */
   clearAuth(): void {
     this.db.prepare("DELETE FROM web_auth WHERE kind IN ('device', 'passkey')").run();
+  }
+
+  /** Where trashed items came from, oldest first. */
+  trashLog(): Array<{ trashPath: string; original: string; at: number }> {
+    return this.db
+      .prepare('SELECT trash_path, original, at FROM trash_log ORDER BY at')
+      .all()
+      .map((r) => ({ trashPath: String(r['trash_path']), original: String(r['original']), at: Number(r['at']) }));
+  }
+
+  putTrashEntry(e: { trashPath: string; original: string; at: number }): void {
+    this.db.prepare('INSERT INTO trash_log (trash_path, original, at) VALUES (?, ?, ?) ON CONFLICT(trash_path) DO UPDATE SET original = excluded.original, at = excluded.at').run(e.trashPath, e.original, e.at);
+  }
+
+  deleteTrashEntry(trashPath: string): void {
+    this.db.prepare('DELETE FROM trash_log WHERE trash_path = ?').run(trashPath);
+  }
+
+  /** The context windows providers reported, per provider kind and model. */
+  modelWindows(): Array<{ kind: string; model: string; tokens: number }> {
+    return this.db
+      .prepare('SELECT kind, model, tokens FROM model_windows')
+      .all()
+      .map((r) => ({ kind: String(r['kind']), model: String(r['model']), tokens: Number(r['tokens']) }));
+  }
+
+  putModelWindow(kind: string, model: string, tokens: number): void {
+    this.db.prepare('INSERT INTO model_windows (kind, model, tokens) VALUES (?, ?, ?) ON CONFLICT(kind, model) DO UPDATE SET tokens = excluded.tokens').run(kind, model, tokens);
   }
 
   /** Messages and events waiting for an agent, oldest first. They stay until the agent's conversation has them. */

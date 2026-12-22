@@ -14,6 +14,7 @@
  * (Linux also reads the .trashinfo files other apps write).
  */
 
+import { readJsonFile, type ConversationDatabase } from '@sfagents/core';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -93,9 +94,16 @@ export class Trash {
   private readonly logFile: string | undefined;
 
   constructor(
-    private readonly options: { platform?: NodeJS.Platform; home?: string; stateDir?: string; env?: NodeJS.ProcessEnv } = {},
+    private readonly options: { platform?: NodeJS.Platform; home?: string; stateDir?: string; env?: NodeJS.ProcessEnv; database?: ConversationDatabase } = {},
   ) {
     this.logFile = options.stateDir ? path.join(options.stateDir, 'trash-log.json') : undefined;
+    const { database } = options;
+    // trash-log.json from before the database is imported once.
+    database?.importOnce('trash-log', () => {
+      for (const e of this.logFile ? readJsonFile<LogEntry[]>(this.logFile, []) : []) {
+        if (typeof e?.trashPath === 'string' && typeof e.original === 'string') database.putTrashEntry({ trashPath: e.trashPath, original: e.original, at: Number(e.at) || 0 });
+      }
+    });
   }
 
   private get platform() {
@@ -227,6 +235,7 @@ export class Trash {
   }
 
   private async readLog(): Promise<LogEntry[]> {
+    if (this.options.database) return this.options.database.trashLog();
     if (!this.logFile) return [];
     try {
       return JSON.parse(await fsp.readFile(this.logFile, 'utf8')) as LogEntry[];
@@ -236,6 +245,12 @@ export class Trash {
   }
 
   private async log(entry: LogEntry): Promise<void> {
+    const db = this.options.database;
+    if (db) {
+      for (const e of db.trashLog()) if (!fs.existsSync(e.trashPath)) db.deleteTrashEntry(e.trashPath);
+      db.putTrashEntry(entry);
+      return;
+    }
     if (!this.logFile) return;
     const all = (await this.readLog()).filter((e) => e.trashPath !== entry.trashPath && fs.existsSync(e.trashPath));
     all.push(entry);
@@ -289,6 +304,7 @@ export class Trash {
       const filesDir = path.dirname(trashPath);
       if (path.basename(filesDir) === 'files') await fsp.rm(path.join(path.dirname(filesDir), 'info', `${path.basename(trashPath)}.trashinfo`), { force: true });
     }
+    if (this.options.database) return this.options.database.deleteTrashEntry(trashPath);
     if (!this.logFile) return;
     const all = (await this.readLog()).filter((e) => e.trashPath !== trashPath);
     await fsp.writeFile(this.logFile, JSON.stringify(all)).catch(() => undefined);

@@ -69,6 +69,7 @@ import {
   parseOrigin,
   chatEffects,
   forgetPrivateOutput,
+  useContextWindowDatabase,
   chatMessage,
   readJsonFile,
   writeFileAtomic,
@@ -707,6 +708,7 @@ export class WebServer {
       const plan = record ? this.usage.get(record.id) : undefined;
       return plan ? usageLine({ plan }) || undefined : undefined;
     };
+    if (options.conversation.database) useContextWindowDatabase(options.conversation.database);
     this.agentSettings = new AgentSettingsStore(options.conversation.dir, options.conversation.database);
     this.sharedView = new SharedViewStore(options.conversation.dir, options.conversation.database);
     for (const [agent, provider] of Object.entries(this.agentSettings.get().accounts ?? {})) this.accounts.set(agent, provider);
@@ -746,7 +748,7 @@ export class WebServer {
       log: this.log,
     });
     this.up2k = new Up2kStore(options.conversation.dir, options.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES);
-    this.files = new FileService({ stateDir: options.conversation.dir, projectDir: options.tree.configDir, onJobEnd: () => this.broadcast('files', {}) });
+    this.files = new FileService({ stateDir: options.conversation.dir, ...(options.conversation.database ? { database: options.conversation.database } : {}), projectDir: options.tree.configDir, onJobEnd: () => this.broadcast('files', {}) });
     this.performance = new PerformanceMonitor(this.system);
     this.processes = new ProcessMonitor(this.system.systemSource);
     this.artifactSignature = this.signature();

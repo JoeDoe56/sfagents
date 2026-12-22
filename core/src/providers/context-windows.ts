@@ -5,6 +5,7 @@
  * OpenAI-compatible servers. What was reported is remembered on this computer.
  */
 
+import type { ConversationDatabase } from '../conversation/sqlite-store.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { sfagentsHome, writeFileAtomic } from '../settings/home.js';
@@ -13,20 +14,35 @@ import { sfagentsHome, writeFileAtomic } from '../settings/home.js';
 export const CONTEXT_STOPS: readonly number[] = [32_000, 64_000, 100_000, 128_000, 200_000, 256_000, 400_000, 500_000, 1_000_000];
 
 let cache: Record<string, number> | undefined;
+let database: ConversationDatabase | undefined;
+
+/** Keeps the reported windows in the database from now on; model-windows.json from before it is imported once. */
+export function useContextWindowDatabase(db: ConversationDatabase): void {
+  db.importOnce('model-windows', () => {
+    for (const [k, tokens] of Object.entries(fromFile())) {
+      const [kind, model] = k.split('\u0000');
+      if (kind !== undefined && model !== undefined) db.putModelWindow(kind, model, tokens);
+    }
+  });
+  database = db;
+  cache = Object.fromEntries(db.modelWindows().map((w) => [key(w.kind, w.model), w.tokens]));
+}
 
 function file(): string {
   return path.join(sfagentsHome(), 'model-windows.json');
 }
 
-function load(): Record<string, number> {
-  if (cache) return cache;
+function fromFile(): Record<string, number> {
   try {
     const raw = JSON.parse(fs.readFileSync(file(), 'utf8')) as Record<string, unknown>;
-    cache = Object.fromEntries(Object.entries(raw).filter((e): e is [string, number] => typeof e[1] === 'number' && e[1] > 0));
+    return Object.fromEntries(Object.entries(raw).filter((e): e is [string, number] => typeof e[1] === 'number' && e[1] > 0));
   } catch {
-    cache = {};
+    return {};
   }
-  return cache;
+}
+
+function load(): Record<string, number> {
+  return (cache ??= fromFile());
 }
 
 const key = (kind: string, model: string) => `${kind}\u0000${model}`;
@@ -38,6 +54,7 @@ export function rememberContextWindow(kind: string, model: string, tokens: numbe
   if (all[key(kind, model)] === tokens) return;
   all[key(kind, model)] = Math.round(tokens);
   try {
+    if (database) return database.putModelWindow(kind, model, Math.round(tokens));
     fs.mkdirSync(path.dirname(file()), { recursive: true });
     writeFileAtomic(file(), JSON.stringify(all, null, 2));
   } catch {

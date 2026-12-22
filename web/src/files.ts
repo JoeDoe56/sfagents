@@ -283,6 +283,8 @@ export interface ConflictItem {
 // ------------------------------------------------------------------ service
 
 export interface FileServiceOptions {
+  /** Keeps the trash log (else trash-log.json in stateDir). */
+  database?: import('@sfagents/core').ConversationDatabase;
   platform?: NodeJS.Platform;
   home?: string;
   /** SF Agents' state directory: protected, and where the Trash log lives. */
@@ -325,7 +327,7 @@ export class FileService {
   constructor(private readonly options: FileServiceOptions = {}) {
     this.platform = options.platform ?? process.platform;
     this.home = path.resolve(options.home ?? os.homedir());
-    this.trash = options.trash ?? new Trash({ platform: this.platform, home: this.home, stateDir: options.stateDir, env: options.env });
+    this.trash = options.trash ?? new Trash({ platform: this.platform, home: this.home, stateDir: options.stateDir, env: options.env, ...(options.database ? { database: options.database } : {}) });
     this.protectedDirs = options.stateDir ? [path.resolve(options.stateDir)] : [];
   }
 
