@@ -317,6 +317,8 @@ interface PreparedClaude {
   systemPrompt: string;
   /** The user message's content blocks: a fixed header, then the conversation, one block per message (images after their message). */
   blocks: Array<Record<string, unknown>>;
+  /** This request's note, sent after the blocks and the cache marker (see claudeContent). */
+  note?: string;
   /** The text blocks joined (tests and logs). */
   prompt: string;
   images: string[];
@@ -396,11 +398,26 @@ export function prepareClaudeRequest(request: ModelRequest): PreparedClaude {
     model: CLAUDE_MODEL_ALIASES[request.model] ?? request.model,
     systemPrompt: system.join('\n\n'),
     blocks,
+    ...(request.note ? { note: `\n\n${plain(request.note)}` } : {}),
     prompt: blocks.filter((b) => b['type'] === 'text').map((b) => String(b['text'])).join('\n'),
     images,
     tools: (request.tools ?? []).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters as Record<string, unknown> })),
     effort: request.reasoning && ['low', 'medium', 'high', 'xhigh', 'max'].includes(request.reasoning) ? request.reasoning : undefined,
   };
+}
+
+/**
+ * The user message's content as sent, with a cache marker of our own on the
+ * last transcript block. Claude Code puts its marker on the environment note
+ * it appends after ours, which moves every request; for some models nothing
+ * then matches and the whole transcript is written again each turn. Same
+ * lifetime as Claude Code's own markers. The request's note comes after the
+ * marker: it is gone from the next request, so it must not be in the prefix.
+ */
+export function claudeContent(prepared: PreparedClaude): Array<Record<string, unknown>> {
+  const last = prepared.blocks.length - 1;
+  const blocks = prepared.blocks.map((b, i) => (i === last ? { ...b, cache_control: { type: 'ephemeral', ttl: '1h' } } : b));
+  return prepared.note ? [...blocks, { type: 'text', text: prepared.note }] : blocks;
 }
 
 function imageBlock(url: string): Record<string, unknown> {
@@ -594,11 +611,7 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
       });
       servers = { sfagents: { type: 'sdk', name: 'sfagents', instance: server } };
     }
-    // A cache marker of our own on the last transcript block. Claude Code puts
-    // its marker on the environment note it appends after ours, which moves every
-    // request; for some models nothing then matches and the whole transcript is
-    // written again each turn. Same lifetime as Claude Code's own markers.
-    const blocks = prepared.blocks.map((b, i) => (i === prepared.blocks.length - 1 ? { ...b, cache_control: { type: 'ephemeral', ttl: '1h' } } : b));
+    const blocks = claudeContent(prepared);
     async function* prompt() {
       yield { type: 'user', session_id: '', message: { role: 'user', content: blocks }, parent_tool_use_id: null };
     }

@@ -8,6 +8,7 @@
  * accumulated from stream deltas and returned on the assistant message.
  */
 
+import { appendToLast } from './request-note.js';
 import { createHash } from 'node:crypto';
 import OpenAI from 'openai';
 import type { ChatCompletionChunk, ChatCompletionMessageParam } from 'openai/resources/chat/completions';
@@ -185,7 +186,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
   private buildBody(request: ModelRequest): Record<string, unknown> {
     const body: Record<string, unknown> = {
       model: request.model,
-      messages: (this.isOpenRouter ? withCacheBreakpoints(request.model, request.messages) : request.messages) as unknown as ChatCompletionMessageParam[],
+      messages: appendToLast(this.isOpenRouter ? withCacheBreakpoints(request.model, request.messages) : request.messages, request.note) as unknown as ChatCompletionMessageParam[],
       stream: true,
       stream_options: { include_usage: true },
     };

@@ -114,15 +114,7 @@ export function requestNote(usage: string | undefined, now: Date = new Date()): 
   return usage ? `${nowLine(now)} · ${usage}` : nowLine(now);
 }
 
-/** Appends text to the newest message of a request (a copy; the history is left as it is). */
-export function appendToLast(messages: readonly ChatMessage[], text: string | undefined): ChatMessage[] {
-  const out = [...messages];
-  const last = out.at(-1);
-  if (!text || !last || out.length < 2) return out;
-  if (last.role === 'tool' || (last.role === 'user' && typeof last.content === 'string')) out[out.length - 1] = { ...last, content: `${last.content}\n\n${text}` };
-  else if (last.role === 'user' && Array.isArray(last.content)) out[out.length - 1] = { ...last, content: [...last.content, { type: 'text', text }] };
-  return out;
-}
+export { appendToLast } from '../providers/request-note.js';
 
 export interface RuntimeOptions {
   /** Detailed lines about model requests and usage (the Logs tab and log file). */
@@ -542,6 +534,17 @@ export class AgentRuntime implements AgentMessenger {
       const r = commandAllowedBeforePlan(command);
       return r.allowed ? undefined : r.reason;
     };
+  }
+
+  /** The thread's plan for the next request, so the agent always sees its goal and step. Nothing without a plan, or once its check is done. */
+  private planNote(conversation: ConversationService | undefined, role: 'main' | 'thread', link: RunLink): string | undefined {
+    if (!conversation?.file) return undefined;
+    const db = conversation.database ?? this.conversation?.database;
+    const thread = role === 'thread' ? link.partner?.thread : conversation.threadId;
+    if (!db || !thread) return undefined;
+    const view = new PlanStore(db).view(thread);
+    if (!view.plan || view.plan.steps.at(-1)?.state === 'done') return undefined;
+    return `<current_plan>\n${showPlan(view)}\n</current_plan>`;
   }
 
   /** Runs a scheduled task's script in the agent's container; returns what it printed (stdout). */
@@ -1016,21 +1019,24 @@ export class AgentRuntime implements AgentMessenger {
       const who = agentPath.join(' > ');
       const step = this.fullControl.holds(link) ? this.fullControl.context(link) : undefined;
       const baseMessages = withStepContext(messages, networkNote(), step);
-      // The usage line rides on the newest message of this request only: it is never stored in the run's history.
+      // The plan, time and usage go with this request only: never stored in the run's history,
+      // and sent by the provider after what its prompt cache keeps.
       const usageNow = params.usageNote?.();
-      const requestMessages = appendToLast(baseMessages, this.dateNote ? requestNote(usageNow) : usageNow);
+      const requestMessages = baseMessages;
+      const note = [this.planNote(params.conversation, params.role ?? 'main', link), this.dateNote ? requestNote(usageNow) : usageNow].filter(Boolean).join('\n\n');
       // The step note stays in the run's history as sent: a message that
       // changed after it was sent would break the provider's prompt cache
       // from that message on, for every later request of the run.
       if (step && messages.length > 1) messages[messages.length - 1] = baseMessages[baseMessages.length - 1]!;
       const requestTools = declarations();
-      const estimate = estimateRequestTokens(requestMessages, requestTools);
+      const estimate = estimateRequestTokens(note ? [...requestMessages, { role: 'user', content: note }] : requestMessages, requestTools);
       const requestStarted = Date.now();
       this.log(`model: ${who} turn ${turns}: request to ${provider.id} (${d.model || 'default model'}${(params.reasoning ?? d.reasoning) ? `, effort ${params.reasoning ?? d.reasoning}` : ''}): ${requestMessages.length} messages, ${requestTools.length} tools, about ${estimate} tokens by estimate`);
       try {
         for await (const event of provider.stream({
           model: d.model,
           messages: requestMessages,
+          ...(note ? { note } : {}),
           tools: requestTools,
           reasoning: params.reasoning ?? d.reasoning,
           temperature: d.temperature,

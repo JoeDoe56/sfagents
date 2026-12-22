@@ -17,6 +17,7 @@
  * reports the plan's 5-hour and weekly usage, which goes to the usage store.
  */
 
+import { appendToLast } from './request-note.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -647,7 +648,7 @@ export class CodexProvider implements ModelProvider {
       if (error instanceof ProviderError) throw error;
       throw new ProviderError(`Codex could not start: ${getErrorMessage(error)}`, 503, true);
     }
-    const { instructions, items } = toCodexItems(request.messages);
+    const { instructions, items } = toCodexItems(appendToLast(request.messages, request.note));
     const tools = (request.tools ?? []).map((t) => ({ type: 'function', name: t.name, description: t.description || t.name, inputSchema: t.parameters ?? { type: 'object', properties: {} } }));
     const names = new Set(tools.map((t) => t.name));
     const toolsKey = JSON.stringify(tools);

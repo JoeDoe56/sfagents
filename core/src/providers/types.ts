@@ -50,6 +50,11 @@ export type ChatMessage = SystemMessage | UserMessage | AssistantMessage | ToolM
 export interface ModelRequest {
   model: string;
   messages: readonly ChatMessage[];
+  /**
+   * State for this request only (the plan, the time, usage). It changes on
+   * every request, so providers send it last, after any prompt cache marker.
+   */
+  note?: string;
   tools?: readonly FunctionDeclaration[];
   reasoning?: ReasoningEffort;
   maxOutputTokens?: number;
