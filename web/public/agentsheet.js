@@ -281,6 +281,11 @@ export function planBar() {
         p.seg.setAttribute('aria-label', w ? `${p.label}: ${pct(f)} used${w.resetsAt ? `, resets ${resetText(w.resetsAt)}` : ''}` : `${p.label}: not reported yet`);
         if (w?.resetsAt) resets.push(`${key === 'fiveHour' ? '5-hour' : 'Weekly'} limit resets ${resetText(w.resetsAt)}`);
       }
+      // Claude's per-model weeks, as the Claude app shows them.
+      for (const [key, label] of [['weeklyOpus', 'Opus'], ['weeklySonnet', 'Sonnet']]) {
+        const w = u?.[key];
+        if (w) resets.push(`${label} week ${pct(w.usedPercent / 100)} used${w.resetsAt ? `, resets ${resetText(w.resetsAt)}` : ''}`);
+      }
       if (u?.limitReached) resets.unshift('Limit reached');
       // OpenRouter: credits instead of plan windows.
       const credits = u?.credits;

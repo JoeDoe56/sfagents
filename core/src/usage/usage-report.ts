@@ -29,6 +29,16 @@ function windowText(name: string, w: UsageWindow | undefined, now: number): stri
   return `${name} ${Math.round(w.usedPercent)}%${reset}`;
 }
 
+/** The plan's windows that are known, Claude's per-model weeks included. */
+function planWindows(p: PlanUsage, now: number): string[] {
+  return [
+    windowText('5 hours', p.fiveHour, now),
+    windowText('week', p.weekly, now),
+    windowText('Opus week', p.weeklyOpus, now),
+    windowText('Sonnet week', p.weeklySonnet, now),
+  ].filter((t): t is string => t !== undefined);
+}
+
 /** The full picture for `sfa-msg usage`. */
 export function usageReport(input: UsageReportInput): string {
   const now = input.now ?? Date.now();
@@ -43,7 +53,7 @@ export function usageReport(input: UsageReportInput): string {
   }
   if (input.plan) {
     const p = input.plan;
-    const windows = [windowText('5 hours', p.fiveHour, now), windowText('week', p.weekly, now)].filter(Boolean);
+    const windows = planWindows(p, now);
     if (windows.length) lines.push(`Plan${p.plan ? ` (${p.plan})` : ''}: ${windows.join(', ')}`);
     if (p.credits) lines.push(creditsText(p.credits));
     if (p.limitReached) lines.push('Limit reached now.');
@@ -59,7 +69,7 @@ export function usageLine(input: Omit<UsageReportInput, 'agent'>): string {
   const parts: string[] = [];
   if (input.context) parts.push(`Context ${k(input.context.used)} of ${k(input.context.budget)} (${Math.round((input.context.used / Math.max(1, input.context.budget)) * 100)}%)`);
   if (input.plan) {
-    const w = [windowText('5 hours', input.plan.fiveHour, now), windowText('week', input.plan.weekly, now)].filter(Boolean);
+    const w = planWindows(input.plan, now);
     if (w.length) parts.push(w.join(', '));
     if (input.plan.credits) parts.push(creditsText(input.plan.credits));
   }
