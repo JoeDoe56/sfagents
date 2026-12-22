@@ -7,7 +7,7 @@
  */
 
 import type { ConfirmationHandler } from '../runtime/events.js';
-import type { McpAsk, McpManager, McpProgress } from './manager.js';
+import type { McpAsk, McpCallResult, McpManager, McpProgress } from './manager.js';
 import { mcpApprovalKey, transformMcpResult } from './mcp-tool.js';
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 
@@ -89,8 +89,8 @@ export interface McpGrant {
     /** Withdraws what waits: the turn was stopped, or incognito ended. */
     signal: AbortSignal;
     defer(server: string, tool: string, params: Record<string, unknown>): void;
-    /** A running call whose result is told to the agent instead of returned. */
-    detach(server: string, tool: string, params: Record<string, unknown>, result: Promise<McpReply>): void;
+    /** A running call whose result is told to the agent instead of returned. Call the result with its task id, if it has one. */
+    detach(server: string, tool: string, params: Record<string, unknown>, result: Promise<McpReply>): (taskId: string) => void;
   };
   /** Puts a question the server asks during a call to the person. */
   ask?: McpAsk;
@@ -98,6 +98,8 @@ export interface McpGrant {
   progress?: (callId: string, text: string) => void;
   /** The same for the call being made (see withProgress). */
   onProgress?: (p: McpProgress) => void;
+  /** The server made the call a task. */
+  onTask?: (taskId: string) => void;
 }
 
 export type McpReply = { ok: true; text: string } | { ok: false; error: string };
@@ -206,39 +208,42 @@ async function call(grant: McpGrant, args: readonly string[], stdin: string | un
     return { ok: false, error: `Not run yet: ${server} ${tool} waits for the person's approval. Do not call it again; it runs when they allow it, and its result (or their refusal) arrives as a message. Do what does not depend on it, then end your turn: it wakes you.` };
   }
   const { later, ask } = grant;
-  if (!later || !ask) return runApprovedCall(grant, server, tool, params, signal);
-  // A question to the person may take longer than a shell call: from then on the call goes on by itself.
+  if (!later) return runApprovedCall(grant, server, tool, params, signal);
+  // A question to the person or a task may take longer than a shell call: from then on the call goes on by itself.
   const control = new AbortController();
   const stop = () => control.abort(signal.reason);
   signal.addEventListener('abort', stop, { once: true });
   if (signal.aborted) stop();
-  let asked!: () => void;
-  const question = new Promise<undefined>((resolve) => (asked = () => resolve(undefined)));
-  let detached = false;
-  const result: Promise<McpReply> = runApprovedCall(
-    {
-      ...grant,
-      ask: (q, s) => {
-        if (!detached) {
-          detached = true;
-          signal.removeEventListener('abort', stop);
-          const withdraw = () => control.abort(later.signal.reason);
-          later.signal.addEventListener('abort', withdraw, { once: true });
-          if (later.signal.aborted) withdraw();
-          later.detach(server, tool, params, result);
-          asked();
-        }
-        return ask(q, s);
-      },
+  let release!: (why: string) => void;
+  const released = new Promise<string>((resolve) => (release = resolve));
+  let noteTask: ((taskId: string) => void) | undefined;
+  const detach = (why: string) => {
+    if (noteTask) return;
+    signal.removeEventListener('abort', stop);
+    const withdraw = () => control.abort(later.signal.reason);
+    later.signal.addEventListener('abort', withdraw, { once: true });
+    if (later.signal.aborted) withdraw();
+    noteTask = later.detach(server, tool, params, result);
+    release(why);
+  };
+  const own: McpGrant = {
+    ...grant,
+    onTask: (taskId) => {
+      detach(`${server} works on it as a task.`);
+      noteTask?.(taskId);
     },
-    server,
-    tool,
-    params,
-    control.signal,
-  );
-  const first = await Promise.race([result, question]);
+  };
+  if (ask) {
+    own.ask = (q, s) => {
+      detach(`${server} asked the person something and waits for their answer.`);
+      return ask(q, s);
+    };
+  }
+  const result: Promise<McpReply> = runApprovedCall(own, server, tool, params, control.signal);
+  const first = await Promise.race([result, released]);
   signal.removeEventListener('abort', stop);
-  return first ?? { ok: false, error: `Not finished yet: ${server} asked the person something and waits for their answer. Do not call ${tool} again; its result arrives as a message. Do what does not depend on it, then end your turn: it wakes you.` };
+  if (typeof first !== 'string') return first;
+  return { ok: false, error: `Not finished yet: ${first} Do not call ${tool} again; its result arrives as a message. Do what does not depend on it, then end your turn: it wakes you.` };
 }
 
 /** Asks when the call needs approval, then runs it (`onAllowed` is called in between). */
@@ -249,8 +254,17 @@ export async function runApprovedCall(grant: McpGrant, server: string, tool: str
     return { ok: false, error: `${server} ${tool} needs approval, and no approval is possible in this non-interactive run. Do not retry; continue without it. (The person can add it to tools.autoApprove or pass --yes.)` };
   }
   onAllowed?.();
+  return replyOf(server, tool, signal, () => grant.manager.callTool(server, tool, params, signal, grant.ask, grant.onProgress, grant.onTask));
+}
+
+/** Follows a task from before a restart to its result. */
+export function resumeTask(grant: McpGrant, server: string, tool: string, taskId: string, signal: AbortSignal): Promise<McpReply> {
+  return replyOf(server, tool, signal, () => grant.manager.followTask(server, taskId, signal, grant.ask));
+}
+
+async function replyOf(server: string, tool: string, signal: AbortSignal, run: () => Promise<McpCallResult>): Promise<McpReply> {
   try {
-    const result = await grant.manager.callTool(server, tool, params, signal, grant.ask, grant.onProgress);
+    const result = await run();
     const text = transformMcpResult(tool, result);
     if (result.isError) return { ok: false, error: `${tool} reported an error: ${text}` };
     return { ok: true, text: text || '(empty result)' };

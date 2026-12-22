@@ -75,7 +75,7 @@ import { ProviderRegistry } from '../providers/registry.js';
 import { patchFormatFor, type PatchFormat } from '../tools/sfa-patch.js';
 import { McpManager, type McpToolInfo } from '../mcp/manager.js';
 import { KeyringSecretStore } from '../providers/secrets.js';
-import { mcpApprover, mcpNeedsApproval, runApprovedCall, type McpGrant, type McpServerGrant } from '../mcp/sfa-mcp.js';
+import { mcpApprover, mcpNeedsApproval, resumeTask, runApprovedCall, type McpGrant, type McpServerGrant } from '../mcp/sfa-mcp.js';
 import type { ChatMessage, ModelProvider, ModelStreamEvent, ParsedToolCall, ReasoningEffort, TokenUsage } from '../providers/types.js';
 import { ProviderError, addTokenUsage, usageText } from '../providers/types.js';
 import { createDefaultProviderFactory, credentialEnvNames, providerChoices, type ProviderFactory } from '../providers/factory.js';
@@ -325,6 +325,8 @@ interface PendingMcpCall extends PendingBase {
   params: Record<string, unknown>;
   /** Allowed, and running when this was stored. */
   running?: boolean;
+  /** The server runs it as this task, which can be followed after a restart. */
+  task?: string;
 }
 
 /** A request that waits for the person's approval, kept in the database until it is settled. */
@@ -844,6 +846,9 @@ export class AgentRuntime implements AgentMessenger {
           const call: PendingMcpCall = { ...own(server, tool, params), running: true };
           if (how.keep) this.conversation?.database?.putPendingCall(call.id, call);
           this.tellLater(call, how, result, `${server} ${tool} finished. Its result:`);
+          return (task) => {
+            if (how.keep) this.conversation?.database?.putPendingCall(call.id, { ...call, task });
+          };
         },
       };
     }
@@ -855,6 +860,7 @@ export class AgentRuntime implements AgentMessenger {
   /** SF Agents is quitting: open approvals are neither answered nor forgotten, they come back at the next start. */
   beginShutdown(): void {
     this.stopping = true;
+    for (const m of [this.mcp, ...this.retired]) m.keepTasksRunning();
   }
 
   private shortenEvent(node: AgentNode, text: string, inMemory = false): string {
@@ -865,7 +871,8 @@ export class AgentRuntime implements AgentMessenger {
   private deferCall(grant: McpGrant, call: PendingMcpCall, o: { signal: AbortSignal; keep: boolean; tell(text: string): void }): void {
     const db = o.keep ? this.conversation?.database : undefined;
     db?.putPendingCall(call.id, call);
-    const result = runApprovedCall(grant, call.server, call.tool, call.params, o.signal, () => db?.putPendingCall(call.id, { ...call, running: true }));
+    const onTask = (task: string) => db?.putPendingCall(call.id, { ...call, running: true, task });
+    const result = runApprovedCall({ ...grant, onTask }, call.server, call.tool, call.params, o.signal, () => db?.putPendingCall(call.id, { ...call, running: true }));
     this.tellLater(call, o, result, `The person allowed ${call.server} ${call.tool}. Its result:`);
   }
 
@@ -914,17 +921,19 @@ export class AgentRuntime implements AgentMessenger {
         continue;
       }
       const what = `${call.server} ${call.tool}`;
-      if (call.running) {
+      if (call.running && !call.task) {
         drop(`SF Agents stopped while ${what} was running, so its result is unknown: it may or may not have taken effect. Check before you call it again.`);
         continue;
       }
       const grant = await this.mcpGrant(node, call.agentPath, () => undefined);
       const allowed = grant?.servers.get(call.server);
       if (!grant || !allowed || (allowed.tools && !allowed.tools.has(call.tool))) {
-        drop(`${what} was not run: you no longer have that tool.`);
+        drop(call.task ? `${what} was running when SF Agents stopped, and you no longer have that tool, so its result is unknown.` : `${what} was not run: you no longer have that tool.`);
         continue;
       }
-      this.deferCall(grant, call, { signal: new AbortController().signal, keep: true, tell: (text) => tell(call, this.shortenEvent(node, text)) });
+      const how = { signal: new AbortController().signal, keep: true, tell: (text: string) => tell(call, this.shortenEvent(node, text)) };
+      if (call.task) this.tellLater(call, how, resumeTask(grant, call.server, call.tool, call.task, how.signal), `${what} finished. Its result:`);
+      else this.deferCall(grant, call, how);
     }
   }
 

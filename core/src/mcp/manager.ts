@@ -16,6 +16,8 @@
  * next use after a transport closes, and no automatic replay of tool calls.
  */
 
+import { setTimeout as sleep } from 'node:timers/promises';
+import { TasksClientExtension } from '@modelcontextprotocol/client/ext/tasks';
 import { Client, isInputRequiredResult, StreamableHTTPClientTransport, type ElicitResult, type Transport } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import fs from 'node:fs';
@@ -86,6 +88,10 @@ export type McpAsk = (question: McpQuestion, signal: AbortSignal) => Promise<Mcp
 const MAX_INPUT_ROUNDS = 10;
 /** Pause before repeating a call whose round asked nothing (the server only wants it again). */
 const EMPTY_ROUND_MS = 250;
+/** How often a task is looked at: what the server suggests, within these bounds. */
+const TASK_POLL_MS = { default: 2000, min: 200, max: 60_000 };
+/** Failed looks in a row (a dropped connection) before a task is given up. */
+const MAX_TASK_POLL_FAILURES = 5;
 
 function questionOf(server: string, params: Record<string, unknown>): McpQuestion {
   const message = String(params['message'] ?? '');
@@ -100,6 +106,8 @@ function questionOf(server: string, params: Record<string, unknown>): McpQuestio
 
 interface Connection {
   client: Client;
+  /** Long calls a server answers with a task to follow. */
+  tasks: TasksClientExtension;
   transport: Transport;
   closed: boolean;
   onClosed?: () => void;
@@ -158,6 +166,9 @@ export function isToolEnabledByServer(toolName: string, cfg: McpServerConfig): b
   if (cfg.excludeTools?.includes(toolName)) return false;
   return !cfg.includeTools || cfg.includeTools.some((t) => t === toolName || t.startsWith(`${toolName}(`));
 }
+
+/** A task that is over without a result. */
+class TaskEnded extends Error {}
 
 export class McpManager {
   private readonly connections = new Map<string, Promise<Connection>>();
@@ -222,7 +233,8 @@ export class McpManager {
     if (!cfg) throw new Error(`Unknown MCP server "${name}"`);
     const timeoutMs = cfg.timeout ?? DEFAULT_MCP_CONNECT_TIMEOUT_MS;
     // "auto": server/discover first (2026-07-28), then the initialize handshake for older servers. The SDK's default only does the latter.
-    const client = new Client({ name: 'sfagents', version: '0.1.0' }, { capabilities: { elicitation: { form: {}, url: {} } }, versionNegotiation: { mode: 'auto' },
+    const tasks = new TasksClientExtension();
+    const client = new Client({ name: 'sfagents', version: '0.1.0' }, { extensions: [tasks], capabilities: { elicitation: { form: {}, url: {} } }, versionNegotiation: { mode: 'auto' },
       // Lists are kept as long as the server says (ttlMs), or this long when it does not say, and read again when it reports a change.
       defaultCacheTtlMs: DEFAULT_LIST_TTL_MS,
       listChanged: {
@@ -245,7 +257,7 @@ export class McpManager {
       await withTimeout(client.connect(transport, { timeout: timeoutMs }), timeoutMs, `connecting to MCP server "${name}"`);
       // A server whose tools cannot be listed is not usable.
       await this.readTools(client, cfg, timeoutMs);
-      const connection: Connection = { client, transport, closed: false, asking };
+      const connection: Connection = { client, tasks, transport, closed: false, asking };
       client.onclose = () => {
         connection.closed = true;
         // Next use reconnects; in-flight calls fail and are never replayed.
@@ -311,13 +323,88 @@ export class McpManager {
     signal: AbortSignal,
     ask?: McpAsk,
     onProgress?: (p: McpProgress) => void,
+    /** The server made the call a task: its id, to follow it later (followTask). */
+    onTask?: (taskId: string) => void,
   ): Promise<McpCallResult> {
     const cfg = this.config.servers[server];
     const conn = await this.connection(server);
     if (conn.closed) throw new Error(`MCP server "${server}" connection is closed`);
     const options = { signal, timeout: cfg?.timeout ?? DEFAULT_MCP_REQUEST_TIMEOUT_MS, allowInputRequired: true, ...(onProgress ? { onprogress: onProgress, resetTimeoutOnProgress: true } : {}) };
-    const result = await this.withInput(server, conn, ask, signal, (more) => conn.client.callTool({ name: tool, arguments: args, ...more } as never, options));
-    return result as McpCallResult;
+    let taskId: string | undefined;
+    const result = await this.withInput(server, conn, ask, signal, async (more) => {
+      const outcome = await conn.tasks.callTool({ name: tool, arguments: args, ...more } as never, options);
+      if (outcome.kind === 'result') return outcome.result;
+      taskId = outcome.task.taskId;
+      return undefined;
+    });
+    if (taskId === undefined) return result as McpCallResult;
+    onTask?.(taskId);
+    return this.followTask(server, taskId, signal, ask, onProgress);
+  }
+
+  private leaveTasks = false;
+
+  /** SF Agents is quitting: tasks go on at their servers and are followed again after the next start. */
+  keepTasksRunning(): void {
+    this.leaveTasks = true;
+  }
+
+  /** Follows a task until it ends and returns its result. Aborting cancels it, unless SF Agents is quitting. */
+  async followTask(server: string, taskId: string, signal: AbortSignal, ask?: McpAsk, onProgress?: (p: McpProgress) => void): Promise<McpCallResult> {
+    const answered = new Set<string>();
+    let failures = 0;
+    let looks = 0;
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        let wait = TASK_POLL_MS.default;
+        try {
+          const { tasks } = await this.connection(server);
+          const task = await tasks.get(taskId, { signal });
+          failures = 0;
+          wait = Math.min(TASK_POLL_MS.max, Math.max(TASK_POLL_MS.min, task.pollIntervalMs ?? TASK_POLL_MS.default));
+          if (task.status === 'completed') return task.result as McpCallResult;
+          if (task.status === 'failed') throw new TaskEnded(task.error.message);
+          if (task.status === 'cancelled') throw new TaskEnded('the server cancelled the task');
+          if (task.statusMessage) onProgress?.({ progress: ++looks, message: task.statusMessage });
+          if (task.status === 'input_required') {
+            const open = Object.fromEntries(Object.entries(task.inputRequests).filter(([key]) => !answered.has(key)));
+            if (Object.keys(open).length) {
+              const responses = await this.answers(server, open, ask, signal).catch((error) => {
+                throw signal.aborted ? error : new TaskEnded(getErrorMessage(error));
+              });
+              await tasks.update(taskId, responses as never, { signal });
+              for (const key of Object.keys(open)) answered.add(key);
+              continue;
+            }
+          }
+        } catch (error) {
+          if (error instanceof TaskEnded || signal.aborted || this.disposed) throw error;
+          // -32602: the server does not know the task (it restarted, or the task expired).
+          if ((error as { code?: unknown }).code === -32602) throw new TaskEnded('the server no longer has this task, so its result is unknown: it may or may not have taken effect');
+          if (++failures >= MAX_TASK_POLL_FAILURES) throw error;
+        }
+        await sleep(wait, undefined, { signal });
+      }
+    } catch (error) {
+      if (signal.aborted && !this.leaveTasks) {
+        await this.connection(server)
+          .then(({ tasks }) => tasks.cancel(taskId, { timeout: 5000 }))
+          .catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
+  /** The person's answers to what a server asks for, by the server's keys. */
+  private async answers(server: string, requests: Record<string, unknown>, ask: McpAsk | undefined, signal: AbortSignal): Promise<Record<string, unknown>> {
+    const out: Record<string, unknown> = {};
+    for (const [key, request] of Object.entries(requests) as Array<[string, { method: string; params?: unknown }]>) {
+      if (request.method !== 'elicitation/create') throw new Error(`the server asked for ${request.method}, which SF Agents does not support`);
+      out[key] = ask ? await ask(questionOf(server, (request.params ?? {}) as Record<string, unknown>), signal) : { action: 'cancel' };
+      signal.throwIfAborted();
+    }
+    return out;
   }
 
   /**
@@ -333,12 +420,7 @@ export class McpManager {
       for (let round = 0; isInputRequiredResult(result); round++) {
         if (round >= MAX_INPUT_ROUNDS) throw new Error(`the server still asked for input after ${MAX_INPUT_ROUNDS} rounds`);
         const { inputRequests, requestState } = result;
-        const inputResponses: Record<string, unknown> = {};
-        for (const [key, request] of Object.entries(inputRequests ?? {}) as Array<[string, { method: string; params?: unknown }]>) {
-          if (request.method !== 'elicitation/create') throw new Error(`the server asked for ${request.method}, which SF Agents does not support`);
-          inputResponses[key] = ask ? await ask(questionOf(server, (request.params ?? {}) as Record<string, unknown>), signal) : { action: 'cancel' };
-          signal.throwIfAborted();
-        }
+        const inputResponses = await this.answers(server, inputRequests ?? {}, ask, signal);
         const answered = Object.keys(inputResponses).length > 0;
         if (!answered) await new Promise((resolve) => setTimeout(resolve, EMPTY_ROUND_MS));
         signal.throwIfAborted();
