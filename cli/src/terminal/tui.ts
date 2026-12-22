@@ -15,6 +15,8 @@
  * (WebServer.request). Ctrl+↑ picks a message to reply to, react to, speak or copy.
  */
 
+import { parseLogFilter, type LogFilter } from './log-filter.js';
+import { agentOfLine } from '@sfagents/web';
 import readline from 'node:readline';
 import { describeTree } from '@sfagents/core';
 import type { LogBook, LogLine, WebServer } from '@sfagents/web';
@@ -154,6 +156,7 @@ const HELP = [
   '  /attach <path>     attach a file to your next message (/detach drops them)',
   '  /answer            answer the agent’s questions option by option',
   '  /search <words>    search the messages and artifacts',
+  '  /logs [agent] [2h] the Logs tab, for one agent or the last 30m, 2h, 3d (alone: everything)',
   '  /topics            the conversation’s topics: jump to one',
   '  /threads           the threads between agents',
   '  /artifacts         the artifacts: open, pin, save views',
@@ -229,6 +232,8 @@ export class Tui {
   // Scrolling: lines from the bottom (0 follows the end).
   private readonly scroll: Record<Tab, number> = { Chat: 0, Logs: 0, Status: 1_000_000 /* the top */ };
   private logLines: LogLine[] = [];
+  /** `/logs [agent] [time]`: the lines shown instead, also from earlier starts. */
+  private logFilter: (LogFilter & { lines: LogLine[] }) | undefined;
   private unreadErrors = 0;
   private status: Awaited<ReturnType<WebServer['status']>> | null = null;
   private statusTimer: NodeJS.Timeout | undefined;
@@ -269,9 +274,15 @@ export class Tui {
       logs.onLine((line) => {
         this.logLines.push(line);
         if (this.logLines.length > 5000) this.logLines.splice(0, this.logLines.length - 5000);
+        const f = this.logFilter;
+        const shown = !f || !f.agent || agentOfLine(line.text) === f.agent;
+        if (f && shown) {
+          f.lines.push(line);
+          if (f.lines.length > 5000) f.lines.splice(0, f.lines.length - 5000);
+        }
         if (this.tab !== 'Logs') {
           if (line.level === 'error') this.unreadErrors++;
-        } else if (this.scroll.Logs) this.scroll.Logs++;
+        } else if (this.scroll.Logs && shown) this.scroll.Logs++;
         this.schedule();
       }),
     );
@@ -1177,6 +1188,17 @@ export class Tui {
         if (!asked) return this.notice('No questions are waiting for an answer.');
         return this.openPane(questionsPane(this.host, asked.agent, asked.questions));
       }
+      case '/logs':
+        try {
+          const f = parseLogFilter(arg, server.agents().agents.map((a) => a.id));
+          this.logFilter = f && { ...f, lines: this.options.logs.query({ ...(f.agent ? { agent: f.agent } : {}), ...(f.from ? { from: f.from } : {}) }) };
+          this.scroll.Logs = 0;
+          this.setTab('Logs');
+          this.schedule();
+        } catch (error) {
+          fail(error);
+        }
+        return;
       case '/search':
         if (arg) return this.openPane(searchPane(this.host, arg));
         return this.ask('Search for:', '', (q) => q.trim() && this.openPane(searchPane(this.host, q.trim())));
@@ -1327,7 +1349,7 @@ export class Tui {
     const rule = color.dim('─'.repeat(width));
     if (this.confirming) return { lines: [rule, `${color.yellow(color.bold(truncate(` ${clean(this.confirming.question)}`, width - 14)))} ${color.bold('[y]')} yes  ${color.dim('any key: no')}`] };
     if (this.tab !== 'Chat') {
-      const hint = this.tab === 'Logs' ? `${this.logLines.length} lines · ↑↓ PgUp PgDn scroll · End follows · Tab switches tabs · Ctrl+K quits` : `${this.options.url} · refreshes every 2 seconds · Tab switches tabs · Ctrl+K quits`;
+      const hint = this.tab === 'Logs' ? `${this.logFilter ? `${this.logFilter.lines.length} lines for “${this.logFilter.label}” (/logs shows all)` : `${this.logLines.length} lines`} · ↑↓ PgUp PgDn scroll · End follows · Tab switches tabs · Ctrl+K quits` : `${this.options.url} · refreshes every 2 seconds · Tab switches tabs · Ctrl+K quits`;
       return { lines: [rule, color.dim(truncate(` ${hint}`, width))] };
     }
     // Over a pane, notes show above its keys (the chat, where they usually go, is covered).
@@ -1569,7 +1591,7 @@ export class Tui {
   private logView(width: number): string[] {
     const w = Math.max(10, width - 10);
     const out: string[] = [];
-    for (const l of this.logLines) {
+    for (const l of this.logFilter?.lines ?? this.logLines) {
       const time = new Date(l.time).toLocaleTimeString(undefined, { hour12: false });
       const tint = l.level === 'error' ? color.red : l.level === 'warning' ? color.yellow : (s: string) => s;
       wrap(clean(l.text), w).forEach((part, i) => out.push(`${color.dim(i ? ' '.repeat(time.length) : time)}  ${tint(part)}`));

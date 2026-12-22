@@ -47,3 +47,4 @@ export { LogBook, defaultLogDir } from './logs.js';
 export type { LogLine } from './logs.js';
 export * from './gitrepo.js';
 export * from './gitapi.js';
+export { agentOfLine } from './logs.js';

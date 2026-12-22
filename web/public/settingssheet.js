@@ -8,6 +8,7 @@
  * own action and happens at once.
  */
 
+import { openLogs } from './logsheet.js';
 import { getJson, postJson, goToSignIn } from './api.js';
 import { passkeysWork, registerPasskey, cancelled } from './webauthn.js';
 import { openSheet } from './modalsheet.js';
@@ -138,6 +139,7 @@ export function openSettingsSheet(device) {
         deviceSection.el,
         signInBox,
         serverBox,
+        createSection({ rows: [createRow({ icon: 'doc.text', iconTint: '#8e8e93', title: 'Logs', accessory: 'chevron', onTap: () => openLogs() })] }).el,
         versionBox,
       );
     },
