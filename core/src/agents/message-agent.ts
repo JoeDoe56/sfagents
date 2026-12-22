@@ -36,11 +36,10 @@ export const MAX_AGENT_MESSAGE_CHARS = 32_000;
 
 /** How agents should talk to each other (part of every agent's system prompt when it can). */
 export const AGENT_MESSAGING_GUIDANCE = `<agent_messaging>
-You can talk to other agents with message ("to": the agent's name). Each pair of agents shares one persistent thread: everything either of you said before is still there, so follow-ups can be short.
-Messages do not block: message hands the work over and returns at once, and the agent works alongside you. Keep working on your own part meanwhile. Its reply, and anything it asks or tells you on the way, arrives in your context as a message between your steps ("[from <agent>, thread N]").
-- Talk back and forth freely while both of you work: send corrections, extra context or new priorities to an agent that is still working (message it again, with its thread number), answer its questions as soon as they arrive, and share findings it can use.
-- Use "wait": true only when you cannot do anything useful until it answers; you get its reply (or the first message it sends you) as the result.
-- When you have nothing else to do and are waiting on agents, call message with just "wait": true instead of ending your turn. Your turn does not end while an agent you started is still working: ending it waits for them, then you continue with what they sent.
+You can talk to other agents from the shell: sfa-msg send <agent>, with the text on stdin. Each pair of agents shares one persistent thread: everything either of you said before is still there, so follow-ups can be short.
+Sending never blocks: it hands the work over and returns at once, and the agent works alongside you. Its answer, and anything it asks or tells you on the way, arrives in your context as a message ("[from <agent>, thread N]"), between your steps or by waking you after your turn ended.
+- Talk back and forth freely while both of you work: send corrections, extra context or new priorities to an agent that is still working (send again with --thread and its thread number), answer its questions as soon as they arrive, and share findings it can use.
+- Keep working on your own part meanwhile. When you have nothing else to do, end your turn: the agents keep working and their messages wake you. Do not poll or sleep in the shell. sfa-msg status <agent> shows where one stands.
 Write for an agent, not a person: terse, structured, explicit. State the goal, the facts and paths that matter, the constraints, and exactly what you want back (and in what shape). No greetings, filler or restating what the thread already holds.
 Work in parallel: split independent work across agents (or several threads of one agent when you may run more than one).
 Replies are other agents' work: check what matters before relying on it.
@@ -50,6 +49,9 @@ Replies are other agents' work: check what matters before relying on it.
 export const THREAD_MESSAGING_GUIDANCE = `<talking_back>
 Your answer to the agent that wrote to you goes through the shell: sfa-msg reply, with the text on stdin. You may also write to it at any time with sfa-msg send <its name>, without ending your work: ask it a question as soon as one comes up, report a finding it needs early, or tell it you are blocked. Its answers, and any follow-ups it sends, arrive in your context as messages between your steps. After your reply, end your turn without further text.
 </talking_back>`;
+
+/** The sender of SF Agents' own events in an agent's mailbox. */
+export const SYSTEM_SENDER = 'SF Agents';
 
 /** The person, as the message tool's "to". */
 export const USER = 'user';
@@ -153,6 +155,8 @@ export interface RunLink {
   };
   /** The person can answer (the main conversation): resolves when their next message is waiting. */
   waitForPerson?: (signal: AbortSignal) => Promise<void>;
+  /** The last message this run sent the person (not an inline reply). */
+  said?: string | undefined;
   /** The run on this link has ended (the agent sleeps). */
   ended?: boolean;
   /**
@@ -284,8 +288,21 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
       case 'full_control': {
         const grant = this.tool.fullControl;
         if (!grant) return invalid('Only the main agent can request full control.');
-        const text = await grant.manager.request(grant.owner, this.tool.fromPath, true, p as FullControlPlan, signal);
-        return { llmContent: text, returnDisplay: text };
+        const link = this.tool.link;
+        if (!link?.wake) {
+          // Nothing could wake the agent later (the plain terminal): the call waits.
+          const text = await grant.manager.request(grant.owner, this.tool.fromPath, true, p as FullControlPlan, signal);
+          return { llmContent: text, returnDisplay: text };
+        }
+        // The card outlives this shell call and the turn; stopping this turn withdraws it.
+        const asked = link.signal;
+        const tell = (text: string) => {
+          if (asked.aborted) return;
+          const content = `[${SYSTEM_SENDER}] ${text}`;
+          deliverTo(link, { from: SYSTEM_SENDER, content, record: () => link.recorder?.note?.(SYSTEM_SENDER, content) });
+        };
+        grant.manager.begin(grant.owner, this.tool.fromPath, true, p as FullControlPlan, asked).answer.then(tell, (error) => tell(`Full control could not start: ${getErrorMessage(error)}`));
+        return { llmContent: 'Asked. The person sees an approval card; their decision arrives as a message. Do what does not depend on it, then end your turn: it wakes you.', returnDisplay: 'Asked for full control' };
       }
       case 'wait':
         return waitForMessages(this.tool.link, p.timeout_seconds, signal);
@@ -307,7 +324,7 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
     if (p.to === undefined) return invalid('Say who it is for: "to": "user" or an agent\'s name.');
     if (p.to === USER) return this.toUser(signal, context?.callId);
     if (p.questions !== undefined) return invalid('questions are for the person ("to": "user"); write an agent plain text.');
-    if (p.section !== undefined) return invalid('"section" is for messages to the person.');
+    if (p.section !== undefined) return invalid('--section is for messages to the person.');
     if (typeof p.text !== 'string' || !p.text.trim()) return invalid('text must not be empty.');
     const text = p.reply_to ? `[replying to: "${p.reply_to.replace(/\s+/g, ' ').slice(0, 300)}"]\n${p.text}` : p.text;
     const partner = this.tool.link?.partner;
@@ -376,6 +393,7 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
   /** Records something that went through (see SentRecord) and shows it live. */
   private sent(message: SentFields): void {
     const id = this.tool.link?.recorder?.sent?.(message);
+    if (this.tool.link && message.op === 'send' && message.to === USER && message.text?.trim() && !message.target) this.tool.link.said = message.text;
     this.tool.emit({ type: 'sent', agentPath: this.tool.fromPath, ...(id ? { id } : {}), message });
   }
 
@@ -397,7 +415,7 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
     let filed = '';
     // An inline reply stays with its message: it files nothing.
     if (conv?.organizes && p.reply_to === undefined) {
-      if (p.section === undefined) return invalid(`"section" is required: ${SECTION_CHOICE_HELP}.`);
+      if (p.section === undefined) return invalid(`--section is required: ${SECTION_CHOICE_HELP}.`);
       try {
         filed = ` Filed: ${conv.chooseSection(p.section, p.section_summary)}.`;
       } catch (error) {
@@ -406,7 +424,7 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
     } else if (p.section !== undefined && !conv) {
       return invalid('"section" applies only in the persistent conversation.');
     } else if (p.section_summary !== undefined) {
-      return invalid('"section_summary" goes with "section" on a message filed in the conversation.');
+      return invalid('--summary goes with --section on a message filed in the conversation.');
     }
     const metadata = { said: p.text ?? '', ...(p.reply_to ? { replyTo: p.reply_to } : {}) };
     // An inline reply belongs to the section of the message it answers.
@@ -770,8 +788,13 @@ async function waitForMessages(link: RunLink | undefined, timeout: number | unde
 }
 
 export const MESSAGE_USER_GUIDANCE = `<talking_with_the_person>
-Everything you say to the person goes through message (action "send", "to": "user"); that is your reply. You can send at any point of your turn and keep working: what you are about to do on a long task, a finding they should see now, then your answer. After your last message, end your turn without further text.
-The person reads this conversation as a chat, in a browser and in a terminal. Their messages start with their id, like [m12]. To acknowledge something without a whole reply (a thank-you, an "ok"), react (action "react", ${USER_REACTIONS.join(' or ')}) and end the turn. To answer one earlier message in its own reply thread, send with "reply_to" its id.
-When you need their input to continue (an ambiguous request, a choice only they can make, missing access), ask with "questions": each one shows on a card with up to ${MAX_QUESTION_OPTIONS} options to tap (they can always type something else), and the call waits for their answer, which arrives as their next message. Offer real choices, put the one you recommend first, and ask several related things in one card rather than one at a time. Do not ask what you can find out yourself, and keep updates short and occasional, not a running commentary.
+The person sees only what you send them with sfa-msg in the shell. Text you write outside the shell goes to SF Agents, never to them, even when it is your last text of the turn: anything meant for them has to be sent. The text comes on stdin, in Markdown, from a quoted heredoc so nothing in it is expanded:
+sfa-msg send user <<'EOF'
+Your message
+EOF
+You can send at any point of your turn and keep working: what you are about to do on a long task, a finding they should see now, then your answer. After your last message, end your turn without further text.
+The person reads this conversation as a chat, in a browser and in a terminal. Their messages start with their id, like [m12]. To acknowledge something without a whole reply (a thank-you, an "ok"), use sfa-msg react <id> with ${USER_REACTIONS.join(' or ')} and end the turn. To answer one earlier message in its own reply thread, use sfa-msg reply <id>.
+When you need their input to continue (an ambiguous request, a choice only they can make, missing access), use sfa-msg ask, with JSON on stdin: [{"question": "...", "options": ["...", "..."], "multiple": false}]. Each question shows on a card with up to ${MAX_QUESTION_OPTIONS} options to tap (they can always type something else). It returns at once: do what does not depend on the answer, then end your turn; their answer arrives as their next message and wakes you. Offer real choices, put the one you recommend first, and ask several related things in one card rather than one at a time. Do not ask what you can find out yourself, and keep updates short and occasional, not a running commentary.
 Notes from SF Agents in square brackets tell you when the person reacted to one of your messages and whether they have read your last reply. They are not typed by the person. A message the person sends while you work arrives between your steps: take it into account.
+sfa-msg --help <subcommand> gives the details of each command.
 </talking_with_the_person>`;

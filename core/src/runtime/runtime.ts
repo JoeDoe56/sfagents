@@ -31,9 +31,7 @@ import {
   AGENT_MESSAGING_GUIDANCE,
   MESSAGE_USER_GUIDANCE,
   MessageTool,
-  messageAction,
   THREAD_MESSAGING_GUIDANCE,
-  USER,
   mailText,
   deliverTo,
   type AgentMessenger,
@@ -262,16 +260,11 @@ export function estimateRequestTokens(messages: readonly ChatMessage[], tools: r
 }
 
 /** Whether the agent's shell has `sfa-artifact` (it then gets the artifact guidance). */
-/** A message to another agent (these run in parallel). */
-function toAgent(call: ParsedToolCall): boolean {
-  return call.name === ToolNames.MESSAGE && messageAction(call.args) === 'send' && typeof call.args['to'] === 'string' && call.args['to'] !== USER;
-}
-
 /** What the system prompt explains, from the tools an agent has. */
 function features(tools: ReadonlyMap<string, AnyDeclarativeTool>): { artifacts: boolean; toUser: boolean; organizes: boolean } {
-  const message = tools.get(ToolNames.MESSAGE);
-  const m = message instanceof MessageTool ? message : undefined;
-  return { artifacts: hasArtifactCommand(tools), toUser: !!m?.canMessageUser, organizes: !!m?.conversationActions?.organizes };
+  const shell = tools.get(ToolNames.SHELL);
+  const messaging = shell instanceof ShellTool ? shell.messaging : { toUser: false, organizes: false };
+  return { artifacts: hasArtifactCommand(tools), ...messaging };
 }
 
 function hasArtifactCommand(tools: ReadonlyMap<string, AnyDeclarativeTool>): boolean {
@@ -297,11 +290,11 @@ export function buildSystemPrompt(node: AgentNode, toolNames: readonly string[],
   ];
   const partner = link?.partner?.id;
   const agents = [...new Set([...node.grants.keys(), ...(partner ? [partner] : [])])];
-  if (toolNames.includes(ToolNames.MESSAGE) && agents.length) env.push(`Agents you can message with ${ToolNames.MESSAGE}: ${agents.join(', ')}`);
+  if (toolNames.includes(ToolNames.SHELL) && agents.length) env.push(`Agents you can message with sfa-msg: ${agents.join(', ')}`);
   let guidance = features.organizes ? `\n\n${ORGANIZE_GUIDANCE}` : '';
-  if (toolNames.includes(ToolNames.MESSAGE) && node.grants.size > 0) guidance += `\n\n${AGENT_MESSAGING_GUIDANCE}`;
-  if (partner && toolNames.includes(ToolNames.MESSAGE)) guidance += `\n\n${THREAD_MESSAGING_GUIDANCE}`;
-  if (features.toUser && toolNames.includes(ToolNames.MESSAGE)) guidance += `\n\n${MESSAGE_USER_GUIDANCE}`;
+  if (toolNames.includes(ToolNames.SHELL) && node.grants.size > 0) guidance += `\n\n${AGENT_MESSAGING_GUIDANCE}`;
+  if (partner && toolNames.includes(ToolNames.SHELL)) guidance += `\n\n${THREAD_MESSAGING_GUIDANCE}`;
+  if (features.toUser && toolNames.includes(ToolNames.SHELL)) guidance += `\n\n${MESSAGE_USER_GUIDANCE}`;
   if (features.artifacts) guidance += `\n\n${ARTIFACT_GUIDANCE}`;
   return `${d.systemPrompt.trim()}\n\n<environment>\n${env.join('\n')}\n</environment>${guidance}${extra ? `\n\n${extra}` : ''}`;
 }
@@ -486,21 +479,18 @@ export class AgentRuntime implements AgentMessenger {
 
     // The agent replying to the person can talk with them mid-turn (and ask them questions).
     const toUser = role === 'main' && this.isPersonConversation(conversation);
-    // Every agent has message: talking with the person and agents, and (in the persistent conversation) searching and filing it.
+    // The handler behind sfa-msg: talking with the person and agents, and (in the persistent conversation) searching and filing it. Not a model tool.
     const messageTool = new MessageTool(this, node, this.tree.byId, agentPath, emit, conversation, link, toUser, conversation?.file ? conversationAccess(d, depth) : 'none', role === 'main' && agentPath.length === 1 ? { manager: this.fullControl, owner: link } : undefined);
-    tools.set(ToolNames.MESSAGE, messageTool);
-    // sfa-msg runs the same actions, with the same checks, from the shell.
     const partner = link?.partner;
     commands.msg = {
       run: (params, signal, callId, answer) => messageTool.validateBuildAndExecute(params as never, signal, callId || answer ? { callId: callId ?? '', ...(answer ? { answer } : {}) } : undefined),
       extras: this.msgExtras(node, conversation, role, link, ctx),
+      toUser: messageTool.canMessageUser,
+      organizes: !!messageTool.conversationActions?.organizes,
       ...(partner ? { answer: { to: partner.id, sent: () => void (partner.replied = true) } } : {}),
     };
     // Built last: its description lists the commands it has, sfa-msg included.
-    // Listed first, as before (shell, then message).
-    tools.delete(ToolNames.MESSAGE);
     tools.set(ToolNames.SHELL, new ShellTool(ctx));
-    tools.set(ToolNames.MESSAGE, messageTool);
     return tools;
   }
 
@@ -815,6 +805,7 @@ export class AgentRuntime implements AgentMessenger {
     const link: RunLink = params.link ?? { agent: node.id, mailbox: new Mailbox(), signal, children: new Map() };
     link.signal = children.signal;
     link.ended = false;
+    link.said = undefined;
     if (recorder) link.recorder = recorder;
     if (params.waitForPerson) link.waitForPerson = params.waitForPerson;
 
@@ -834,7 +825,8 @@ export class AgentRuntime implements AgentMessenger {
       let result: AgentRunResult = {
         agentId: node.id,
         status,
-        text: lastText,
+        // What the agent sent the person is the run's answer; its own text only when it sent nothing.
+        text: link.said ?? lastText,
         ...(error ? { error } : {}),
         turns,
         toolCalls: activity,
@@ -1104,25 +1096,13 @@ export class AgentRuntime implements AgentMessenger {
           }
           return finish(...stopReason());
         }
-        // Consecutive messages to other agents run in parallel; everything
-        // else runs one at a time, in order. Results are recorded in order.
-        const batch = [pending.shift()!];
-        if (toAgent(batch[0]!)) {
-          while (pending[0] && toAgent(pending[0])) batch.push(pending.shift()!);
-        }
-        const outcomes = await Promise.all(
-          batch.map((call) => executeToolCall(call, execContext, signal)),
-        );
-        batch.forEach((call, i) => {
-          const outcome = outcomes[i]!;
-          recordTurn((r) => r.toolResult(outcome.message, call.name, outcome.status, outcome.images));
-          messages.push(outcome.message);
-          if (outcome.images?.length) shown.push({ callId: call.id, images: outcome.images.map((i) => ({ label: i.label ?? 'image', mime: i.mime, data: i.data })) });
-          activity.push(outcome.activity);
-          // What the agent said to the person is the run's answer.
-          const said = outcome.metadata?.['said'];
-          if (outcome.status === 'ok' && typeof said === 'string' && said.trim() && !outcome.metadata?.['replyTo']) lastText = said;
-        });
+        // Calls run one at a time, in order.
+        const call = pending.shift()!;
+        const outcome = await executeToolCall(call, execContext, signal);
+        recordTurn((r) => r.toolResult(outcome.message, call.name, outcome.status, outcome.images));
+        messages.push(outcome.message);
+        if (outcome.images?.length) shown.push({ callId: call.id, images: outcome.images.map((i) => ({ label: i.label ?? 'image', mime: i.mime, data: i.data })) });
+        activity.push(outcome.activity);
       }
       if (shown.length) messages.push(toolImagesMessage(shown));
       if (warnings.length) {

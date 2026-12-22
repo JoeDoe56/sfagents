@@ -126,15 +126,20 @@ export class FullControlManager {
   /** Whether this run holds the lease now. */
   holds(owner: object): boolean { return this.active?.owner === owner && Date.now() < this.active.status.expires; }
   context(owner: object): string {
-    if (this.active?.owner !== owner) return 'Full control: inactive. Host shell and host UI require a message full_control request approved by the person.';
+    if (this.active?.owner !== owner) return 'Full control: inactive. Host shell and host UI require sfa-msg control request, approved by the person.';
     const seconds = Math.max(0, Math.ceil((this.active.status.expires - Date.now()) / 1000));
     return `Full control: ${Math.floor(seconds / 60)}m ${seconds % 60}s left. Always ask before sending, deleting, paying, publishing or entering a password.`;
   }
   require(owner: object): AbortSignal {
-    if (!this.active || this.active.owner !== owner || Date.now() >= this.active.status.expires) throw new Error('No full-control session for this run. Request one through message.');
+    if (!this.active || this.active.owner !== owner || Date.now() >= this.active.status.expires) throw new Error('No full-control session for this run. Request one with sfa-msg control request.');
     return this.active.controller.signal;
   }
+  /** Asks and waits for the person's decision. */
   async request(owner: object, agentPath: readonly string[], main: boolean, p: FullControlPlan, signal: AbortSignal): Promise<string> {
+    return this.begin(owner, agentPath, main, p, signal).answer;
+  }
+  /** Checks the request (throws at once when it is not valid) and shows the card; `answer` settles when the person decides. */
+  begin(owner: object, agentPath: readonly string[], main: boolean, p: FullControlPlan, signal: AbortSignal): { answer: Promise<string> } {
     if (!main || agentPath.length !== 1) throw new Error('Only the main agent chatting with the person can request full control.');
     if (!this.o.confirm) throw new Error('This front end cannot approve full control.');
     if (this.active || this.requesting) throw new Error('A full-control session is already active or awaiting approval.');
@@ -145,8 +150,9 @@ export class FullControlManager {
     const minutes = this.o.minutes();
     if (!Number.isFinite(minutes) || minutes < 1 || minutes > 120) throw new Error('Invalid full-control maximum.');
     this.requesting = true;
+    const ask = async (): Promise<string> => {
     try {
-      const answer = await this.o.confirm({ agentPath, toolName: 'full_control', details: { type: 'info', title: 'Allow Full Control?', prompt: `${p.reason}\n\n${p.plan}\n\nUp to ${minutes} minutes, until idle. Snapshot folders:\n${folders.join('\n')}\nCredentials, dependencies and symlinks are excluded from rollback. Actions in apps cannot be undone by file rollback.` } }, signal);
+      const answer = await this.o.confirm!({ agentPath, toolName: 'full_control', details: { type: 'info', title: 'Allow Full Control?', prompt: `${p.reason}\n\n${p.plan}\n\nUp to ${minutes} minutes, until idle. Snapshot folders:\n${folders.join('\n')}\nCredentials, dependencies and symlinks are excluded from rollback. Actions in apps cannot be undone by file rollback.` } }, signal);
       if (answer !== 'allow_once' || signal.aborted) return 'Full control denied. Only an explicit Allow Once grants one session.';
       const j = this.journal.start(agentPath[0]!, folders);
       const controller = new AbortController();
@@ -155,6 +161,8 @@ export class FullControlManager {
       this.active = { owner, status, controller, timer }; this.o.onChange?.(this.status());
       return `Full control allowed. ${this.context(owner)}`;
     } finally { this.requesting = false; }
+    };
+    return { answer: ask() };
   }
   async approveAction(owner: object, agent: string, question: string, signal: AbortSignal): Promise<boolean> {
     const lease = this.require(owner);

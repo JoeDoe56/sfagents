@@ -12,7 +12,6 @@
 
 import type { AnyDeclarativeTool, AnyToolInvocation, ToolImage, ToolResult } from '../tools/tools.js';
 import { ToolErrorType } from '../tools/tool-error.js';
-import { ToolNames } from '../tools/tool-names.js';
 import type { ParsedToolCall, ToolMessage } from '../providers/types.js';
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 import { PersistenceFailure } from './recorder.js';
@@ -73,7 +72,6 @@ function failure(callId: string, name: string, message: string, type: ToolErrorT
   return { callId, name, result: { llmContent: message, returnDisplay: message, error: { message, type } } };
 }
 
-const UNTIMED_TOOLS = new Set<string>([ToolNames.MESSAGE]);
 
 async function runWithTimeout(
   invocation: AnyToolInvocation,
@@ -108,7 +106,7 @@ async function runWithTimeout(
 /** Output too long for the model: the start and end, with the whole kept for message action "output". */
 export function shortenToolOutput(callId: string, text: string, max: number): string {
   if (text.length <= max) return text;
-  const note = saveFullOutput(callId, text) ? `\n[The whole output (${text.length} chars) is kept: message action "output" with call_id "${callId}" reads it by "page", or only the lines matching "grep".]` : '';
+  const note = saveFullOutput(callId, text) ? `\n[The whole output (${text.length} chars) is kept: sfa-msg output ${callId} reads it (--page <n>, or --grep <regex> for only the matching lines).]` : '';
   return truncateForModel(text, Math.max(1000, max - note.length)) + note;
 }
 
@@ -207,9 +205,7 @@ async function executeInner(
     if (signal.aborted) {
       return failure(call.id, call.name, 'Tool call cancelled before execution.', ToolErrorType.EXECUTION_CANCELLED);
     }
-    // Child agents have their own turn budget and timeout.
-    // Waiting for agents or the person has its own timeout.
-    const timeout = UNTIMED_TOOLS.has(call.name) ? undefined : ctx.toolTimeoutMs;
+    const timeout = ctx.toolTimeoutMs;
     ctx.beforeExecute?.(call.id, call.name);
     const result = await runWithTimeout(invocation, signal, timeout, call.id);
     return { callId: call.id, name: call.name, result };

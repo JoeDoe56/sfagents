@@ -115,7 +115,7 @@ import { runningVersion } from './version.js';
 import { ModelCatalog } from './model-catalog.js';
 import { Scheduler, ScheduleError, nextCronRun, parseCron, type ScheduleRow, WaitWatcher, describeWait, getJob, containerToHostPath, type WaitRow } from '@sfagents/core';
 import { AgentSettingsStore, EFFORT_LEVELS, ModelWindows, parseEffort } from './agent-settings.js';
-import { describeApproval, describeCall, displayArtifact, displayAttachment, displayItems, displaySections, replyRoots, type DisplayApproval, type DisplayQuestion, type DisplayItem } from './display.js';
+import { describeApproval, describeCall, displayArtifact, displayAttachment, displayItems, displaySections, eventSender, replyRoots, type DisplayApproval, type DisplayQuestion, type DisplayItem } from './display.js';
 import { switchNote, type SwitchSide } from './agent-switch.js';
 import { isEmoji, ReactionStore } from './reactions.js';
 import { LogBook } from './logs.js';
@@ -3600,9 +3600,9 @@ export class WebServer {
       case 'agent_message': {
         // Another agent's message reached the agent replying to the person.
         if (!root) return;
-        const text = event.text.replace(/^\[from [^\]]*\]\s*/, '');
+        const { system, text } = eventSender(event.text, event.from);
         const instance = Number(/^\[from [^,\]]*, thread (\d+)/.exec(event.text)?.[1] ?? 1);
-        const seg: LiveSegment = { kind: 'activity', id: `mail:${live.segments.length}`, text: `${event.from}: ${text.replace(/\s+/g, ' ').slice(0, 80)}`, status: 'ok', agent: event.from, thread: threadKey(event.agentPath[0]!, event.from, instance) };
+        const seg: LiveSegment = { kind: 'activity', id: `mail:${live.segments.length}`, text: `${event.from}: ${text.replace(/\s+/g, ' ').slice(0, 80)}`, status: 'ok', ...(system ? {} : { agent: event.from, thread: threadKey(event.agentPath[0]!, event.from, instance) }) };
         live.segments.push(seg);
         this.broadcastFor(chat, 'activity', { run: live.id, segment: seg });
         return;

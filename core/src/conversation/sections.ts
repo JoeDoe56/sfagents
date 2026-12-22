@@ -164,12 +164,12 @@ export function resolveMessageRefs(state: ConversationState, refs: readonly stri
 
 function checkRevision(state: ConversationState, expected: number | undefined, required: boolean): number {
   if (expected === undefined) {
-    if (required) throw new SectionOperationError(`expected_revision is required (current revision is ${state.structureRevision})`);
+    if (required) throw new SectionOperationError(`--revision is required (current revision is ${state.structureRevision})`);
     return state.structureRevision;
   }
   if (expected !== state.structureRevision) {
     throw new SectionOperationError(
-      `Stale edit: you based this on revision ${expected}, but the sections are now at revision ${state.structureRevision}. List the sections again (message action "sections") and retry against the current structure.`,
+      `Stale edit: you based this on revision ${expected}, but the sections are now at revision ${state.structureRevision}. List the sections again (sfa-msg sections list) and retry against the current structure.`,
     );
   }
   return expected;
@@ -416,7 +416,7 @@ export function formatSearchResult(query: string, r: SearchResult): string {
     ...lines,
     ...(r.page < r.pages ? [`… more on page ${r.page + 1}.`] : []),
     ...(r.truncatedScan ? ['(Scan limit reached; older messages were not searched. Narrow the search with a section.)'] : []),
-    'Use message action "sections" with op "fetch" to read a section in full.',
+    'Use sfa-msg sections fetch --section <id> to read a section in full.',
   ].join('\n');
 }
 

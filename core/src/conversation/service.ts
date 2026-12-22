@@ -766,12 +766,12 @@ export const STUB_MIN_CHARS = 1200;
  */
 export function stubToolResult(name: string, callId: string, content: string): string {
   const head = content.slice(0, 200).replace(/\s+/g, ' ').trim();
-  return `[Output of ${name} from an earlier reply, ${content.length} chars, left out here to save context. It began: "${head}…" The message tool with action "output" and call_id "${callId}" shows all of it.]`;
+  return `[Output of ${name} from an earlier reply, ${content.length} chars, left out here to save context. It began: "${head}…" sfa-msg output ${callId} shows all of it.]`;
 }
 
 /** Long call arguments from an earlier reply, as valid JSON. */
 function stubArguments(callId: string, args: string): string {
-  return JSON.stringify({ left_out: `${args.length} chars of arguments from an earlier reply; the message tool with action "output" and call_id "${callId}" shows them.` });
+  return JSON.stringify({ left_out: `${args.length} chars of arguments from an earlier reply; sfa-msg output ${callId} shows them.` });
 }
 
 /** A stored tool call and its result, by call id (newest run first). */

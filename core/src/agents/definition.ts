@@ -447,7 +447,7 @@ export function parseAgentDefinition(raw: unknown, file: string, agentName?: str
   if (raw['tools'] !== undefined) {
     const t = raw['tools'];
     if (isPlainObject(t) && (t['allow'] !== undefined || t['ask'] !== undefined)) {
-      c.fail(t['allow'] !== undefined ? 'tools.allow' : 'tools.ask', 'was removed: every agent has the shell and the message tool, and other agents go in "agents" ("N-name.json")');
+      c.fail(t['allow'] !== undefined ? 'tools.allow' : 'tools.ask', 'was removed: every agent has the shell, and other agents go in "agents" ("N-name.json")');
     }
     if (isPlainObject(t) && t['defer'] !== undefined) c.fail('tools.defer', 'was removed: MCP tools are no longer in the tool list, the agent reaches them with the sfa-mcp command');
     const tt = c.object(t, 'tools', ['mcpServers', 'autoApprove']);

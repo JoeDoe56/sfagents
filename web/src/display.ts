@@ -215,6 +215,14 @@ export function messageToUser(name: string, argsJson: string): { text?: string; 
   return { ...(text ? { text } : {}), ...(questions.length ? { questions } : {}) };
 }
 
+/** Who an event in an agent's context is from, and its text: another agent ("[from worker] ...") or SF Agents itself ("[SF Agents] ..."). */
+export function eventSender(content: string, fallback: string): { from: string; system: boolean; text: string } {
+  const system = /^\[SF Agents\]\s*/.exec(content);
+  if (system) return { from: 'SF Agents', system: true, text: content.slice(system[0].length) };
+  const agent = /^\[from ([^,\]]+)[^\]]*\]\s*/.exec(content);
+  return agent ? { from: agent[1]!, system: false, text: content.slice(agent[0].length) } : { from: fallback, system: false, text: content };
+}
+
 /** The thread a mid-run message from another agent came through: the one the receiving agent shares with it. */
 function agentThread(content: string, from: string, run: string, state: ConversationState): { thread?: string } {
   const to = state.runs.get(run)?.start?.agent;
@@ -322,8 +330,8 @@ export function displayItems(
       const m = record as MessageRecord;
       if (m.role === 'user' && m.event === 'agent') {
         // Another agent's message that reached the agent while it worked.
-        const text = m.content.replace(/^\[from [^\]]*\]\s*/, '');
-        items.push({ kind: 'activity', id: m.id, seq: m.seq, time: m.time, text: `${m.agent}: ${clip(text, 80)}`, status: 'ok', agent: m.agent, ...agentThread(m.content, m.agent, m.run, state) });
+        const { from, system, text } = eventSender(m.content, m.agent);
+        items.push({ kind: 'activity', id: m.id, seq: m.seq, time: m.time, text: `${from}: ${clip(text, 80)}`, status: 'ok', ...(system ? {} : { agent: from, ...agentThread(m.content, from, m.run, state) }) });
       } else if (m.role === 'user' && m.event) {
         // A note SF Agents wrote for the person (a reaction): the badge shows it.
       } else if (m.role === 'user' && m.run === options.hideRun && liveRunUser) {

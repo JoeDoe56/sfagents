@@ -467,7 +467,7 @@ export function shellDescription(ctx: ToolContext): string {
     network[level],
     `${patchGuidance(ctx.patchFormat ?? 'search-replace')} Writing a whole new file with cat > file is fine too.`,
   ];
-  if (ctx.fullControl) parts.push(`For work on the person’s computer itself, request a session with message action full_control (reason, plan, absolute folders for rollback). Once approved, target: "host" runs commands there with ${process.platform === 'win32' ? 'Windows PowerShell' : 'their login shell'}. The lease ends at idle or its time limit. Host file rollback covers only the named folders, excluding credentials and dependencies. Without an approved session, target "host" is refused.`);
+  if (ctx.fullControl) parts.push(`For work on the person’s computer itself, request a session with sfa-msg control request (JSON on stdin: reason, plan, absolute folders for rollback). Once approved, target: "host" runs commands there with ${process.platform === 'win32' ? 'Windows PowerShell' : 'their login shell'}. The lease ends at idle or its time limit. Host file rollback covers only the named folders, excluding credentials and dependencies. Without an approved session, target "host" is refused.`);
   if (cmds.git) {
     const g = cmds.git;
     const remote = level === 'git' || level === 'on';
@@ -491,13 +491,19 @@ export class ShellTool extends BaseDeclarativeTool<ShellToolParams, ToolResult> 
   /** SF Agents' commands this shell has (sfa-artifact, sfa-mcp). */
   readonly commandNames: readonly string[];
 
+  /** What sfa-msg can do in this run. */
+  get messaging(): { toUser: boolean; organizes: boolean } {
+    const msg = this.ctx.commands?.msg;
+    return { toUser: !!msg?.toUser, organizes: !!msg?.organizes };
+  }
+
   constructor(private readonly ctx: ToolContext) {
     super(ShellTool.Name, 'Shell', shellDescription(ctx),
       Kind.Execute,
       {
         type: 'object',
         properties: {
-          ...(ctx.fullControl ? { target: { type: 'string', enum: ['container', 'host'], description: 'Default container. Host requires an active full-control session approved through message; host commands cannot run in the background.' } } : {}),
+          ...(ctx.fullControl ? { target: { type: 'string', enum: ['container', 'host'], description: 'Default container. Host requires an active full-control session (sfa-msg control request); host commands cannot run in the background.' } } : {}),
           command: { type: 'string', description: 'Exact command to execute.' },
           description: { type: 'string', description: 'Brief description of the command for the user.' },
           directory: {

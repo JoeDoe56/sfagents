@@ -57,6 +57,9 @@ export interface MsgGrant {
   /** Runs one message action with the tool's own checks. `callId` is the shell call it came from; `answer` marks sfa-msg reply to an agent. Never throws. */
   run(params: MessageParams, signal: AbortSignal, callId?: string, answer?: boolean): Promise<ToolResult>;
   extras?: MsgExtras;
+  /** The agent replies to the person in this run, and whether it keeps the conversation's sections (for the prompt). */
+  toUser?: boolean;
+  organizes?: boolean;
   /** A thread run: the agent that wrote, which `sfa-msg reply` answers; `sent` is called once the answer went through. */
   answer?: { to: string; sent(): void };
 }
