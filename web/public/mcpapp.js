@@ -95,6 +95,8 @@ export function openMcpApp(a, { send }) {
     if (!m || m.jsonrpc !== '2.0' || typeof m.method !== 'string') return;
     if (m.id === undefined) {
       if (m.method === 'ui/notifications/initialized') {
+        ready = true;
+        tellSize();
         post({ method: 'ui/notifications/tool-input', params: { arguments: app.arguments } });
         post({ method: 'ui/notifications/tool-result', params: app.result });
       } else if (m.method === 'ui/notifications/request-teardown') ctx.close();
@@ -109,9 +111,16 @@ export function openMcpApp(a, { send }) {
     }
   }
 
-  const resized = new ResizeObserver(() => {
-    if (app) post({ method: 'ui/notifications/host-context-changed', params: { containerDimensions: { width: frame.clientWidth, height: frame.clientHeight } } });
-  });
+  /** The app hears its size once it has started, and once per change: not for every frame of the sheet's animation. */
+  let ready = false;
+  let sizeTimer = 0;
+  const tellSize = () => {
+    clearTimeout(sizeTimer);
+    sizeTimer = setTimeout(() => {
+      if (ready && !closed) post({ method: 'ui/notifications/host-context-changed', params: { containerDimensions: { width: frame.clientWidth, height: frame.clientHeight } } });
+    }, 150);
+  };
+  const resized = new ResizeObserver(tellSize);
 
   const target = document.createElement('p');
   target.className = 'ap-target';
@@ -131,6 +140,7 @@ export function openMcpApp(a, { send }) {
     },
     onClose: () => {
       closed = true;
+      clearTimeout(sizeTimer);
       resized.disconnect();
       window.removeEventListener('message', onMessage);
     },
