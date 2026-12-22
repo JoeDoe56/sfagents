@@ -98,7 +98,11 @@ export class AgentMemory {
 /** The "Memory" block for a request, or '' when there is nothing in memory. */
 export function memoryBlock(dataDir: string, agent: string): string {
   const { text } = new AgentMemory(dataDir, agent).show();
-  if (!text.trim()) return '';
   const near = Buffer.byteLength(text, 'utf8') > MEMORY_CAP_BYTES * 0.9 ? '\nMemory is near its size cap: condense it with sfa-msg memory write.' : '';
-  return `<memory>\nYour long-term memory (shared by every copy of you; lasting facts, preferences, conventions and lessons only).${near}\n${text.trimEnd()}\n</memory>`;
+  return [
+    '<memory>',
+    'Your long-term memory, shared by every copy of you and kept across conversations. Add to it with sfa-msg memory add when you learn something that will matter later: lasting facts, the person\'s preferences, project conventions, lessons from mistakes. Not the current task (that goes in the plan), and never secrets.' + near,
+    text.trimEnd() || '(empty so far)',
+    '</memory>',
+  ].join('\n');
 }
