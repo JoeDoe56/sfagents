@@ -445,6 +445,7 @@ function buildRecord(kind: string, meta: Record<string, unknown>, content: strin
         mode: str(meta, 'mode', false, p),
         text: str(meta, 'text', false, p),
         ...(Array.isArray(questions) ? { questions: questions as SentQuestion[] } : {}),
+        ...(meta['answer'] === true ? { answer: true } : {}),
         target: str(meta, 'target', false, p),
         ...(emoji === null || typeof emoji === 'string' ? { emoji } : {}),
       };

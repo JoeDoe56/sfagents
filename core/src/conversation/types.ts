@@ -243,6 +243,8 @@ export interface SentRecord extends RecordBase {
   questions?: SentQuestion[];
   /** An inline reply: the message it answers. A reaction: the message it is on. */
   target?: string;
+  /** In a thread between agents: this is the answer (sfa-msg reply), not a question or note on the way. */
+  answer?: boolean;
   /** A reaction: the emoji, or null when it was taken back. */
   emoji?: string | null;
 }

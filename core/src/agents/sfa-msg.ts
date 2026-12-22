@@ -54,8 +54,8 @@ export interface MsgExtras {
 
 /** What sfa-msg needs from the run: the agent's message tool. */
 export interface MsgGrant {
-  /** Runs one message action with the tool's own checks. `callId` is the shell call it came from. Never throws. */
-  run(params: MessageParams, signal: AbortSignal, callId?: string): Promise<ToolResult>;
+  /** Runs one message action with the tool's own checks. `callId` is the shell call it came from; `answer` marks sfa-msg reply to an agent. Never throws. */
+  run(params: MessageParams, signal: AbortSignal, callId?: string, answer?: boolean): Promise<ToolResult>;
   extras?: MsgExtras;
   /** A thread run: the agent that wrote, which `sfa-msg reply` answers; `sent` is called once the answer went through. */
   answer?: { to: string; sent(): void };
@@ -368,7 +368,7 @@ export async function runMsgCommand(grant: MsgGrant | undefined, args: readonly 
   if (args[0] === 'reply' && args.length === 1 && !answer) return { ok: false, error: 'No agent wrote to you here. To answer the person, use sfa-msg send user, or sfa-msg reply <message id> for an inline reply.' };
   const parsed = parseMsgCommand(answer ? ['send', answer.to] : args, o.stdin);
   if (!parsed.ok) return parsed;
-  const result = await grant.run(parsed.params, o.signal, o.callId);
+  const result = await grant.run(parsed.params, o.signal, o.callId, !!answer);
   if (answer && !result.error) answer.sent();
   return result.error ? { ok: false, error: result.llmContent || result.error.message } : { ok: true, text: result.llmContent };
 }

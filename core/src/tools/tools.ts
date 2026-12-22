@@ -35,6 +35,8 @@ export type PermissionDecision = 'allow' | 'ask' | 'deny';
 export interface ToolCallContext {
   /** The provider's tool call ID. */
   callId: string;
+  /** sfa-msg reply: the message is the answer to the agent that wrote. */
+  answer?: boolean;
 }
 
 /**

@@ -5,6 +5,7 @@
  * activity lines.
  */
 
+import { closingTextSent, threadWriter } from '@sfagents/core';
 import path from 'node:path';
 import { isUsageLimitText, ChatToolNames, chatEffectOf, chatEffects, chatMessage, threadKey, type ArtifactView, type AttachmentRef, type ConfirmationRequest, type ConversationState, type MessageRecord } from '@sfagents/core';
 
@@ -308,7 +309,10 @@ export function displayItems(
       if (chat.replies.has(`${m.id}:${c.id}`) || messageToUser(c.name, c.arguments)) spoke.add(m.run);
     }
   }
-  for (const s of state.sentById.values()) if (s.op === 'send' && s.to === 'user') spoke.add(s.run);
+  for (const s of state.sentById.values()) {
+    // In a thread between agents: a run that answered with sfa-msg reply, whose closing text was not sent.
+    if (s.op === 'send' && (s.to === 'user' || (options.thread && s.answer && !closingTextSent(state, s.run)))) spoke.add(s.run);
+  }
   // The run shown live: messages the person sent while it worked show among its live steps.
   let liveRunUser = false;
   let lastAgent: string | undefined;
@@ -362,7 +366,7 @@ export function displayItems(
     } else if (record.kind === 'sent') {
       // Something the agent said with sfa-msg. A reaction shows as its badge; the live run shows its own.
       if (record.op !== 'send' || record.run === options.hideRun) continue;
-      if (record.to === 'user') {
+      if (record.to === 'user' || (options.thread && record.to === threadWriter(state, record.run))) {
         const replyTo = roots.messages.get(record.id);
         if (record.text?.trim()) items.push({ kind: 'assistant', id: record.id, seq: record.seq, time: record.time, text: record.text, agent: record.agent, ...(replyTo ? { replyTo } : {}), replyable: chatMessage(state, record.id) !== undefined });
         if (record.questions?.length) {

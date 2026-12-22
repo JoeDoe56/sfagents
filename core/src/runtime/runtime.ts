@@ -492,7 +492,7 @@ export class AgentRuntime implements AgentMessenger {
     // sfa-msg runs the same actions, with the same checks, from the shell.
     const partner = link?.partner;
     commands.msg = {
-      run: (params, signal, callId) => messageTool.validateBuildAndExecute(params as never, signal, callId ? { callId } : undefined),
+      run: (params, signal, callId, answer) => messageTool.validateBuildAndExecute(params as never, signal, callId || answer ? { callId: callId ?? '', ...(answer ? { answer } : {}) } : undefined),
       extras: this.msgExtras(node, conversation, role, link, ctx),
       ...(partner ? { answer: { to: partner.id, sent: () => void (partner.replied = true) } } : {}),
     };

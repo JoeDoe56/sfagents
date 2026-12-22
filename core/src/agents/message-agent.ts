@@ -29,6 +29,7 @@ import { MAX_SECTION_SUMMARY_CHARS, SectionOperationError } from '../conversatio
 import { threadKey } from './threads.js';
 import { formatThreadSearch, searchThreads, type SearchThread } from '../conversation/search.js';
 import type { SentFields } from '../conversation/types.js';
+import { threadLog } from './threads.js';
 
 /** Upper bound on one message. */
 export const MAX_AGENT_MESSAGE_CHARS = 32_000;
@@ -310,7 +311,7 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
     if (typeof p.text !== 'string' || !p.text.trim()) return invalid('text must not be empty.');
     const text = p.reply_to ? `[replying to: "${p.reply_to.replace(/\s+/g, ' ').slice(0, 300)}"]\n${p.text}` : p.text;
     const partner = this.tool.link?.partner;
-    if (partner && p.to === partner.id) return this.toPartner(partner, text, signal, context?.callId);
+    if (partner && p.to === partner.id) return this.toPartner(partner, text, signal, context);
     const max = this.tool.from.grants.get(p.to);
     const to = this.tool.agents.get(p.to);
     if (!max || !to) {
@@ -518,7 +519,7 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
     if (!p.agent) return invalid('"agent" is required: the agent the thread is with.');
     if (p.agent !== partner && !this.tool.from.grants.has(p.agent)) return invalid(`You have no thread with "${p.agent}". Yours: ${this.tool.targets().filter((t) => t !== USER).join(', ') || 'none'}.`);
     const state = this.tool.messenger.readThread?.(threadKey(this.tool.from.id, p.agent, p.thread ?? 1));
-    const list = (state?.messages ?? []).filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim());
+    const list = state ? threadLog(state) : [];
     if (!list.length) return { llmContent: `Nothing in your thread with ${p.agent} yet.`, returnDisplay: 'Empty thread' };
     const limit = Math.max(1, Math.min(p.limit ?? 20, 100));
     const page = list.slice(-limit);
@@ -527,12 +528,12 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
   }
 
   /** To the agent this one is working for: it gets it at its next step. */
-  private async toPartner(partner: NonNullable<RunLink['partner']>, text: string, signal: AbortSignal, callId?: string): Promise<ToolResult> {
+  private async toPartner(partner: NonNullable<RunLink['partner']>, text: string, signal: AbortSignal, context?: ToolCallContext): Promise<ToolResult> {
     const link = this.tool.link!;
     const from = this.tool.from.id;
     const content = mailText(from, partner.instance, text);
     deliverTo(partner.link, { from, thread: partner.thread, content, record: () => partner.link.recorder?.note?.(from, content) });
-    this.sent({ op: 'send', to: partner.id, thread: partner.thread, text, ...(callId ? { callId } : {}) });
+    this.sent({ op: 'send', to: partner.id, thread: partner.thread, text, ...(context?.callId ? { callId: context.callId } : {}), ...(context?.answer ? { answer: true } : {}) });
     if (!this.params.wait) {
       return { llmContent: JSON.stringify({ agent: partner.id, status: 'delivered', note: `${partner.id} gets it at its next step; its answer arrives as a message. Keep working meanwhile.` }), returnDisplay: `${partner.id}: delivered` };
     }

@@ -259,6 +259,36 @@ export class ThreadService {
   }
 }
 
+/** The agent whose message started a run in a thread. */
+export function threadWriter(state: ConversationState, run: string): string | undefined {
+  return state.messages.find((m) => m.run === run && m.role === 'user' && !m.event)?.agent;
+}
+
+/**
+ * Whether a thread run's closing text went back to the agent that wrote. It
+ * does not when the run answered with sfa-msg reply, unless a follow-up came
+ * after that answer or the run did not finish normally.
+ */
+export function closingTextSent(state: ConversationState, run: string): boolean {
+  let answered = -1;
+  for (const s of state.sentById.values()) if (s.run === run && s.answer) answered = s.seq;
+  if (answered < 0) return true;
+  const end = state.runs.get(run)?.end;
+  if (end && end.status !== 'GOAL') return true;
+  return state.messages.some((m) => m.run === run && m.role === 'user' && !m.event && m.seq > answered);
+}
+
+/** What the two agents of a thread said to each other, oldest first. */
+export function threadLog(state: ConversationState): MessageRecord[] {
+  const messages = state.messages.filter((m) => m.content.trim() && (m.role === 'user' || (m.role === 'assistant' && closingTextSent(state, m.run))));
+  const said: MessageRecord[] = [];
+  for (const s of state.sentById.values()) {
+    const m = s.op === 'send' && s.to === threadWriter(state, s.run) ? state.sentAsMessage(s.id) : undefined;
+    if (m) said.push(m);
+  }
+  return [...messages, ...said].sort((a, b) => a.seq - b.seq);
+}
+
 /**
  * The thread as `agent` sees it: the other agent's messages and replies as
  * user messages, its own past turns (with their tool calls) as they were.
@@ -272,10 +302,22 @@ export function threadMessages(state: ConversationState, agent: string, target: 
   let current: ChatMessage[] | null = null;
   const replies = new Map<string, string>(); // run → final reply text (the other agent's runs)
   for (const m of state.messages) {
-    if (m.role === 'assistant' && m.content && runAgent(m) !== agent) replies.set(m.run, m.content);
+    if (m.role === 'assistant' && m.content && runAgent(m) !== agent && closingTextSent(state, m.run)) replies.set(m.run, m.content);
+  }
+  // What the other agent sent this one with sfa-msg: its answers, and questions or notes on the way.
+  const said = new Map<string, MessageRecord>();
+  for (const s of state.sentById.values()) {
+    const m = s.op === 'send' && s.to === agent && s.agent !== agent ? state.sentAsMessage(s.id) : undefined;
+    if (m) said.set(m.id, m);
   }
   const emittedReply = new Set<string>();
-  for (const m of state.messages) {
+  const all = said.size ? [...state.messages, ...said.values()].sort((a, b) => a.seq - b.seq) : state.messages;
+  for (const m of all) {
+    if (said.has(m.id)) {
+      if (!current) exchanges.push((current = []));
+      current.push({ role: 'user', content: m.content });
+      continue;
+    }
     if (m.role === 'user' && m.event === 'agent') {
       // A third agent's message that reached the replying agent mid-run: only that agent saw it.
       if (runAgent(m) !== agent) continue;
