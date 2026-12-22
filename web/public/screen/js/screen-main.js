@@ -66,12 +66,17 @@ function post(state, message) {
     }
 }
 
+/** Longest wait for a first picture: the page may be asking for something the sheet would hide. */
+const PICTURE_WAIT_MS = 10000;
+let pictureTimer = 0;
+
 /**
  * The app's own states (launching, streaming, host_list, app_list…) as the
  * sheet knows them. Sent a moment later, so that a relaunch (a codec fallback:
  * host_list, then launching at once) never shows the sheet a stream that ended.
  */
 function noteState(state) {
+    clearInterval(pictureTimer);
     pending = state;
     setTimeout(() => {
         if (pending === null) return;
@@ -83,6 +88,17 @@ function noteState(state) {
         else out = 'ended';
         if (out === 'launching') lastError = null;
         if (out === posted && out !== 'error') return;
+        if (out === 'streaming' && !MoonlightApp.streamView?._firstFrameRendered) {
+            // Launched, but nothing to see yet: the sheet uncovers the page with the first picture.
+            const since = Date.now();
+            pictureTimer = setInterval(() => {
+                if (!MoonlightApp.streamView?._firstFrameRendered && Date.now() - since < PICTURE_WAIT_MS) return;
+                clearInterval(pictureTimer);
+                posted = 'streaming';
+                post('streaming', null);
+            }, 50);
+            return;
+        }
         posted = out;
         post(out, out === 'error' ? lastError : null);
     }, 0);
