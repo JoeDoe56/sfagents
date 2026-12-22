@@ -68,13 +68,15 @@ export function claudeExecutable(): string {
 
 /** The SDK process's environment: no inherited Anthropic keys or other billing, our token only. */
 export function claudeEnv(configDir: string, token?: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CONFIG_DIR: configDir, DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' };
+  const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CONFIG_DIR: configDir, DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' };
   for (const key of Object.keys(env)) {
     if (
       key.startsWith('ANTHROPIC_') ||
       key.startsWith('CLAUDE_CODE_USE_') ||
       // Never inherit a switch that turns prompt caching off.
       key.startsWith('DISABLE_PROMPT_CACHING') ||
+      // Our own cache marker lasts 1h, and a 5m marker may not come before it.
+      key === 'FORCE_PROMPT_CACHING_5M' ||
       ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ACCESS_TOKEN', 'OPENROUTER_API_KEY'].includes(key)
     )
       delete env[key];
@@ -478,7 +480,11 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
       });
       servers = { sfagents: { type: 'sdk', name: 'sfagents', instance: server } };
     }
-    const blocks = prepared.blocks;
+    // A cache marker of our own on the last transcript block. Claude Code puts
+    // its marker on the environment note it appends after ours, which moves every
+    // request; for some models nothing then matches and the whole transcript is
+    // written again each turn. Same lifetime as Claude Code's own markers.
+    const blocks = prepared.blocks.map((b, i) => (i === prepared.blocks.length - 1 ? { ...b, cache_control: { type: 'ephemeral', ttl: '1h' } } : b));
     async function* prompt() {
       yield { type: 'user', session_id: '', message: { role: 'user', content: blocks }, parent_tool_use_id: null };
     }
