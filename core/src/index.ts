@@ -99,7 +99,7 @@ export type { ConversationStore, HeaderInfo, OpenReport, StoreIO } from './conve
 export { ConversationDatabase, SqliteConversationStore, globalMessageId, localMessageId, ftsQuery, VECTOR_DIMS } from './conversation/sqlite-store.js';
 export type { IndexHit } from './conversation/sqlite-store.js';
 export type { ScheduleRow } from './conversation/sqlite-store.js';
-export { PlanStore, PlanError, PlanRevisionError, parsePlan, showPlan, allowedBeforePlan, commandAllowedBeforePlan, CHECK_COMMAND } from './conversation/plans.js';
+export { PlanStore, PlanError, PlanRevisionError, parsePlan, planChanges, showPlan, allowedBeforePlan, commandAllowedBeforePlan, CHECK_COMMAND } from './conversation/plans.js';
 export { statusReport } from './conversation/status.js';
 export type { StatusReport, StatusStep, StatusInput, AgentStateKind } from './conversation/status.js';
 export type { Plan, PlanStep, PlanView, StepState } from './conversation/plans.js';

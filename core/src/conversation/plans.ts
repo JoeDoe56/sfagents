@@ -100,6 +100,14 @@ export function parsePlan(input: unknown): Plan {
   return { goal, steps };
 }
 
+/** What changed between two versions of a plan, as removed (-) and added (+) lines; '' when nothing did. */
+export function planChanges(before: Plan, after: Plan): string {
+  const lines = (plan: Plan) => showPlan({ thread: '', revision: 0, plan }).split('\n').filter((l) => !l.startsWith('Plan (revision'));
+  const a = lines(before);
+  const b = lines(after);
+  return [...a.filter((l) => !b.includes(l)).map((l) => `- ${l}`), ...b.filter((l) => !a.includes(l)).map((l) => `+ ${l}`)].join('\n');
+}
+
 /** The plan as text for the agent (sfa-msg plan show). */
 export function showPlan(view: PlanView): string {
   if (view.plan) {

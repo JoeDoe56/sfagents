@@ -189,6 +189,8 @@ export class ConversationDatabase {
   readonly vectors: boolean;
   /** Called after a message is written (the background indexer listens). */
   onMessage: (() => void) | undefined;
+  /** Called after a thread's plan changed (the pages show it live). */
+  onPlan: ((thread: string) => void) | undefined;
 
   private constructor(readonly file: string, db: Database, log?: (line: string) => void) {
     this.db = db;
@@ -387,6 +389,7 @@ export class ConversationDatabase {
         )
         .run(thread, rec.revision, rec.plan ?? null, rec.noneReason ?? null, rec.updated);
     });
+    this.onPlan?.(thread);
   }
 
   /** Plans a thread had before its current one, newest first. */

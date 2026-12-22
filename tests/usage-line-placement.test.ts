@@ -5,7 +5,7 @@ import path from 'node:path';
 import { baseAgent, makeTempDir, scriptedFactory, writeAgent } from './helpers.js';
 
 describe('usage line placement', () => {
-  test('on a live request the usage line rides on the newest message only, and is not in the stored history', async () => {
+  test('the usage line goes with each request as its note, and is not in the messages or the stored history', async () => {
     const dir = makeTempDir();
     writeAgent(dir, baseAgent('main'));
     const t = loadAgentTree(path.join(dir, 'agent.json'));
@@ -17,9 +17,9 @@ describe('usage line placement', () => {
     await session.run('first');
     await session.run('second');
     const requests = providers.get('main')!.requests;
-    const second = requests[requests.length - 1]!.messages as ChatMessage[];
-    assert.match(String(second[second.length - 1]!.content), /Plan usage: weekly window at 85%$/);
-    assert.equal(JSON.stringify(second).split('Plan usage').length - 1, 1);
+    const second = requests[requests.length - 1]!;
+    assert.match(second.request.note ?? '', /Plan usage: weekly window at 85%$/);
+    assert.ok(!JSON.stringify(second.messages).includes('Plan usage'), 'never in the messages the prompt cache keeps');
     assert.ok(!JSON.stringify(conv.state).includes('Plan usage'));
   });
 
@@ -50,7 +50,7 @@ describe('usage line placement', () => {
       await session.run('first');
       await session.run('second');
       const reqs = providers.get('main')!.requests;
-      const last = String((reqs.at(-1)!.messages as ChatMessage[]).at(-1)!.content);
+      const last = reqs.at(-1)!.request.note ?? '';
       if (dateNote) assert.match(last, /Now: \w+day, \d{1,2} \w+ \d{4}, \d{2}:\d{2} \(UTC[+-]\d{2}:\d{2}\) · Context 1k of 200k \(1%\)$/);
       else assert.doesNotMatch(last, /Now:/);
       assert.ok(!JSON.stringify(conv.state).includes('Now: '));

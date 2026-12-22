@@ -92,6 +92,9 @@ import {
   type WorkspaceInfo,
   parseMcpConfig,
   PlanStore,
+  PlanError,
+  PlanRevisionError,
+  planChanges,
   SqliteConversationStore,
   isUsageLimitText,
 } from '@sfagents/core';
@@ -692,6 +695,12 @@ export class WebServer {
     });
     this.chat = this.newChat(this.runtime.tree.root.id, options.conversation, this.runtime.createSession());
     this.chats.set(this.chat.agent, this.chat);
+    // A plan the agent (or the person) changed shows at once.
+    const planDb = options.conversation.database;
+    if (planDb)
+      planDb.onPlan = (thread) => {
+        for (const chat of this.chats.values()) if (chat.conversation.threadId === thread) this.broadcastFor(chat, 'plan', { plan: new PlanStore(planDb).view(thread) });
+      };
     // The usage line rides on each request of the root agent (per request only, never stored in its history).
     this.chat.session.usageNote = () => {
       const record = this.registry.find(this.agentInfo().account);
@@ -1201,6 +1210,8 @@ export class WebServer {
           throw error;
         }
       }
+      case 'PUT plan':
+        return sendJson(res, 200, { plan: this.editPlan((await readJson(req)) as { goal?: unknown; steps?: unknown; revision?: unknown }) });
       case 'GET state':
         return sendJson(res, 200, this.snapshot());
       case 'GET activity':
@@ -2211,6 +2222,26 @@ export class WebServer {
     const store = this.conversation.main;
     if (!db || !(store instanceof SqliteConversationStore)) return undefined;
     return new PlanStore(db).view(store.thread);
+  }
+
+  /** The person edited the shown thread's plan: saved against the revision they saw, and the agent hears what changed (it wakes if it sleeps). */
+  private editPlan(body: { goal?: unknown; steps?: unknown; revision?: unknown } | undefined) {
+    const db = this.options.conversation.database;
+    const before = this.planView();
+    if (!db || !before) throw new HttpError(409, 'This conversation keeps no plan.');
+    if (!before.plan) throw new HttpError(409, 'There is no plan to edit.');
+    if (typeof body?.revision !== 'number' || (body.goal !== undefined && typeof body.goal !== 'string')) throw new HttpError(400, 'Send the revision last read, with the goal and/or the steps.');
+    let after;
+    try {
+      after = new PlanStore(db).update(before.thread, { ...(body.goal !== undefined ? { goal: body.goal } : {}), ...(body.steps !== undefined ? { steps: body.steps } : {}) }, body.revision);
+    } catch (error) {
+      if (error instanceof PlanRevisionError) throw new HttpError(409, 'The plan changed while you were editing it. Open it again to see the newest version.');
+      if (error instanceof PlanError) throw new HttpError(400, error.message);
+      throw error;
+    }
+    const changes = planChanges(before.plan, after.plan!);
+    if (changes) this.deliver(this.chat, { id: `q${randomBytes(6).toString('hex')}`, time: new Date().toISOString(), text: `[SF Agents] The person edited your plan (now revision ${after.revision}). Follow the new version. What changed:\n${changes}`, attachments: [], event: 'agent' });
+    return after;
   }
 
   private snapshot() {
