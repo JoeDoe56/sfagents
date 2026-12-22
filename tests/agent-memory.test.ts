@@ -11,7 +11,7 @@ describe('agent memory', () => {
     const after = m.add('Prefers short replies.');
     assert.equal(after.revision, 1);
     assert.equal(after.text, 'Prefers short replies.\n');
-    assert.equal(memoryBlock(dir, 'other'), '');
+    assert.match(memoryBlock(dir, 'other'), /never secrets[\s\S]*\(empty so far\)/);
   });
 
   test('edit needs exactly one match', () => {
