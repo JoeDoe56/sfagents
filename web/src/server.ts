@@ -69,6 +69,10 @@ import {
   parseOrigin,
   chatEffects,
   forgetPrivateOutput,
+  checkAnswer,
+  questionFields,
+  type McpAnswer,
+  type McpQuestion,
   searchArtifacts,
   SectionOperationError,
   searchDate,
@@ -299,6 +303,8 @@ interface PendingInput {
 interface PendingApproval {
   display: DisplayApproval;
   resolve: (decision: ConfirmationDecision) => void;
+  /** An MCP server's question: what the person filled in (throws when it does not fit). */
+  submit?: (content: Record<string, unknown>) => void;
 }
 
 /** The agent and time filters of a log request; undefined when there are none. */
@@ -696,6 +702,7 @@ export class WebServer {
       approveAll: options.approveAll,
       providerFactory: this.providerFactory,
       confirm: (request, signal) => this.confirm(request, signal),
+      askPerson: (request, signal) => this.askPerson(request.agentPath, request.question, signal),
       ui: options.ui ?? new UiService(new StartLux({ log: (line) => this.log(`ui: ${line}`), prepareGpu: () => this.dictation.reserveUiGpu(5000), releaseGpu: () => this.dictation.reserveUiGpu(0) })),
       pullRequests: () => this.appSettings.get<boolean>('agents.pullRequests'),
       // The model reads the local date and time with its context and plan usage.
@@ -3735,8 +3742,61 @@ export class WebServer {
     });
   }
 
+  /** A question an MCP server asks during an agent's call: a card like an approval. */
+  private askPerson(agentPath: readonly string[], q: McpQuestion, signal: AbortSignal): Promise<McpAnswer> {
+    if (signal.aborted || this.closing) return Promise.resolve({ action: 'cancel' });
+    return new Promise((resolve) => {
+      const id = `p${randomBytes(6).toString('hex')}`;
+      const display: DisplayApproval = {
+        id,
+        agent: agentPath.join(' › '),
+        tool: 'mcp_question',
+        title: `${q.server} asks`,
+        detail: q.message,
+        question: { fields: questionFields(q), ...(q.mode === 'url' ? { url: q.url } : {}) },
+      };
+      const done = (answer: McpAnswer) => {
+        if (!this.approvals.delete(id)) return;
+        signal.removeEventListener('abort', onAbort);
+        this.broadcast('approval_done', { id, decision: answer.action === 'accept' ? 'allow_once' : 'deny' });
+        resolve(answer);
+      };
+      const onAbort = () => done({ action: 'cancel' });
+      this.approvals.set(id, {
+        display,
+        resolve: (decision) => {
+          if (decision === 'deny') return done({ action: this.closing ? 'cancel' : 'decline' });
+          if (q.mode === 'form') throw new HttpError(400, 'Fill in the form to answer.');
+          done({ action: 'accept' });
+        },
+        submit: (content) => {
+          let checked;
+          try {
+            checked = checkAnswer(q, content);
+          } catch (error) {
+            throw new HttpError(400, getErrorMessage(error));
+          }
+          done({ action: 'accept', ...(q.mode === 'form' ? { content: checked } : {}) });
+        },
+      });
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.broadcast('approval', { approval: display });
+    });
+  }
+
+  /** What the person filled in for an MCP server's question. */
+  answerQuestion(id: string, content: Record<string, unknown>): void {
+    const pending = this.approvals.get(id);
+    if (!pending?.submit) throw new HttpError(404, 'That question is no longer open.');
+    pending.submit(content);
+  }
+
   private async answerApproval(id: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const body = (await readJson(req)) as { decision?: unknown };
+    const body = (await readJson(req)) as { decision?: unknown; content?: unknown };
+    if (body.content && typeof body.content === 'object' && !Array.isArray(body.content)) {
+      this.answerQuestion(id, body.content as Record<string, unknown>);
+      return sendJson(res, 200, { ok: true });
+    }
     const decision = body.decision;
     if (decision !== 'allow_once' && decision !== 'allow_always' && decision !== 'deny') throw new HttpError(400, '"decision" must be allow_once, allow_always or deny.');
     this.answer(id, decision);

@@ -280,6 +280,8 @@ body:has(#gitRail:not([hidden])) .thread > .msg.in > .typing { margin-left: 12px
 }
 .approval button.primary { background: var(--send); color: #fff; }
 .approval.done { opacity: 0.6; }
+.approval .server-question { margin: 8px 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval .question-problem { margin: 0 0 8px; color: #ff6961; }
 .approval.done .actions { display: none; }
 
 /* Questions from the agent */

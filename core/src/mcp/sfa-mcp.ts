@@ -7,7 +7,7 @@
  */
 
 import type { ConfirmationHandler } from '../runtime/events.js';
-import type { McpManager } from './manager.js';
+import type { McpAsk, McpManager } from './manager.js';
 import { mcpApprovalKey, transformMcpResult } from './mcp-tool.js';
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 
@@ -85,7 +85,15 @@ export interface McpGrant {
    * Set when the agent can be woken: a call that needs approval returns at
    * once, runs when the person allows it, and its result is told to the agent.
    */
-  later?: { defer(server: string, tool: string, params: Record<string, unknown>): void };
+  later?: {
+    /** Withdraws what waits: the turn was stopped, or incognito ended. */
+    signal: AbortSignal;
+    defer(server: string, tool: string, params: Record<string, unknown>): void;
+    /** A running call whose result is told to the agent instead of returned. */
+    detach(server: string, tool: string, params: Record<string, unknown>, result: Promise<McpReply>): void;
+  };
+  /** Puts a question the server asks during a call to the person. */
+  ask?: McpAsk;
 }
 
 export type McpReply = { ok: true; text: string } | { ok: false; error: string };
@@ -193,7 +201,40 @@ async function call(grant: McpGrant, args: readonly string[], stdin: string | un
     // Not a success: a script must not take this text for the tool's result.
     return { ok: false, error: `Not run yet: ${server} ${tool} waits for the person's approval. Do not call it again; it runs when they allow it, and its result (or their refusal) arrives as a message. Do what does not depend on it, then end your turn: it wakes you.` };
   }
-  return runApprovedCall(grant, server, tool, params, signal);
+  const { later, ask } = grant;
+  if (!later || !ask) return runApprovedCall(grant, server, tool, params, signal);
+  // A question to the person may take longer than a shell call: from then on the call goes on by itself.
+  const control = new AbortController();
+  const stop = () => control.abort(signal.reason);
+  signal.addEventListener('abort', stop, { once: true });
+  if (signal.aborted) stop();
+  let asked!: () => void;
+  const question = new Promise<undefined>((resolve) => (asked = () => resolve(undefined)));
+  let detached = false;
+  const result: Promise<McpReply> = runApprovedCall(
+    {
+      ...grant,
+      ask: (q, s) => {
+        if (!detached) {
+          detached = true;
+          signal.removeEventListener('abort', stop);
+          const withdraw = () => control.abort(later.signal.reason);
+          later.signal.addEventListener('abort', withdraw, { once: true });
+          if (later.signal.aborted) withdraw();
+          later.detach(server, tool, params, result);
+          asked();
+        }
+        return ask(q, s);
+      },
+    },
+    server,
+    tool,
+    params,
+    control.signal,
+  );
+  const first = await Promise.race([result, question]);
+  signal.removeEventListener('abort', stop);
+  return first ?? { ok: false, error: `Not finished yet: ${server} asked the person something and waits for their answer. Do not call ${tool} again; its result arrives as a message. Do what does not depend on it, then end your turn: it wakes you.` };
 }
 
 /** Asks when the call needs approval, then runs it (`onAllowed` is called in between). */
@@ -205,7 +246,7 @@ export async function runApprovedCall(grant: McpGrant, server: string, tool: str
   }
   onAllowed?.();
   try {
-    const result = await grant.manager.callTool(server, tool, params, signal);
+    const result = await grant.manager.callTool(server, tool, params, signal, grant.ask);
     const text = transformMcpResult(tool, result);
     if (result.isError) return { ok: false, error: `${tool} reported an error: ${text}` };
     return { ok: true, text: text || '(empty result)' };

@@ -1,3 +1,5 @@
+import type { McpAnswer, McpQuestion } from '../mcp/manager.js';
+import type { McpReply } from '../mcp/sfa-mcp.js';
 import { inCurrentSection } from '../agents/threads.js';
 import { buildIndex } from '../conversation/context.js';
 import type { ConversationStore } from '../conversation/store.js';
@@ -138,6 +140,8 @@ export interface RuntimeOptions {
   /** Defaults to OpenRouter / OpenAI-compatible providers keyed from `env`. */
   providerFactory?: ProviderFactory;
   confirm?: ConfirmationHandler;
+  /** Shows a question an MCP server asks during an agent's call. Without it such questions are cancelled. */
+  askPerson?: (request: { agentPath: readonly string[]; question: McpQuestion }, signal: AbortSignal) => Promise<McpAnswer>;
   /** Approve every tool call that would otherwise ask (CLI --yes). */
   approveAll?: boolean;
   env?: NodeJS.ProcessEnv;
@@ -360,6 +364,7 @@ export class AgentRuntime implements AgentMessenger {
   mcp: McpManager;
   private readonly providerFactory: ProviderFactory;
   private readonly confirm?: ConfirmationHandler;
+  private readonly askPerson?: RuntimeOptions['askPerson'];
   private readonly approveAll: boolean;
   private readonly transcribe?: (wav: Buffer, signal: AbortSignal) => Promise<string>;
   private secretEnvNames: readonly string[];
@@ -415,6 +420,7 @@ export class AgentRuntime implements AgentMessenger {
     this.mcp = options.mcpManager ?? new McpManager(this.tree.mcp, { secretEnvNames: this.secretEnvNames, env, secrets: this.mcpSecrets });
     this.providerFactory = options.providerFactory ?? createDefaultProviderFactory(env);
     this.confirm = options.confirm;
+    this.askPerson = options.askPerson;
     this.approveAll = options.approveAll ?? false;
     this.transcribe = options.transcribe;
     this.conversation = options.conversation;
@@ -816,7 +822,9 @@ export class AgentRuntime implements AgentMessenger {
     const sessionApprovals = this.approvalsFor(node.id, conversation);
     const context = { agentPath, autoApprove: d.tools?.autoApprove ?? [], sessionApprovals, approveAll: this.approveAll, ...(this.confirm ? { confirm: this.confirm } : {}) };
     const isPrivate = this.isPrivate(conversation);
+    const askPerson = this.askPerson;
     const grant: McpGrant = {
+      ...(askPerson ? { ask: (question, signal) => askPerson({ agentPath, question }, signal) } : {}),
       manager: this.mcp,
       servers,
       approve: mcpApprover(servers, context),
@@ -826,13 +834,16 @@ export class AgentRuntime implements AgentMessenger {
       // The card outlives the shell call and the turn; stopping the turn or ending incognito withdraws it.
       const signal = isPrivate ? AbortSignal.any([link.signal, this.privateEnd(conversation).signal]) : link.signal;
       const thread = link.partner ? { partner: link.partner.id, key: link.partner.thread } : undefined;
+      const own = (server: string, tool: string, params: Record<string, unknown>): PendingMcpCall => ({ id: `c_${newRunId()}`, kind: 'mcp', agent: node.id, agentPath, server, tool, params, ...(thread ? { thread } : {}) });
+      const how = { signal, keep: !isPrivate, tell: (text: string) => this.tellAgent(node.id, link, this.shortenEvent(node, text, isPrivate), conversation) };
       grant.later = {
-        defer: (server, tool, params) =>
-          this.deferCall(grant, { id: `c_${newRunId()}`, kind: 'mcp', agent: node.id, agentPath, server, tool, params, ...(thread ? { thread } : {}) }, {
-            signal,
-            keep: !isPrivate,
-            tell: (text) => this.tellAgent(node.id, link, this.shortenEvent(node, text, isPrivate), conversation),
-          }),
+        signal,
+        defer: (server, tool, params) => this.deferCall(grant, own(server, tool, params), how),
+        detach: (server, tool, params, result) => {
+          const call: PendingMcpCall = { ...own(server, tool, params), running: true };
+          if (how.keep) this.conversation?.database?.putPendingCall(call.id, call);
+          this.tellLater(call, how, result, `${server} ${tool} finished. Its result:`);
+        },
       };
     }
     return grant;
@@ -853,11 +864,17 @@ export class AgentRuntime implements AgentMessenger {
   private deferCall(grant: McpGrant, call: PendingMcpCall, o: { signal: AbortSignal; keep: boolean; tell(text: string): void }): void {
     const db = o.keep ? this.conversation?.database : undefined;
     db?.putPendingCall(call.id, call);
-    runApprovedCall(grant, call.server, call.tool, call.params, o.signal, () => db?.putPendingCall(call.id, { ...call, running: true }))
+    const result = runApprovedCall(grant, call.server, call.tool, call.params, o.signal, () => db?.putPendingCall(call.id, { ...call, running: true }));
+    this.tellLater(call, o, result, `The person allowed ${call.server} ${call.tool}. Its result:`);
+  }
+
+  /** Tells the agent the result of a call that outlived its shell command, then forgets the stored call. */
+  private tellLater(call: PendingMcpCall, o: { signal: AbortSignal; keep: boolean; tell(text: string): void }, result: Promise<McpReply>, intro: string): void {
+    result
       .then((r) => {
         if (this.stopping) return;
-        if (!o.signal.aborted) o.tell(r.ok ? `The person allowed ${call.server} ${call.tool}. Its result:\n${r.text}` : r.error);
-        db?.deletePendingCall(call.id);
+        if (!o.signal.aborted) o.tell(r.ok ? `${intro}\n${r.text}` : r.error);
+        if (o.keep) this.conversation?.database?.deletePendingCall(call.id);
       })
       .catch((error) => this.log(`approval: ${call.server} ${call.tool} for ${call.agent}: ${getErrorMessage(error)}`));
   }
@@ -897,7 +914,7 @@ export class AgentRuntime implements AgentMessenger {
       }
       const what = `${call.server} ${call.tool}`;
       if (call.running) {
-        drop(`SF Agents stopped while ${what} was running (the person had allowed it), so its result is unknown: it may or may not have taken effect. Check before you call it again.`);
+        drop(`SF Agents stopped while ${what} was running, so its result is unknown: it may or may not have taken effect. Check before you call it again.`);
         continue;
       }
       const grant = await this.mcpGrant(node, call.agentPath, () => undefined);

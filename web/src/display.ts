@@ -5,6 +5,7 @@
  * activity lines.
  */
 
+import type { QuestionField } from '@sfagents/core';
 import { closingTextSent, threadWriter } from '@sfagents/core';
 import path from 'node:path';
 import { isUsageLimitText, ChatToolNames, chatEffectOf, chatEffects, chatMessage, threadKey, type ArtifactView, type AttachmentRef, type ConfirmationRequest, type ConversationState, type MessageRecord } from '@sfagents/core';
@@ -56,6 +57,8 @@ export interface DisplayApproval {
   tool: string;
   title: string;
   detail: string;
+  /** An MCP server's question: a form to fill in, or an address to open. */
+  question?: { fields: QuestionField[]; url?: string };
 }
 
 export function attachmentUrl(a: AttachmentRef): string {

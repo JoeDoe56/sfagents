@@ -15,6 +15,8 @@
  * (WebServer.request). Ctrl+↑ picks a message to reply to, react to, speak or copy.
  */
 
+import type { QuestionField } from '@sfagents/core';
+import { fieldDefault, fieldPrompt, parseField } from './server-question.js';
 import { parseLogFilter, type LogFilter } from './log-filter.js';
 import { agentOfLine } from '@sfagents/web';
 import readline from 'node:readline';
@@ -120,6 +122,7 @@ interface Approval {
   tool: string;
   title: string;
   detail: string;
+  question?: { fields: QuestionField[]; url?: string };
 }
 
 interface AgentInfo {
@@ -596,7 +599,8 @@ export class Tui {
     const pending = this.approvals.find((a) => !this.answered.has(a.id));
     if (pending && !this.text && !this.prompt && str && /^[yan]$/i.test(str)) {
       const decision = { y: 'allow_once', a: 'allow_always', n: 'deny' }[str.toLowerCase() as 'y' | 'a' | 'n'] as 'allow_once' | 'allow_always' | 'deny';
-      if (decision === 'allow_always' && ['full_control', 'host_action'].includes(pending.tool)) return;
+      if (decision === 'allow_always' && (pending.question || ['full_control', 'host_action'].includes(pending.tool))) return;
+      if (pending.question && decision !== 'deny') return this.answerServerQuestion(pending.id, pending.question);
       try {
         this.options.server.answer(pending.id, decision);
       } catch (error) {
@@ -818,6 +822,37 @@ export class Tui {
     this.text = initial;
     this.cursor = initial.length;
     this.schedule();
+  }
+
+  /** An MCP server's question: its fields one after the other, then sent. Esc leaves it open. */
+  private answerServerQuestion(id: string, question: NonNullable<Approval['question']>): void {
+    const content: Record<string, unknown> = {};
+    const problem = (error: unknown) => this.notice(error instanceof Error ? error.message : String(error), 'error');
+    const step = (i: number, typed?: string): void => {
+      const f = question.fields[i];
+      if (!f || question.url) {
+        try {
+          this.options.server.answerQuestion(id, content);
+        } catch (error) {
+          problem(error);
+        }
+        return;
+      }
+      this.ask(fieldPrompt(f), typed ?? fieldDefault(f), (text) => {
+        let next = i + 1;
+        try {
+          const value = parseField(f, text);
+          if (value !== undefined) content[f.name] = value;
+          else delete content[f.name];
+        } catch (error) {
+          problem(error);
+          next = i;
+        }
+        // After this prompt has closed.
+        setImmediate(() => step(next, next === i ? text : undefined));
+      });
+    };
+    step(0);
   }
 
   private endPrompt(): void {
@@ -1523,12 +1558,14 @@ export class Tui {
     }
     for (const a of this.approvals) {
       const decision = this.answered.get(a.id);
-      out.push('', color.yellow(color.bold(`  ? ${clean(a.agent)} wants to use ${clean(a.tool)}`)));
-      out.push(...indent(wrap(clean(a.title), w - 2), '    '));
+      out.push('', color.yellow(color.bold(a.question ? `  ? ${clean(a.title)} (during a call by ${clean(a.agent)})` : `  ? ${clean(a.agent)} wants to use ${clean(a.tool)}`)));
+      if (!a.question) out.push(...indent(wrap(clean(a.title), w - 2), '    '));
+      if (a.question?.url) out.push(...indent(wrap(clean(a.question.url), w - 2), '    '));
       if (a.detail) out.push(...indent(wrap(clean(a.detail), w - 2).slice(0, 12), '    ').map(color.dim));
       out.push(
         decision
           ? `    ${decision === 'deny' ? color.red('Denied') : color.green(decision === 'allow_always' ? 'Allowed always' : 'Allowed once')}`
+          : a.question ? `    ${color.bold('[y]')} ${a.question.url ? 'I will open it' : 'Answer'}   ${color.bold('[n]')} Decline`
           : ['full_control', 'host_action'].includes(a.tool) ? `    ${color.bold('[y]')} Allow once   ${color.bold('[n]')} Deny` : `    ${color.bold('[y]')} Allow once   ${color.bold('[a]')} Always allow   ${color.bold('[n]')} Deny`,
       );
     }

@@ -236,3 +236,5 @@ export { forgetPrivateOutput } from './runtime/full-output.js';
 export { useContextWindowDatabase } from './providers/context-windows.js';
 export { searchArtifacts, searchDate, SEARCH_KINDS } from './conversation/search.js';
 export { ownerOfToolResult } from './conversation/sections.js';
+export type { McpAnswer, McpAsk, McpQuestion } from './mcp/manager.js';
+export { checkAnswer, questionFields, type QuestionField } from './mcp/questions.js';

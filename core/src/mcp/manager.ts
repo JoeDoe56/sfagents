@@ -16,7 +16,7 @@
  * next use after a transport closes, and no automatic replay of tool calls.
  */
 
-import { Client, StreamableHTTPClientTransport, type Transport } from '@modelcontextprotocol/client';
+import { Client, isInputRequiredResult, StreamableHTTPClientTransport, type ElicitResult, type Transport } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import fs from 'node:fs';
 import type { SecretStore } from '../providers/secrets.js';
@@ -60,12 +60,43 @@ export interface McpCallResult {
   isError?: boolean;
 }
 
+/** Something a server asks the person while it handles a call (MCP elicitation): a form, or an address to open. */
+export type McpQuestion =
+  | { mode: 'form'; server: string; message: string; schema: { properties: Record<string, Record<string, unknown>>; required?: string[] } }
+  | { mode: 'url'; server: string; message: string; url: string };
+
+export interface McpAnswer {
+  action: 'accept' | 'decline' | 'cancel';
+  content?: Record<string, string | number | boolean | string[]>;
+}
+
+/** Puts a server's question to the person. */
+export type McpAsk = (question: McpQuestion, signal: AbortSignal) => Promise<McpAnswer>;
+
+/** Most times one call may come back for more input. */
+const MAX_INPUT_ROUNDS = 10;
+/** Pause before repeating a call whose round asked nothing (the server only wants it again). */
+const EMPTY_ROUND_MS = 250;
+
+function questionOf(server: string, params: Record<string, unknown>): McpQuestion {
+  const message = String(params['message'] ?? '');
+  if (params['mode'] === 'url') {
+    const url = String(params['url'] ?? '');
+    if (!/^https?:\/\//i.test(url)) throw new Error(`MCP server "${server}" asked to open an address that is not http(s)`);
+    return { mode: 'url', server, message, url };
+  }
+  const schema = (params['requestedSchema'] ?? {}) as { properties?: Record<string, Record<string, unknown>>; required?: string[] };
+  return { mode: 'form', server, message, schema: { properties: schema.properties ?? {}, ...(schema.required ? { required: schema.required } : {}) } };
+}
+
 interface Connection {
   client: Client;
   transport: Transport;
   tools: McpToolInfo[];
   closed: boolean;
   onClosed?: () => void;
+  /** Calls in progress that can put a question to the person. */
+  asking: Set<{ ask?: McpAsk; signal: AbortSignal }>;
 }
 
 export interface McpManagerOptions {
@@ -183,7 +214,15 @@ export class McpManager {
     if (!cfg) throw new Error(`Unknown MCP server "${name}"`);
     const timeoutMs = cfg.timeout ?? DEFAULT_MCP_CONNECT_TIMEOUT_MS;
     // "auto": server/discover first (2026-07-28), then the initialize handshake for older servers. The SDK's default only does the latter.
-    const client = new Client({ name: 'sfagents', version: '0.1.0' }, { capabilities: {}, versionNegotiation: { mode: 'auto' } });
+    const client = new Client({ name: 'sfagents', version: '0.1.0' }, { capabilities: { elicitation: { form: {}, url: {} } }, versionNegotiation: { mode: 'auto' } });
+    const asking: Connection['asking'] = new Set();
+    // Servers before 2026-07-28 ask without naming the call: answered only when a single call is running, so a
+    // question never reaches the wrong agent. Newer ones answer the call itself with the question (see withInput).
+    client.setRequestHandler('elicitation/create', async (request): Promise<ElicitResult> => {
+      const [only, ...others] = [...asking];
+      if (!only?.ask || others.length) return { action: 'cancel' };
+      return (await only.ask(questionOf(name, request.params as Record<string, unknown>), only.signal)) as ElicitResult;
+    });
     let transport: Transport | undefined;
     try {
       transport = await this.createTransport(name, cfg);
@@ -203,7 +242,7 @@ export class McpManager {
         }
         cursor = page.nextCursor;
       } while (cursor);
-      const connection: Connection = { client, transport, tools, closed: false };
+      const connection: Connection = { client, transport, tools, closed: false, asking };
       client.onclose = () => {
         connection.closed = true;
         // Next use reconnects; in-flight calls fail and are never replayed.
@@ -252,15 +291,44 @@ export class McpManager {
     tool: string,
     args: Record<string, unknown>,
     signal: AbortSignal,
+    ask?: McpAsk,
   ): Promise<McpCallResult> {
     const cfg = this.config.servers[server];
     const conn = await this.connection(server);
     if (conn.closed) throw new Error(`MCP server "${server}" connection is closed`);
-    const result = await conn.client.callTool({ name: tool, arguments: args }, {
-      signal,
-      timeout: cfg?.timeout ?? DEFAULT_MCP_REQUEST_TIMEOUT_MS,
-    });
+    const options = { signal, timeout: cfg?.timeout ?? DEFAULT_MCP_REQUEST_TIMEOUT_MS, allowInputRequired: true };
+    const result = await this.withInput(server, conn, ask, signal, (more) => conn.client.callTool({ name: tool, arguments: args, ...more } as never, options));
     return result as McpCallResult;
+  }
+
+  /**
+   * Sends a request, and again with the person's answers while the server
+   * replies that it needs input (2026-07-28). Only the server's own request
+   * for input repeats a call; failures are never retried.
+   */
+  private async withInput(server: string, conn: Connection, ask: McpAsk | undefined, signal: AbortSignal, send: (more: Record<string, unknown>) => Promise<unknown>): Promise<unknown> {
+    const entry = { ...(ask ? { ask } : {}), signal };
+    conn.asking.add(entry);
+    try {
+      let result = await send({});
+      for (let round = 0; isInputRequiredResult(result); round++) {
+        if (round >= MAX_INPUT_ROUNDS) throw new Error(`the server still asked for input after ${MAX_INPUT_ROUNDS} rounds`);
+        const { inputRequests, requestState } = result;
+        const inputResponses: Record<string, unknown> = {};
+        for (const [key, request] of Object.entries(inputRequests ?? {}) as Array<[string, { method: string; params?: unknown }]>) {
+          if (request.method !== 'elicitation/create') throw new Error(`the server asked for ${request.method}, which SF Agents does not support`);
+          inputResponses[key] = ask ? await ask(questionOf(server, (request.params ?? {}) as Record<string, unknown>), signal) : { action: 'cancel' };
+          signal.throwIfAborted();
+        }
+        const answered = Object.keys(inputResponses).length > 0;
+        if (!answered) await new Promise((resolve) => setTimeout(resolve, EMPTY_ROUND_MS));
+        signal.throwIfAborted();
+        result = await send({ ...(answered ? { inputResponses } : {}), ...(requestState !== undefined ? { requestState } : {}) });
+      }
+      return result;
+    } finally {
+      conn.asking.delete(entry);
+    }
   }
 
   private async live(server: string): Promise<{ client: Client; timeout: number }> {

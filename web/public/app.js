@@ -42,6 +42,7 @@ import { createChatDock } from './chatdock.js';
 import { createGitEdge } from './gitedge.js';
 import { createModes } from './modes.js';
 import { planBox } from './planbox.js';
+import { buildServerQuestion } from './serverquestion.js';
 import { planProgress } from './plansteps.js';
 import { openGitWindow } from './gitwindow.js';
 import { configure as configureUi, createSheet, createButton, installPress, lensFor } from './vendor/sfgl/src/ui/index.js';
@@ -1241,6 +1242,12 @@ function setSections(list) {
 // ------------------------------------------------------------------ approvals
 
 function buildApproval(a, decision) {
+  if (a.question) {
+    return buildServerQuestion(a, decision, {
+      submit: (content) => postJson(`/api/approvals/${encodeURIComponent(a.id)}`, { content }),
+      decline: () => answerApproval(a.id, 'deny'),
+    });
+  }
   const card = document.createElement('div');
   card.className = `approval${decision ? ' done' : ''}`;
   const h = document.createElement('h3');
