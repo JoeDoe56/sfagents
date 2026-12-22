@@ -366,6 +366,9 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(data);
 }
 
+/** How often an account's plan usage is read while an agent works with it. */
+const USAGE_REFRESH_MS = 3 * 60_000;
+
 /** About ten minutes of 16 kHz mono speech. */
 const MAX_AUDIO_BYTES = 20 * 1024 * 1024;
 
@@ -2320,6 +2323,25 @@ export class WebServer {
     }
   }
 
+  /** Reads the plan usage of an agent's account again when it is over a minute old. */
+  private async refreshUsage(agent: string): Promise<void> {
+    const record = this.usageRecordFor(agent);
+    const read = this.providerFactory.readPlanUsage;
+    if (!record || !read || (record.kind !== 'openai' && record.kind !== 'anthropic' && record.kind !== 'openrouter')) return;
+    const known = this.usage.get(record.id);
+    const last = this.usageRead.get(record.id);
+    if (last?.pending || (last && Date.now() - last.at < 15_000) || (known && Date.now() - known.updated < 60_000)) return;
+    const pending = read(record);
+    this.usageRead.set(record.id, { at: Date.now(), pending });
+    try {
+      await pending;
+    } catch (error) {
+      this.log(`usage: ${record.name} could not be read: ${getErrorMessage(error)}`);
+    } finally {
+      this.usageRead.set(record.id, { at: Date.now() });
+    }
+  }
+
   private async usageInfo(refresh: boolean): Promise<{ account: string; kind: string | null; supported: boolean; usage: PlanUsage | null; error?: string }> {
     const account = this.agentInfo().account;
     const record = this.registry.find(account);
@@ -2908,13 +2930,18 @@ export class WebServer {
   /** When the account the agent replies with is expected to be usable again (ms), when the provider said. */
   /** The 5-hour and weekly windows and key spend of the account an agent replies with now. */
   private planUsageFor(agent: string): PlanUsage | undefined {
+    const record = this.usageRecordFor(agent);
+    return record ? this.usage.get(record.id) : undefined;
+  }
+
+  /** The account an agent replies with now. */
+  private usageRecordFor(agent: string) {
     const node = this.runtime.tree.byId.get(agent);
     if (!node) return undefined;
     const choices = this.accountChoices(node);
     const picked = this.accounts.get(agent);
     const name = (choices.find((a) => a.name.toLowerCase() === picked?.toLowerCase()) ?? choices.at(0))?.name;
-    const record = name ? this.registry.find(name) : undefined;
-    return record ? this.usage.get(record.id) : undefined;
+    return name ? this.registry.find(name) : undefined;
   }
 
   private limitResetFor(agent: string): number | undefined {
@@ -3502,6 +3529,10 @@ export class WebServer {
     const id = `w${randomBytes(6).toString('hex')}`;
     const live: LiveRun = { id, since: Date.now(), controller: new AbortController(), segments: [], taken: [] };
     chat.live = live;
+    // The agent reads its usage with each request: fresh at each wake, and every few minutes while it works.
+    void this.refreshUsage(chat.agent);
+    const usageTimer = setInterval(() => void this.refreshUsage(chat.agent), USAGE_REFRESH_MS);
+    usageTimer.unref();
     const it = chat.session.send(p.text, {
       signal: live.controller.signal,
       attachments: p.attachments,
@@ -3551,6 +3582,7 @@ export class WebServer {
       } catch (error) {
         failure = error;
       }
+      clearInterval(usageTimer);
       chat.live = undefined;
       this.git.allDone();
       this.publishArtifacts();

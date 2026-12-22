@@ -143,6 +143,8 @@ function openDatabase(file: string): Database {
     );
     CREATE TABLE IF NOT EXISTS waits (id TEXT PRIMARY KEY, agent TEXT NOT NULL, thread TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, note TEXT NOT NULL, created INTEGER NOT NULL, fires_at INTEGER, baseline TEXT);
     CREATE TABLE IF NOT EXISTS agent_usage (agent TEXT NOT NULL, day TEXT NOT NULL, tokens INTEGER NOT NULL DEFAULT 0, self_wakes INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (agent, day));
+    CREATE TABLE IF NOT EXISTS run_usage (run TEXT PRIMARY KEY, agent TEXT NOT NULL, started INTEGER NOT NULL, tokens INTEGER NOT NULL, json TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS run_usage_agent ON run_usage(agent, started);
     CREATE TABLE IF NOT EXISTS plans (
       thread TEXT PRIMARY KEY,
       revision INTEGER NOT NULL,
@@ -394,6 +396,21 @@ export class ConversationDatabase {
     this.db
       .prepare('INSERT INTO agent_usage (agent, day, tokens, self_wakes) VALUES (?, ?, ?, ?) ON CONFLICT(agent, day) DO UPDATE SET tokens = tokens + excluded.tokens, self_wakes = self_wakes + excluded.self_wakes')
       .run(agent, day, tokens, selfWakes);
+  }
+
+  /** What a run (one wake) has used so far: its total for the budgets, and the provider's own figures. */
+  putRunUsage(run: string, agent: string, started: number, tokens: number, usage: object): void {
+    this.db
+      .prepare('INSERT INTO run_usage (run, agent, started, tokens, json) VALUES (?, ?, ?, ?, ?) ON CONFLICT(run) DO UPDATE SET tokens = excluded.tokens, json = excluded.json')
+      .run(run, agent, started, tokens, JSON.stringify(usage));
+  }
+
+  /** An agent's runs with what each used, newest first. */
+  runUsage(agent: string, limit = 50): Array<{ run: string; started: number; tokens: number; usage: Record<string, number> }> {
+    return this.db
+      .prepare('SELECT run, started, tokens, json FROM run_usage WHERE agent = ? ORDER BY started DESC LIMIT ?')
+      .all(agent, limit)
+      .map((r) => ({ run: String(r['run']), started: Number(r['started']), tokens: Number(r['tokens']), usage: JSON.parse(String(r['json'])) as Record<string, number> }));
   }
 
   /** Every stored schedule, or those of one agent (oldest first). */

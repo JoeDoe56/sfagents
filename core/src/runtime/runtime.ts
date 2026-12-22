@@ -1227,6 +1227,8 @@ export class AgentRuntime implements AgentMessenger {
     // Budgets (limits.tokensPerWake / tokensPerDay): counted per turn; at a limit the agent
     // is told once to wrap up and gets one more turn, then the run ends.
     const budgetDb = params.conversation?.database ?? this.conversation?.database;
+    // Incognito runs are not listed one by one.
+    const usageRun = this.isPrivate(params.conversation) ? undefined : (recorder?.runId ?? newRunId());
     const perWake = d.limits?.tokensPerWake;
     const perDay = d.limits?.tokensPerDay;
     let wrapUpSent = false;
@@ -1260,7 +1262,10 @@ export class AgentRuntime implements AgentMessenger {
     };
     const countBudget = (spent?: TokenUsage): string | undefined => {
       const t = budgetTokens(spent);
-      if (budgetDb && t > 0) budgetDb.addAgentUsage(node.id, budgetDay(), t);
+      if (budgetDb && t > 0) {
+        budgetDb.addAgentUsage(node.id, budgetDay(), t);
+        if (usageRun) budgetDb.putRunUsage(usageRun, node.id, started, budgetTokens(usage), usage);
+      }
       if (perWake !== undefined && budgetTokens(usage) >= perWake) return `this run used ${budgetTokens(usage)} of its ${perWake} tokens (limits.tokensPerWake)`;
       if (perDay !== undefined && budgetDb && budgetDb.agentUsage(node.id, budgetDay()).tokens >= perDay) return `today's ${perDay} tokens are used (limits.tokensPerDay; resets at midnight)`;
       return undefined;
