@@ -1729,7 +1729,7 @@ function listen() {
     render();
   });
   stream.addEventListener('threads', () => refreshTranscript());
-  for (const name of ['signin', 'providers', 'settings']) stream.addEventListener(name, (e) => settingsEvent(name, JSON.parse(e.data)));
+  for (const name of ['signin', 'providers', 'settings', 'mcp']) stream.addEventListener(name, (e) => settingsEvent(name, JSON.parse(e.data)));
   stream.addEventListener('terminals', () => terminalsChanged());
   // An agent's voice clip was transcribed (the agent editor shows the transcript).
   stream.addEventListener('agent-voice', (e) => window.dispatchEvent(new CustomEvent('sfa-agent-voice', { detail: JSON.parse(e.data) })));

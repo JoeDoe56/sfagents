@@ -606,6 +606,7 @@ export function openSettingsSheet(device) {
 
   const stop = listen((name, data) => {
     if (name === 'providers' || name === 'signin') loadProviders();
+    if (name === 'mcp') renderMcpServers(mcpBox, () => ctx.refresh());
     // Saved somewhere else (another page, or the terminal): show it here too, keeping this sheet's own edits.
     if (name === 'settings' && data?.settings && server) {
       server = { ...server, ...data };

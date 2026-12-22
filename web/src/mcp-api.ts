@@ -14,8 +14,10 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import {
   agentsUsingMcp,
+  forgetSignIn,
   getErrorMessage,
   McpManager,
+  McpSignIns,
   MCP_PRESETS,
   MCP_SERVER_NAME_PATTERN,
   networkAtLeast,
@@ -37,7 +39,11 @@ export interface McpApiOptions {
   file: string;
   tree: () => AgentTree;
   status: () => Promise<McpServerState[]>;
+  /** The connections in use now. */
+  manager: () => McpManager;
   secrets: SecretStore;
+  /** Tells the open pages that a server's state changed. */
+  changed: () => void;
   /** Loads the agent files and mcp.json again. */
   reload: () => void;
   log: (line: string) => void;
@@ -67,7 +73,11 @@ function keyringRefs(value: unknown): Set<string> {
 }
 
 export class McpApi {
-  constructor(private readonly options: McpApiOptions) {}
+  private readonly signIns: McpSignIns;
+
+  constructor(private readonly options: McpApiOptions) {
+    this.signIns = new McpSignIns(options.secrets);
+  }
 
   /** The servers with their state; for an agent, also its access and why a server is out of its reach. */
   async list(agent?: string | null) {
@@ -100,7 +110,8 @@ export class McpApi {
     return needed && !networkAtLeast(has, needed) ? `"${server}" needs network level "${needed}", but ${node.id} has "${has}".` : null;
   }
 
-  async handle(body: Json) {
+  /** `origin` is the address the person's browser uses, where a sign-in page returns to. */
+  async handle(body: Json, origin = '') {
     switch (body['action'] ?? 'save') {
       case 'test':
         return this.test(body);
@@ -110,8 +121,63 @@ export class McpApi {
         return this.remove(body);
       case 'grant':
         return this.grant(body);
+      case 'signin':
+        return this.signIn(body, origin);
+      case 'signout':
+        return this.signOut(body);
       default:
-        throw new ApiError(400, '"action" must be "test", "save", "remove" or "grant".');
+        throw new ApiError(400, '"action" must be "test", "save", "remove", "grant", "signin" or "signout".');
+    }
+  }
+
+  private async signIn(body: Json, origin: string) {
+    const name = String(body['name'] ?? '');
+    const from = new URL(origin);
+    // Sign-in servers accept a return address on https, or on the computer itself.
+    if (from.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(from.hostname)) {
+      throw new ApiError(409, 'Signing in needs SF Agents opened over https, or on the computer it runs on (http://127.0.0.1).');
+    }
+    let target: { url: string; headers?: Record<string, string> } | undefined;
+    try {
+      target = await this.options.manager().signInTarget(name);
+      return { url: await this.signIns.start(name, target, `${from.origin}/mcp/callback`) };
+    } catch (error) {
+      // The address may hold a key.
+      const text = getErrorMessage(error);
+      throw new ApiError(502, target ? text.split(target.url).join(`the address of "${name}"`) : text);
+    }
+  }
+
+  /** The sign-in page came back; returns the server's name. */
+  async finishSignIn(params: URLSearchParams): Promise<string> {
+    const name = await this.signIns.finish(params);
+    await this.options.manager().disconnect(name);
+    this.options.log(`web: signed in to MCP server "${name}"`);
+    this.options.changed();
+    return name;
+  }
+
+  private async signOut(body: Json) {
+    const name = String(body['name'] ?? '');
+    this.signIns.cancel(name);
+    try {
+      await forgetSignIn(this.options.secrets, name);
+    } catch (error) {
+      throw new ApiError(503, getErrorMessage(error));
+    }
+    await this.options.manager().disconnect(name);
+    this.options.log(`web: signed out of MCP server "${name}"`);
+    this.options.changed();
+    return { ok: true };
+  }
+
+  /** Deletes the sign-in of a server that is gone or has another address now. */
+  private async dropSignIn(name: string): Promise<void> {
+    this.signIns.cancel(name);
+    try {
+      await forgetSignIn(this.options.secrets, name);
+    } catch (error) {
+      this.options.log(`web: the sign-in for MCP server "${name}" was not deleted: ${getErrorMessage(error)}`);
     }
   }
 
@@ -170,13 +236,14 @@ export class McpApi {
       label: store.label,
       check: async () => undefined,
       get: async (key) => secrets.get(key.replace(/^mcp:/, '')) ?? store.get(key),
-      set: async () => undefined,
+      // A test may refresh the stored sign-in; the new tokens must be kept, as the old ones no longer work.
+      set: async (key, value) => (key.startsWith('mcp-oauth:') ? store.set(key, value) : undefined),
       delete: async () => undefined,
     };
     const manager = new McpManager(parseMcpConfig({ mcpServers: { [name]: server } }, this.options.file), { secrets: overlay });
     try {
-      const { status, transport, tools, error } = await manager.status(name);
-      return { ok: status === 'connected', transport, tools, ...(error ? { error } : {}) };
+      const { status, transport, tools, error, signIn } = await manager.status(name);
+      return { ok: status === 'connected', transport, tools, ...(error ? { error } : {}), ...(signIn ? { signIn } : {}) };
     } finally {
       await manager.dispose();
     }
@@ -210,6 +277,7 @@ export class McpApi {
     this.options.log(`web: saved MCP server "${name}"`);
     this.options.reload();
     await this.forgetUnused(name, before);
+    if (isObject(before) && before['httpUrl'] !== server['httpUrl']) await this.dropSignIn(name);
     return { ok: true };
   }
 
@@ -230,6 +298,7 @@ export class McpApi {
     this.options.log(`web: removed MCP server "${name}"${agents.length ? ` (also from ${agents.join(', ')})` : ''}`);
     this.options.reload();
     await this.forgetUnused(name, before);
+    await this.dropSignIn(name);
     return { ok: true, agents };
   }
 

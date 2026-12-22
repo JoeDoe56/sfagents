@@ -555,6 +555,13 @@ export class McpManager {
     }
   }
 
+  /** Closes a server's connection; its next use connects again. */
+  async disconnect(name: string): Promise<void> {
+    const pending = this.connections.get(name);
+    this.connections.delete(name);
+    await pending?.then((conn) => conn.client.close()).catch(() => undefined);
+  }
+
   async dispose(): Promise<void> {
     this.disposed = true;
     const pending = [...this.connections.values()];

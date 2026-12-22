@@ -45,7 +45,7 @@ export async function renderMcpServers(box, refresh) {
       icon: 'server.rack',
       iconTint: TINT,
       title: s.name,
-      subtitle: [STATE[s.status] ?? s.status, TRANSPORT[s.transport], s.error ?? tools].filter(Boolean).join(' · '),
+      subtitle: (s.signIn === 'needed' ? ['Sign-in needed', TRANSPORT[s.transport]] : [STATE[s.status] ?? s.status, TRANSPORT[s.transport], s.error ?? tools, s.signIn === 'done' ? 'Signed in' : null]).filter(Boolean).join(' · '),
       wrap: true,
       accessory: 'ellipsis',
       onTap: () =>
@@ -53,6 +53,10 @@ export async function renderMcpServers(box, refresh) {
           anchor: row.el,
           align: 'end',
           groups: [
+            [
+              ...(s.signIn ? [{ label: s.signIn === 'done' ? 'Sign In Again' : 'Sign In', symbol: 'key', action: () => signIn(s.name) }] : []),
+              ...(s.signIn === 'done' ? [{ label: 'Sign Out', action: () => signOut(s.name, reload) }] : []),
+            ],
             s.definition ? [{ label: 'Edit', symbol: 'pencil', action: () => openServer({ name: s.name, definition: s.definition, onSaved: reload }) }] : [],
             [{ label: 'Remove', symbol: 'trash', role: 'destructive', action: () => removeServer(s.name, s.agents, reload) }],
           ],
@@ -67,6 +71,29 @@ export async function renderMcpServers(box, refresh) {
   rows.push(createRow({ icon: 'plus.circle.fill', title: 'Add Server', tintTitle: true, onTap: () => openAddServer(data, reload) }));
   box.replaceChildren(section('MCP Servers', rows, 'Tools and data from other services. Attach a server to an agent in the agent sheet. Kept in mcp.json, which can also be edited by hand.'));
   refresh();
+}
+
+/** Opens a server's sign-in page; the list refreshes by itself when it is done. */
+async function signIn(name) {
+  let url;
+  try {
+    ({ url } = await postJson('/api/mcp', { action: 'signin', name }));
+  } catch (error) {
+    showError(error.message, "Couldn't start the sign-in");
+    return;
+  }
+  // Asked with the address known: browsers only open a page right after a tap, and the person sees where it goes.
+  if (await confirmDialog(`Sign in to “${name}”?`, `This opens ${new URL(url).host}. Come back here when you are done.`, 'Continue')) window.open(url, '_blank', 'noopener');
+}
+
+async function signOut(name, reload) {
+  if (!(await confirmDialog(`Sign out of “${name}”?`, 'Agents can’t use it until you sign in again.', 'Sign Out', true))) return;
+  try {
+    await postJson('/api/mcp', { action: 'signout', name });
+  } catch (error) {
+    showError(error.message, "Couldn't sign out");
+  }
+  reload();
 }
 
 async function removeServer(name, agents, reload) {
@@ -192,7 +219,8 @@ function openServer({ name, definition, isNew = false, onSaved }) {
       if (tested !== JSON.stringify(wanted)) {
         const result = await test();
         if (JSON.stringify(request()) !== JSON.stringify(wanted)) return false; // edited meanwhile
-        if (!result.ok && !(await confirmDialog("The server didn't connect", `${result.error ?? 'No reason was given.'}\n\nYou can save it and fix it later.`, 'Save Anyway'))) return false;
+        const [title, text, label] = result.signIn === 'needed' ? ['This server needs a sign-in', 'Save it, then tap it in the list and choose Sign In.', 'Save'] : ["The server didn't connect", `${result.error ?? 'No reason was given.'}\n\nYou can save it and fix it later.`, 'Save Anyway'];
+        if (!result.ok && !(await confirmDialog(title, text, label))) return false;
       }
       try {
         await postJson('/api/mcp', { action: 'save', isNew, ...wanted });

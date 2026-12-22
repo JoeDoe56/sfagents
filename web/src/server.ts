@@ -594,6 +594,8 @@ export class WebServer {
       file: this.mcpFile,
       tree: () => this.runtime.tree,
       status: () => this.runtime.mcp.statusAll(),
+      manager: () => this.runtime.mcp,
+      changed: () => this.broadcast('mcp', {}),
       secrets: this.registry.secrets,
       reload: () => this.reloadAgents(),
       log: (line) => this.log(line),
@@ -1210,9 +1212,31 @@ export class WebServer {
     return false;
   }
 
+  /** Where an MCP server's sign-in page returns to. */
+  private async mcpCallback(res: ServerResponse, url: URL): Promise<void> {
+    let ok = true;
+    try {
+      await this.mcpApi.finishSignIn(url.searchParams);
+    } catch (error) {
+      ok = false;
+      // Only logged: the text may come from the address.
+      this.log(`web: an MCP sign-in failed: ${getErrorMessage(error).slice(0, 500)}`);
+    }
+    const [title, text] = ok ? ['Signed in', 'You can close this page and go back to SF Agents.'] : ['Sign-in failed', 'Start it again in SF Agents: Settings → MCP Servers. The log says what went wrong.'];
+    res.writeHead(ok ? 200 : 400, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+    });
+    res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><style>:root{color-scheme:light dark}body{font:17px/1.4 system-ui,sans-serif;max-width:28em;margin:20vh auto;padding:0 24px;text-align:center}</style><h1>${title}</h1><p>${text}</p></html>`);
+  }
+
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!this.allowedHost(req)) throw new HttpError(421, 'Unexpected Host header.');
     const url = new URL(req.url ?? '/', 'http://localhost');
+    // Before the gate: a phone may finish the sign-in in a browser without our cookie. The one-time state protects it.
+    if (url.pathname === '/mcp/callback' && req.method === 'GET' && !this.apps.route(req)) return this.mcpCallback(res, url);
     if (!this.gate(req, res, url)) return;
     const app = this.apps.route(req);
     if (app) return this.apps.handle(req, res, app);
@@ -1486,8 +1510,8 @@ export class WebServer {
         this.checkFetchSite(req);
         return sendJson(res, 200, await this.mcpApi.list(url.searchParams.get('agent')));
       case 'POST mcp':
-        // Tests, saves or removes a server, or sets an agent's access to one.
-        return sendJson(res, 200, await this.mcpApi.handle(((await readJson(req)) ?? {}) as Record<string, unknown>));
+        // Tests, saves or removes a server, signs in to it or out, or sets an agent's access to one.
+        return sendJson(res, 200, await this.mcpApi.handle(((await readJson(req)) ?? {}) as Record<string, unknown>, this.browserOrigin(req).origin));
       case 'GET providers':
         this.checkFetchSite(req);
         return sendJson(res, 200, await this.providersApi.handle('GET', parts, {}));
