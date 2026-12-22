@@ -24,6 +24,7 @@ import { createFileManager } from './files.js';
 import { sheetOpen, openSheet } from './modalsheet.js';
 import { openAgentSheet, agentSheetOpen } from './agentsheet.js';
 import { openMcpApp } from './mcpapp.js';
+import { openRemoteStatus, stepLine } from './runstatus.js';
 import { openAgentTree } from './agenttree.js';
 import { openAgentEditor } from './agenteditor.js';
 import { openSettingsSheet, settingsEvent } from './settingssheet.js';
@@ -359,16 +360,7 @@ function openRunStatus(segments, from, run) {
       const drawSteps = () => {
         // After the run ends, its last steps stay.
         if (state.live && state.live.id === run) shown = state.live.segments.filter((seg) => seg.kind !== 'user' && seg.kind !== 'text');
-        steps.replaceChildren(...shown.map((seg) => {
-          const line = document.createElement('div');
-          line.className = `activity ${seg.status || ''}`;
-          line.textContent = seg.progress && seg.status === 'running' ? `${seg.text} · ${seg.progress}` : seg.text;
-          if (seg.id && !seg.hidden) {
-            line.classList.add('step');
-            line.addEventListener('click', () => openStep(seg.id, line));
-          }
-          return line;
-        }));
+        steps.replaceChildren(...shown.map((seg) => stepLine(seg, seg.id && !seg.hidden ? (line) => openStep(seg.id, line) : null)));
       };
       drawSteps();
       stepsChanged = () => {
@@ -381,7 +373,7 @@ function openRunStatus(segments, from, run) {
 }
 
 /** One step of the agent's: the command (or call) in full and its output, in a window over the chat. */
-function openStep(id, from) {
+function openStep(id, from, query = '') {
   openSheet({
     title: 'Step',
     from,
@@ -416,7 +408,7 @@ function openStep(id, from) {
         ctx.refresh();
       };
       const load = () =>
-        getJson(`/api/activity/${encodeURIComponent(id)}`)
+        getJson(`/api/activity/${encodeURIComponent(id)}${query ? `?${query}` : ''}`)
           .then((d) => {
             show(d);
             // A step still running: look again until it ends.
@@ -1978,6 +1970,7 @@ function showAgentTree() {
     current: state.agent?.id,
     onEditFile: (file) => fileManager.quickLookFile(file, { edit: true }).catch((error) => notice(error.message, 'error')),
     onEditAgent: (id) => openAgentEditor({ agent: id, onEditFile: (file) => fileManager.quickLookFile(file, { edit: true }).catch((error) => notice(error.message, 'error')) }),
+    onOpenStatus: (node, actions) => openRemoteStatus({ title: node.agent?.name ?? node.id, query: node.thread ? `thread=${encodeURIComponent(node.thread)}` : `agent=${encodeURIComponent(node.id)}`, actions, openStep }),
     // A thread another agent started: read-only, as a transcript.
     onOpenThread: (key) => openTranscript(key),
     onStopThread: (key) => postJson(`/api/threads/${encodeURIComponent(key)}/stop`, {}).catch((error) => notice(error.message, 'error')),

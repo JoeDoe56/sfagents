@@ -1319,7 +1319,11 @@ export class WebServer {
         return sendJson(res, 200, this.snapshot());
       case 'GET activity':
         // One step in the chat: the whole command (or call) and what it gave back.
-        return sendJson(res, 200, this.activityDetail(parts[1] ?? ''));
+        return sendJson(res, 200, this.activityDetail(parts[1] ?? '', this.watched(url.searchParams).state));
+      case 'GET run-status':
+        // What an agent (?agent=) or the agent working in a thread (?thread=) is doing, for the agent tree.
+        this.checkFetchSite(req);
+        return sendJson(res, 200, this.runStatus(url.searchParams));
       case 'GET messages': {
         const before = Number(url.searchParams.get('before'));
         return sendJson(res, 200, displayItems(this.conversation.state, { before: Number.isFinite(before) && before > 0 ? before : undefined, limit: 200 }));
@@ -1593,7 +1597,7 @@ export class WebServer {
         this.checkFetchSite(req);
         // In incognito: its own threads, never the saved ones.
         const threads = this.runtime.threadsOf(this.conversation);
-        if (!parts[1]) return sendJson(res, 200, { threads: threads.list(), messaged: this.messagedAgents() });
+        if (!parts[1]) return sendJson(res, 200, { threads: threads.list(), messaged: this.messagedAgents(), working: this.workingAgents() });
         const state = threads.read(parts[1]);
         if (!state) throw new HttpError(404, 'No such thread.');
         const info = threads.list().find((t) => t.key === parts[1]);
@@ -2221,6 +2225,50 @@ export class WebServer {
   }
 
   /** The agents the person has a conversation with (at least one message), the main agent first. */
+  /** Agents at work in their own conversation with the person. */
+  private workingAgents(): string[] {
+    return [...new Set([this.chat, ...this.chats.values()].filter((c) => c.live).map((c) => c.agent))];
+  }
+
+  /** The conversation a request asks about: a thread (?thread=), an agent's own (?agent=), or the open one. */
+  private watched(params: URLSearchParams): { state: ConversationService['state']; chat?: AgentChat; thread?: string } {
+    const thread = params.get('thread');
+    if (thread) {
+      const state = this.runtime.threadsOf(this.conversation).read(thread);
+      if (!state) throw new HttpError(404, 'No such thread.');
+      return { state, thread };
+    }
+    const agent = params.get('agent');
+    const chat = !agent || agent === this.chat.agent ? this.chat : this.chats.get(agent);
+    if (!chat) throw new HttpError(404, `${agent} has no conversation open.`);
+    return { state: chat.conversation.state, chat };
+  }
+
+  /** The plan and the steps of the current (or last) run, in the shape the status sheet shows. */
+  private runStatus(params: URLSearchParams) {
+    const { state, chat, thread } = this.watched(params);
+    const step = (s: { id: string; text: string; status?: string; progress?: string }) => ({
+      id: s.id,
+      text: s.text,
+      ...(s.status ? { status: s.status } : {}),
+      ...(s.progress ? { progress: s.progress } : {}),
+      open: s.id.includes(':') && !/^(mail|sent):/.test(s.id),
+    });
+    if (chat?.live) {
+      const segments = chat.live.segments as Array<{ kind: string; id: string; text: string; status?: string; progress?: string; hidden?: boolean }>;
+      return { running: true, plan: this.planOf(chat.conversation), steps: segments.filter((s) => s.kind === 'activity' && !s.hidden).map(step) };
+    }
+    const started = [...state.messages].reverse().find((m) => m.role === 'user' && !m.event)?.seq ?? 0;
+    const { items } = displayItems(state, { limit: 2000, ...(thread ? { thread: true } : {}) });
+    const steps = (items as Array<{ kind: string; id: string; seq: number; text?: string; status?: string }>)
+      .filter((i) => i.kind === 'activity' && i.seq >= started)
+      .map((i) => step({ ...i, text: i.text ?? '' }));
+    const db = this.options.conversation.database;
+    const plan = chat ? this.planOf(chat.conversation) : db && thread && !this.incognito ? new PlanStore(db).view(thread) : undefined;
+    const running = !!thread && this.runtime.threadsOf(this.conversation).list().some((t) => t.key === thread && t.busy);
+    return { running, plan, steps };
+  }
+
   private messagedAgents(): string[] {
     const db = this.options.conversation.database;
     const root = this.runtime.tree.root.id;
@@ -2391,8 +2439,12 @@ export class WebServer {
 
   /** The active thread's plan (goal, steps, revision), if the conversation is in the database. */
   private planView() {
+    return this.planOf(this.conversation);
+  }
+
+  private planOf(conversation: ConversationService) {
     const db = this.options.conversation.database;
-    const store = this.conversation.main;
+    const store = conversation.main;
     if (!db || !(store instanceof SqliteConversationStore)) return undefined;
     return new PlanStore(db).view(store.thread);
   }
@@ -3653,12 +3705,12 @@ export class WebServer {
    * the conversation holds, or "<agent path>:<call id>" for a step of the run
    * now (whose output may not be written yet).
    */
-  activityDetail(id: string): { id: string; tool: string; command?: string; args: Record<string, unknown>; output: string; status: string } {
+  activityDetail(id: string, state = this.conversation.state): { id: string; tool: string; command?: string; args: Record<string, unknown>; output: string; status: string } {
     const cut = id.lastIndexOf(':');
     if (cut <= 0) throw new HttpError(404, 'No such step.');
     const owner = id.slice(0, cut);
     const callId = id.slice(cut + 1);
-    const messages = this.conversation.state.messages;
+    const messages = state.messages;
     const parse = (json: string): Record<string, unknown> => {
       try {
         const v = JSON.parse(json) as unknown;

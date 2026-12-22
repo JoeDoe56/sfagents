@@ -10,9 +10,10 @@
  * @param {{id: string}[]} agents   every loaded agent
  * @param {{key: string, agents: [string, string], instance: number, busy?: boolean, writer?: string, parent?: string}[]} threads
  * @param {string[]} messaged       agents the person has a conversation with (main first)
+ * @param {string[]} [working]     agents at work in their own conversation with the person
  * @returns {{you: object[], others: object[]}}  nodes: {id, agent, thread?, instance?, busy, yours, children}
  */
-export function layoutThreads(agents, threads, messaged) {
+export function layoutThreads(agents, threads, messaged, working = []) {
   const byId = new Map(agents.map((a) => [a.id, a]));
   const used = new Set();
   // A thread's writer and the agent it wrote to.
@@ -33,7 +34,7 @@ export function layoutThreads(agents, threads, messaged) {
     .filter((id) => byId.has(id))
     .map((id) => {
       used.add(id);
-      return { id, agent: byId.get(id), busy: false, yours: true, children: childrenOf(id, null, []) };
+      return { id, agent: byId.get(id), busy: working.includes(id), yours: true, children: childrenOf(id, null, []) };
     });
   const others = agents.filter((a) => !used.has(a.id)).map((a) => ({ id: a.id, agent: a, busy: false, yours: false, unused: true, children: [] }));
   return { you, others };

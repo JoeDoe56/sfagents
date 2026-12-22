@@ -31,20 +31,35 @@ function hueOf(id) {
 
 /**
  * @param {{current?: string, onEditFile?: (file: string) => void, onEditAgent?: (id: string) => void, onUseAgent?: (id: string) => void,
- *   onOpenThread?: (key: string, actions: {agent: string, busy: boolean}) => void, onStopThread?: (key: string) => Promise<void>}} [o]
+ *   onOpenThread?: (key: string, actions: {agent: string, busy: boolean}) => void, onStopThread?: (key: string) => Promise<void>,
+ *   onOpenStatus?: (node: object, actions: object[]) => void}} [o]
  */
 export function openAgentTree(o = {}) {
   let agents = [];
   let threads = [];
   let messaged = [];
+  let working = [];
   let current = o.current ?? null;
   let root = null;
   let timer = 0;
   let lastSig = '';
 
+  /** What can be done with a running agent, listed under its status. */
+  function actionsFor(node) {
+    const a = node.agent;
+    return [
+      node.yours && a.id !== current && o.onUseAgent ? { label: 'Chat With This Agent', action: () => o.onUseAgent(a.id) } : null,
+      node.thread && o.onOpenThread ? { label: 'Show Thread', action: () => o.onOpenThread(node.thread) } : null,
+      o.onEditAgent ? { label: 'Agent Sheet', action: () => o.onEditAgent(a.id) } : null,
+      node.thread && o.onStopThread ? { label: 'Stop', destructive: true, action: () => o.onStopThread(node.thread).then(poll) } : null,
+    ].filter(Boolean);
+  }
+
   function menuFor(node, card) {
     const a = node.agent;
     if (!a) return;
+    // At work: what it is doing.
+    if (node.busy && o.onOpenStatus) return o.onOpenStatus(node, actionsFor(node));
     // Your own agent: switch the chat to it.
     if (node.yours) {
       if (a.id !== current && o.onUseAgent) return o.onUseAgent(a.id);
@@ -126,7 +141,7 @@ export function openAgentTree(o = {}) {
 
   function render(body) {
     body.replaceChildren();
-    const { you, others } = layoutThreads(agents, threads, messaged);
+    const { you, others } = layoutThreads(agents, threads, messaged, working);
     const ul = el('ul', 'tree-root');
     ul.append(branch({ id: 'you', agent: null, busy: false, children: you }, 'you'));
     body.append(ul);
@@ -137,10 +152,10 @@ export function openAgentTree(o = {}) {
       body.append(rest);
     }
     if (!agents.length) body.append(el('p', 'tree-note', 'No agents are loaded.'));
-    body.append(el('p', 'tree-note', 'A line is a thread: the agent above wrote to the one below. Tap your own agents to chat with them; agents another agent started can be watched or stopped.'));
+    body.append(el('p', 'tree-note', 'A line is a thread: the agent above wrote to the one below. Tap an agent at work to see what it is doing, and your other agents to chat with them; agents another agent started can be watched or stopped.'));
   }
 
-  const sigOf = () => JSON.stringify([threads.map((t) => [t.key, t.busy, t.parent]), messaged, current]);
+  const sigOf = () => JSON.stringify([threads.map((t) => [t.key, t.busy, t.parent]), messaged, working, current]);
 
   async function load(body) {
     try {
@@ -149,6 +164,7 @@ export function openAgentTree(o = {}) {
       current = o.current ?? all.current ?? current;
       threads = th.threads ?? [];
       messaged = th.messaged ?? (current ? [current] : []);
+      working = th.working ?? [];
       lastSig = sigOf();
       render(body);
     } catch (error) {
@@ -161,6 +177,7 @@ export function openAgentTree(o = {}) {
       const th = await getJson('/api/threads');
       threads = th.threads ?? [];
       messaged = th.messaged ?? messaged;
+      working = th.working ?? [];
       if (sigOf() !== lastSig && root) {
         lastSig = sigOf();
         render(root);
