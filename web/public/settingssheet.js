@@ -1,5 +1,5 @@
 /**
- * Settings: everything that isn't an agent or an MCP server. This device's
+ * Settings: everything that isn't an agent. The MCP servers (mcpsheet.js), this device's
  * look (glass quality, Return sends), the providers (OpenRouter keys,
  * ChatGPT and Claude sign-ins, custom endpoints), and the app settings kept
  * on the computer (the web server's port and address, push-to-talk's hotkey,
@@ -17,6 +17,7 @@ import { showMenu } from './menu.js';
 import { confirmDialog, promptDialog, showError, toast } from './dialogs.js';
 import { createRow, createSection, createButton } from './vendor/sfgl/src/ui/index.js';
 import { openSpeechSheet } from './speechsheet.js';
+import { renderMcpServers } from './mcpsheet.js';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -91,6 +92,7 @@ export function openSettingsSheet(device) {
   let server = null; // {settings: [...]}
   const draft = {}; // key → value
   let providersBox = null;
+  let mcpBox = null;
   let serverBox = null;
   let versionBox = null;
   let signInBox = null;
@@ -129,12 +131,14 @@ export function openSettingsSheet(device) {
       const marker = el('div');
       marker.dataset.mediumEnd = '';
       providersBox = el('div');
+      mcpBox = el('div');
       serverBox = el('div');
       signInBox = el('div');
       versionBox = el('p', 'st-version');
       body.append(
-        el('p', 'sf-section-note st-note', 'Agents are set up in the agent sheet: the gear edits the agent, and its menu makes a new one. MCP servers are in mcp.json.'),
+        el('p', 'sf-section-note st-note', 'Agents are set up in the agent sheet: the gear edits the agent, and its menu makes a new one.'),
         providersBox,
+        mcpBox,
         marker,
         deviceSection.el,
         signInBox,
@@ -175,37 +179,16 @@ export function openSettingsSheet(device) {
   // ---------------------------------------------------------------- providers
 
   async function loadProviders() {
+    // On their own: a server that is slow to connect must not hold up the providers.
+    renderMcpServers(mcpBox, () => ctx.refresh());
     try {
-      const [providers, mcp] = await Promise.all([getJson('/api/providers'), getJson('/api/mcp').catch(() => ({ servers: [] }))]);
-      renderProviders(providers, mcp.servers ?? []);
+      renderProviders(await getJson('/api/providers'));
     } catch (error) {
       providersBox.replaceChildren(section('Providers', [createRow({ title: error.message, wrap: true })]));
     }
   }
 
-  function mcpRows(servers) {
-    if (!servers.length) return [createRow({ title: 'No MCP servers', subtitle: 'Add them in mcp.json', wrap: true })];
-    return servers.map((s) => createRow({ title: s.name, subtitle: `${s.status} · ${s.tools.length} tools${s.error ? ` · ${s.error}` : ''}`, wrap: true }));
-  }
-
-  async function addBrightData() {
-    try {
-      await postJson('/api/mcp', {
-        name: 'brightdata',
-        server: {
-          httpUrl: 'https://mcp.brightdata.com/mcp?token=${keyring:web:brightdata}&tools=search_engine,search_engine_batch,web_fetch,scrape_batch',
-          description: 'Web search and page scraping through Bright Data',
-          network: 'on',
-        },
-      });
-      toast('Added Bright Data', { symbol: 'checkmark', timeout: 2200 });
-      loadProviders();
-    } catch (error) {
-      showError(error.message, "Couldn't add the MCP server");
-    }
-  }
-
-  function renderProviders(data, mcpServers = []) {
+  function renderProviders(data) {
     const rows = [];
     for (const p of data?.providers ?? []) {
       const row = providerRow(p.kind, {
@@ -250,7 +233,6 @@ export function openSettingsSheet(device) {
     providersBox.replaceChildren(
       section('Providers', rows, data ? note : ''),
       section('Web Access', [webRow], 'Agents at network level "on" search and fetch pages through the Bright Data MCP server (sfa-mcp). The key stays in the keyring and in SF Agents; agents never see it.'),
-      section('MCP Servers', [...mcpRows(mcpServers), createRow({ icon: 'plus.circle.fill', title: 'Add Bright Data', tintTitle: true, onTap: () => addBrightData() })], 'Servers from mcp.json, with their state and tool counts.'),
     );
     ctx.refresh();
   }
