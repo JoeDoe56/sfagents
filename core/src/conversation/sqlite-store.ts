@@ -122,6 +122,7 @@ function openDatabase(file: string): Database {
     CREATE TABLE IF NOT EXISTS reactions (thread TEXT NOT NULL REFERENCES threads(id), target TEXT NOT NULL, message TEXT NOT NULL REFERENCES messages(id), emoji TEXT NOT NULL, PRIMARY KEY (thread, target));
     CREATE TABLE IF NOT EXISTS read_state (thread TEXT PRIMARY KEY REFERENCES threads(id), message TEXT NOT NULL, time TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS approvals (agent TEXT NOT NULL, tool TEXT NOT NULL, created TEXT NOT NULL, PRIMARY KEY (agent, tool));
     CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, pid INTEGER NOT NULL, json TEXT NOT NULL, output TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS git_repos (name TEXT PRIMARY KEY, url TEXT NOT NULL, default_branch TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS git_tasks (repo TEXT NOT NULL REFERENCES git_repos(name), task TEXT NOT NULL, agent TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (repo, task));
@@ -542,6 +543,19 @@ export class ConversationDatabase {
   /** The highest job number stored ("job-12" is 12), 0 without any. */
   lastJobNumber(): number {
     return Number(this.db.prepare('SELECT MAX(CAST(SUBSTR(id, 5) AS INTEGER)) AS n FROM jobs').get()?.['n'] ?? 0);
+  }
+
+  /** Tools the person chose "Always Allow" for, per agent. */
+  approvals(agent: string): string[] {
+    return this.db.prepare('SELECT tool FROM approvals WHERE agent = ? ORDER BY rowid').all(agent).map((r) => String(r['tool']));
+  }
+
+  putApproval(agent: string, tool: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO approvals (agent, tool, created) VALUES (?, ?, ?)').run(agent, tool, new Date().toISOString());
+  }
+
+  deleteApproval(agent: string, tool: string): void {
+    this.db.prepare('DELETE FROM approvals WHERE agent = ? AND tool = ?').run(agent, tool);
   }
 
   /** Messages and events waiting for an agent, oldest first. They stay until the agent's conversation has them. */

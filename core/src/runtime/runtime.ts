@@ -1,4 +1,5 @@
 import { useJobDatabase } from '../tools/background-jobs.js';
+import type { ConversationDatabase } from '../conversation/sqlite-store.js';
 import { containerManager, CONTAINER_WORKSPACES } from '../container/containers.js';
 import type { MsgExtras } from '../agents/sfa-msg.js';
 import { UiService, ContainerUiAdapter, WindowsUiAdapter } from '../ui/ui.js';
@@ -299,6 +300,29 @@ You are "${node.id}", answering "${other}" in your persistent thread with it. It
 </thread>`;
 }
 
+/** An agent's "Always Allow" choices, kept in the database. */
+class SavedApprovals extends Set<string> {
+  private readonly db: ConversationDatabase;
+  private readonly agent: string;
+
+  constructor(db: ConversationDatabase, agent: string) {
+    super();
+    this.db = db;
+    this.agent = agent;
+    for (const tool of db.approvals(agent)) super.add(tool);
+  }
+
+  override add(tool: string): this {
+    if (!this.has(tool)) this.db.putApproval(this.agent, tool);
+    return super.add(tool);
+  }
+
+  override delete(tool: string): boolean {
+    this.db.deleteApproval(this.agent, tool);
+    return super.delete(tool);
+  }
+}
+
 export class AgentRuntime implements AgentMessenger {
   /** The project's agents; replaced by reload() when their files change. */
   tree: AgentTree;
@@ -411,6 +435,23 @@ export class AgentRuntime implements AgentMessenger {
   private readonly privateThreads = new Map<ConversationService, ThreadService>();
   private readonly privateStops = new WeakMap<ConversationService, Map<string, AbortController>>();
 
+  private readonly privateApprovals = new WeakMap<ConversationService, Map<string, Set<string>>>();
+
+  /** An agent's "Always Allow" choices. Ones made in incognito are forgotten with it; saved ones apply there too. */
+  approvalsFor(agent: string, conversation?: ConversationService): Set<string> {
+    let saved = this.sessionApprovals.get(agent);
+    if (!saved) {
+      const db = this.conversation?.database;
+      this.sessionApprovals.set(agent, (saved = db ? new SavedApprovals(db, agent) : new Set<string>()));
+    }
+    if (!this.isPrivate(conversation)) return saved;
+    let own = this.privateApprovals.get(conversation);
+    if (!own) this.privateApprovals.set(conversation, (own = new Map()));
+    let set = own.get(agent);
+    if (!set) own.set(agent, (set = new Set(saved)));
+    return set;
+  }
+
   private isPrivate(conversation: ConversationService | undefined): conversation is ConversationService {
     return !!conversation && !conversation.file && conversation !== this.conversation;
   }
@@ -460,7 +501,7 @@ export class AgentRuntime implements AgentMessenger {
     };
     if (!commands.artifact) delete commands.artifact;
     commands.view = { maxImages: d.limits?.viewImages ?? DEFAULT_VIEW_IMAGES, ...(this.transcribe ? { transcribe: this.transcribe } : {}) };
-    const mcp = await this.mcpGrant(node, agentPath, emit);
+    const mcp = await this.mcpGrant(node, agentPath, emit, conversation);
     if (mcp) commands.mcp = mcp;
     if (this.git) {
       const confirm = this.confirm;
@@ -693,7 +734,7 @@ export class AgentRuntime implements AgentMessenger {
    * granted. A server that does not start shows up in `sfa-mcp list` as
    * unavailable; a granted tool the server lacks is a warning.
    */
-  private async mcpGrant(node: AgentNode, agentPath: readonly string[], emit: (event: RuntimeEvent) => void): Promise<McpGrant | undefined> {
+  private async mcpGrant(node: AgentNode, agentPath: readonly string[], emit: (event: RuntimeEvent) => void, conversation?: ConversationService): Promise<McpGrant | undefined> {
     const d = node.definition;
     const servers = new Map<string, McpServerGrant>();
     for (const [server, grantedTools] of mcpGrants(d)) {
@@ -720,8 +761,7 @@ export class AgentRuntime implements AgentMessenger {
       }
     }
     if (!servers.size) return undefined;
-    const sessionApprovals = this.sessionApprovals.get(node.id) ?? new Set<string>();
-    this.sessionApprovals.set(node.id, sessionApprovals);
+    const sessionApprovals = this.approvalsFor(node.id, conversation);
     return {
       manager: this.mcp,
       servers,
@@ -943,8 +983,7 @@ export class AgentRuntime implements AgentMessenger {
     const systemPrompt = params.stableSystem ? params.stableSystem({ base: buildSystemPrompt(node, activeNames(), undefined, link, features(tools)), full: fullSystem }) : fullSystem;
     if (messages[0]?.role === 'system') messages[0] = { role: 'system', content: systemPrompt };
     else messages.unshift({ role: 'system', content: systemPrompt });
-    const approvals = this.sessionApprovals.get(node.id) ?? new Set<string>();
-    this.sessionApprovals.set(node.id, approvals);
+    const approvals = this.approvalsFor(node.id, params.conversation);
 
     try {
     const recordTurn = record;
