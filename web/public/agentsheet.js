@@ -533,7 +533,7 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
       parts.accountRow.el.hidden = true;
       parts.modelRow = createRow({ title: 'Model', value: '', accessory: 'menu', onTap: pickModel });
       parts.modelRow.el.hidden = true;
-      parts.mcpRow = createRow({ icon: 'server.rack', iconTint: '#30b0c7', title: 'MCP Servers', value: String((info?.mcpServers ?? []).length), accessory: 'chevron', onTap: showMcp });
+      parts.mcpRow = createRow({ icon: 'wrench.fill', iconTint: '#30b0c7', title: 'MCP Servers', value: String((info?.mcpServers ?? []).length), accessory: 'chevron', onTap: showMcp });
       parts.agentSection = createSection({ rows: [parts.agentRow, parts.accountRow, parts.modelRow, parts.mcpRow], note: info?.model ?? '' });
       const line = parts.agentSection.el;
       const workspacesRow = createRow({ icon: 'folder', iconTint: '#ff9f0a', title: 'Workspaces', accessory: 'chevron', onTap: () => openWorkspaces() });

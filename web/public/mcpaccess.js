@@ -115,9 +115,9 @@ export function openMcpAccess({ agent, onChanged }) {
       const state = s.status === 'connected' ? count : `Failed: ${s.error ?? s.status}`;
       const subtitle = [s.blocked ?? state, attached ? LABEL[all] : null].filter(Boolean).join(' · ');
       // Out of reach: the reason instead of a switch, unless it is attached and can be detached.
-      if (s.blocked && !attached) return createRow({ icon: 'server.rack', iconTint: '#8e8e93', title: s.name, subtitle, wrap: true });
+      if (s.blocked && !attached) return createRow({ icon: 'wrench.fill', iconTint: '#8e8e93', title: s.name, subtitle, wrap: true });
       const row = createRow({
-        icon: 'server.rack',
+        icon: 'wrench.fill',
         iconTint: '#30b0c7',
         title: s.name,
         subtitle,

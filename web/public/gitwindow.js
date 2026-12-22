@@ -219,7 +219,7 @@ export function openGitWindow(repo, from) {
               ? [
                   {
                     label: 'Remote Branches',
-                    symbol: 'network',
+                    symbol: 'globe',
                     disabled: !!why,
                     submenu: {
                       title: 'Remote Branches',

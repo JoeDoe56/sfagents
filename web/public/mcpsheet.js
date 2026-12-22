@@ -42,7 +42,7 @@ export async function renderMcpServers(box, refresh) {
   const rows = data.servers.map((s) => {
     const tools = `${s.tools.length} ${s.tools.length === 1 ? 'tool' : 'tools'}`;
     const row = createRow({
-      icon: 'server.rack',
+      icon: 'wrench.fill',
       iconTint: TINT,
       title: s.name,
       subtitle: (s.signIn === 'needed' ? ['Sign-in needed', TRANSPORT[s.transport]] : [STATE[s.status] ?? s.status, TRANSPORT[s.transport], s.error ?? tools, s.signIn === 'done' ? 'Signed in' : null]).filter(Boolean).join(' · '),
@@ -54,7 +54,7 @@ export async function renderMcpServers(box, refresh) {
           align: 'end',
           groups: [
             [
-              ...(s.signIn ? [{ label: s.signIn === 'done' ? 'Sign In Again' : 'Sign In', symbol: 'key', action: () => signIn(s.name) }] : []),
+              ...(s.signIn ? [{ label: s.signIn === 'done' ? 'Sign In Again' : 'Sign In', symbol: 'lock', action: () => signIn(s.name) }] : []),
               ...(s.signIn === 'done' ? [{ label: 'Sign Out', action: () => signOut(s.name, reload) }] : []),
             ],
             s.definition ? [{ label: 'Edit', symbol: 'pencil', action: () => openServer({ name: s.name, definition: s.definition, onSaved: reload }) }] : [],
@@ -65,7 +65,7 @@ export async function renderMcpServers(box, refresh) {
     return row;
   });
   for (const s of data.skipped) {
-    rows.push(createRow({ icon: 'server.rack', iconTint: '#8e8e93', title: s.server, subtitle: `Not usable: ${s.error}`, wrap: true }));
+    rows.push(createRow({ icon: 'wrench.fill', iconTint: '#8e8e93', title: s.server, subtitle: `Not usable: ${s.error}`, wrap: true }));
   }
   if (data.error) rows.push(createRow({ title: 'mcp.json has a problem', subtitle: data.error, wrap: true, destructive: true }));
   rows.push(createRow({ icon: 'plus.circle.fill', title: 'Add Server', tintTitle: true, onTap: () => openAddServer(data, reload) }));
@@ -134,7 +134,7 @@ function openAddServer(data, onSaved) {
           onTap: () => !have.has(p.id) && pick({ name: p.id, definition: { ...p.server, network: p.network } }),
         }),
       );
-      const custom = createRow({ icon: 'server.rack', iconTint: TINT, title: 'Custom', subtitle: 'A command on this computer, or an HTTP address.', wrap: true, accessory: 'chevron', onTap: () => pick({ name: '', definition: null }) });
+      const custom = createRow({ icon: 'wrench.fill', iconTint: TINT, title: 'Custom', subtitle: 'A command on this computer, or an HTTP address.', wrap: true, accessory: 'chevron', onTap: () => pick({ name: '', definition: null }) });
       sheet.body.append(section(null, [...presets, custom], 'Bright Data uses the key under Web Access: add that first.'));
     },
   });

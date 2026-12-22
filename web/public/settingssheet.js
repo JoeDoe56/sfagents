@@ -224,7 +224,7 @@ export function openSettingsSheet(device) {
               anchor: webRow.el,
               align: 'end',
               groups: [
-                [{ label: 'Replace Key', symbol: 'key', action: () => openWebKey(true) }],
+                [{ label: 'Replace Key', symbol: 'lock', action: () => openWebKey(true) }],
                 [{ label: 'Remove Key', symbol: 'trash', role: 'destructive', action: () => removeWebKey() }],
               ],
             })
