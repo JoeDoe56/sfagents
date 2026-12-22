@@ -335,11 +335,29 @@ export function parseMsgCommand(args: readonly string[], stdin?: string): Parsed
   }
 }
 
+/**
+ * Help for one subcommand: the usage lines that name it (`sfa-msg waits |
+ * sfa-msg unwait <id>` answers both), plus the section note for commands that
+ * write to the person. Unknown or missing subcommands get the full usage.
+ */
+export function msgHelp(sub: string | undefined): string {
+  if (!sub) return MSG_USAGE;
+  const lines = MSG_USAGE.split('\n');
+  const named = lines.filter((l) => new RegExp(`(^|\\| )\\s*sfa-msg ${sub.replace(/[^a-z-]/g, '')}(\\s|$)`).test(l.trimStart()) || l.includes(`sfa-msg ${sub} `) || l.trimEnd().endsWith(`sfa-msg ${sub}`));
+  if (!named.length) return MSG_USAGE;
+  const note = ['send', 'ask'].includes(sub) || sub === 'sections' ? lines.filter((l) => l.startsWith('Section choices')) : [];
+  return ['Usage (text and JSON come on stdin):', ...named, ...note].join('\n');
+}
+
 /** Runs one sfa-msg command line. */
 export async function runMsgCommand(grant: MsgGrant | undefined, args: readonly string[], o: { stdin?: string; signal: AbortSignal }): Promise<HostCommandReply> {
   if (!grant) return { ok: false, error: 'This agent has no sfa-msg here.' };
   if (!args.length) return { ok: false, error: MSG_USAGE };
-  if (args.includes('--help') || args.includes('-h')) return { ok: true, text: MSG_USAGE };
+  if (args.includes('--help') || args.includes('-h')) {
+    // `sfa-msg --help plan` or `sfa-msg plan --help`: that subcommand only.
+    const sub = args.find((a) => a !== '--help' && a !== '-h');
+    return { ok: true, text: msgHelp(sub) };
+  }
   if (args[0] === 'wait' && args.includes('--until')) return runExtra(grant.extras ?? {}, 'wait', args.slice(1), o.stdin ?? '', o.signal);
   if (EXTRA_OPS.has(args[0]!)) return runExtra(grant.extras ?? {}, args[0]!, args.slice(1), o.stdin ?? '', o.signal);
   const parsed = parseMsgCommand(args, o.stdin);

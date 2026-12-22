@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMsgCommand, runHostCommand, availableHostCommands, MSG_USAGE, type MsgGrant } from '@sfagents/core';
+import { parseMsgCommand, runHostCommand, availableHostCommands, MSG_USAGE, msgHelp, type MsgGrant } from '@sfagents/core';
 
 const ok = (args: string[], stdin?: string) => {
   const r = parseMsgCommand(args, stdin);
@@ -72,4 +72,17 @@ describe('sfa-msg', () => {
     assert.equal((await runHostCommand(['sfa-msg', 'wait'], {}, { signal })).ok, false, 'no grant, no command');
     assert.equal(seen.length, 2, 'parse errors never reach the tool');
   });
+});
+
+test('sfa-msg --help <subcommand> prints only that subcommand', async () => {
+  const signal = new AbortController().signal;
+  const grant: MsgGrant = { run: async () => ({ llmContent: '', returnDisplay: '' }) as never };
+  const plan = msgHelp('plan');
+  assert.match(plan, /sfa-msg plan show\|set\|update\|none/);
+  assert.doesNotMatch(plan, /sfa-msg send/);
+  assert.match(msgHelp('unwait'), /sfa-msg unwait <id>/);
+  assert.match(msgHelp('send'), /Section choices/);
+  assert.equal(msgHelp('bogus'), MSG_USAGE, 'unknown subcommands get the full usage');
+  assert.deepEqual(await runHostCommand(['sfa-msg', '--help', 'plan'], { msg: grant }, { signal }), { ok: true, text: plan });
+  assert.deepEqual(await runHostCommand(['sfa-msg', 'plan', '--help'], { msg: grant }, { signal }), { ok: true, text: plan });
 });
