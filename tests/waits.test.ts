@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
 import { AgentRuntime, ConversationDatabase, ConversationService, WaitWatcher, WaitError, parseUntil, loadAgentTree, runHostCommand, budgetDay, type MsgGrant, type WaitRow } from '@sfagents/core';
-import { baseAgent, makeTempDir, scriptedFactory, writeAgent } from './helpers.js';
+import { baseAgent, makeTempDir, scriptedFactory, writeAgent, msgCall } from './helpers.js';
 
 describe('wait --until: parsing', () => {
   const now = new Date('2026-12-21T10:00:00Z');
@@ -126,7 +126,7 @@ describe('waits in agent-to-agent threads', () => {
     const waits = new WaitWatcher({ database: db, now: () => now, checks: { jobEnded: () => undefined, fileStamp: () => 'x', replyCount: () => 0 }, onFire: (w) => fired.push(w) });
     const { factory } = scriptedFactory((req, _n, agent) => {
       const last = String((req.messages.at(-1) as { content?: unknown }).content ?? '');
-      if (agent === 'main') return req.messages.at(-1)?.role === 'tool' ? { text: 'started' } : { toolCalls: [{ name: 'message', args: { to: 'worker', text: 'check later' } }] };
+      if (agent === 'main') return req.messages.at(-1)?.role === 'tool' ? { text: 'started' } : { toolCalls: [msgCall({ to: 'worker', text: 'check later' })] };
       if (/\[wait w_/.test(last)) return { text: 'checked after the wait' };
       return req.messages.at(-1)?.role === 'tool' ? { text: 'will check later' } : { toolCalls: [{ name: 'shell', args: { command: 'sfa-msg wait --until +10m --note again' } }] };
     });

@@ -19,7 +19,7 @@ import {
   type RuntimeEvent,
   type FunctionDeclaration,
 } from '@sfagents/core';
-import { baseAgent, lastToolContent, makeTempDir, runCli, scriptedFactory, writeJson, type Script, writeAgent } from './helpers.js';
+import { baseAgent, lastToolContent, makeTempDir, runCli, scriptedFactory, writeJson, type Script, writeAgent, msgCall } from './helpers.js';
 
 function project(agent: Record<string, unknown> = {}, files: Record<string, unknown> = {}) {
   const dir = makeTempDir();
@@ -173,7 +173,7 @@ describe('sections: operations', () => {
 });
 
 describe('sections: the message tool', () => {
-  const send = (text: string, section: string, summary?: string) => ({ name: 'message', args: { action: 'send', to: 'user', text, section, ...(summary ? { section_summary: summary } : {}) } });
+  const send = (text: string, section: string, summary?: string) => (msgCall({ action: 'send', to: 'user', text, section, ...(summary ? { section_summary: summary } : {}) }));
 
   test('the root files each message it sends under a section; later messages follow the current one; search and fetch find history', async () => {
     const dir = project();
@@ -188,8 +188,8 @@ describe('sections: the message tool', () => {
         if (last.role === 'user') return { toolCalls: [send('Bread, then.', 'new: Baking')] };
       }
       if (last.role === 'tool' && lastToolContent(req)!.includes('Write the summary of section s1')) return { toolCalls: [send('Bread, then.', 'new: Baking', 'Uploader: retry limit 5, with jitter. Open: nothing.')] };
-      if (said('What retry limit')) return { toolCalls: [{ name: 'message', args: { action: 'search', query: 'retry limit' } }] };
-      if (last.role === 'tool' && lastToolContent(req)!.includes('match')) return { toolCalls: [{ name: 'message', args: { action: 'sections', op: 'fetch', section: 's1' } }] };
+      if (said('What retry limit')) return { toolCalls: [msgCall({ action: 'search', query: 'retry limit' })] };
+      if (last.role === 'tool' && lastToolContent(req)!.includes('match')) return { toolCalls: [msgCall({ action: 'sections', op: 'fetch', section: 's1' })] };
       if (last.role === 'tool' && lastToolContent(req)!.includes('[s1] Uploader')) return { toolCalls: [send(`From history: ${/retry limit is (\d+)/.exec(lastToolContent(req)!)?.[1]}`, 's1')] };
       return {};
     };
@@ -230,7 +230,7 @@ describe('sections: the message tool', () => {
     const dir = project();
     const { tree, conversation } = open(dir);
     const script: Script = (req, n) => {
-      if (n === 0) return { toolCalls: [{ name: 'message', args: { action: 'send', to: 'user', text: 'Hi' } }, { name: 'message', args: { action: 'send', to: 'user', text: 'Hi', section: 's9' } }] };
+      if (n === 0) return { toolCalls: [msgCall({ action: 'send', to: 'user', text: 'Hi' }), msgCall({ action: 'send', to: 'user', text: 'Hi', section: 's9' })] };
       if (n === 1) return { text: (req.messages.filter((m) => m.role === 'tool') as Array<{ content: string }>).map((m) => m.content).join(' | ') };
       return { text: 'Plain.' };
     };
@@ -255,8 +255,8 @@ describe('sections: the message tool', () => {
     addSection(conversation.main, { title: 'Retries', messages: [ids[0]!, ids[1]!] });
     addSection(conversation.main, { title: 'Upload size', messages: [ids[2]!, ids[3]!] });
     const script: Script = (req, n) => {
-      if (n === 0) return { toolCalls: [{ name: 'message', args: { action: 'sections', op: 'add', section: 's1', title: 'Uploader', merge: ['s2'], messages: ['current_exchange'], make_current: true, expected_revision: 2 } }] };
-      if (n === 1) return { toolCalls: [{ name: 'message', args: { action: 'sections', op: 'add', merge: ['s1'] } }] };
+      if (n === 0) return { toolCalls: [msgCall({ action: 'sections', op: 'add', section: 's1', title: 'Uploader', merge: ['s2'], messages: ['current_exchange'], make_current: true, expected_revision: 2 })] };
+      if (n === 1) return { toolCalls: [msgCall({ action: 'sections', op: 'add', merge: ['s1'] })] };
       return { text: lastToolContent(req)! };
     };
     const { factory } = scriptedFactory(script);
@@ -294,10 +294,10 @@ describe('sections: the message tool', () => {
       }
       if (agent === 'reader') {
         return n === 0
-          ? { toolCalls: [{ name: 'message', args: { action: 'search', query: 'codename' } }, { name: 'message', args: { action: 'sections', op: 'add', title: 'Hijack' } }] }
+          ? { toolCalls: [msgCall({ action: 'search', query: 'codename' }), msgCall({ action: 'sections', op: 'add', title: 'Hijack' })] }
           : { text: lastToolContent(req)! };
       }
-      return n === 0 ? { toolCalls: [{ name: 'message', args: { action: 'search', query: 'codename' } }] } : { text: lastToolContent(req)! };
+      return n === 0 ? { toolCalls: [msgCall({ action: 'search', query: 'codename' })] } : { text: lastToolContent(req)! };
     };
     const { factory, providers } = scriptedFactory(script);
     const runtime = new AgentRuntime({ tree, providerFactory: factory, conversation });

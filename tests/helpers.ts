@@ -159,6 +159,43 @@ export function mcpCall(server: string, tool: string, args: Record<string, unkno
   return { name: 'shell', args: { command: `sfa-mcp call ${server} ${tool} '${JSON.stringify(args).replace(/'/g, "'\\''")}'` } };
 }
 
+const shQuote = (s: unknown): string => `'${String(s).replace(/'/g, "'\\''")}'`;
+
+/** A shell call that runs sfa-msg with these message parameters (text and questions together become two commands in one call). */
+export function msgCall(p: Record<string, unknown>): { name: string; args: Record<string, unknown> } {
+  const flags = (names: Record<string, string>) =>
+    Object.entries(names)
+      .filter(([k]) => p[k] !== undefined)
+      .map(([k, flag]) => ` ${flag} ${shQuote(Array.isArray(p[k]) ? (p[k] as unknown[]).join(',') : p[k])}`)
+      .join('');
+  const stdin = (text: string) => ` <<'SFA_TEST_END'\n${text}\nSFA_TEST_END`;
+  const commands: string[] = [];
+  switch (p['action'] ?? 'send') {
+    case 'send': {
+      const filed = flags({ section: '--section', section_summary: '--summary' });
+      if (p['reply_to'] !== undefined && p['to'] === 'user') commands.push(`sfa-msg reply ${shQuote(p['reply_to'])}${stdin(String(p['text']))}`);
+      else if (p['text'] !== undefined) commands.push(`sfa-msg send ${shQuote(p['to'])}${filed}${flags({ thread: '--thread', reply_to: '--reply-to' })}${stdin(String(p['text']))}`);
+      if (p['questions'] !== undefined) commands.push(`sfa-msg ask${p['text'] === undefined ? filed : p['section'] !== undefined ? ' --section keep' : ''}${stdin(JSON.stringify(p['questions']))}`);
+      break;
+    }
+    case 'react':
+      commands.push(`sfa-msg react ${shQuote(p['message_id'] ?? p['to'])}${p['emoji'] ? ` ${shQuote(p['emoji'])}` : ''}`);
+      break;
+    case 'search':
+      commands.push(`sfa-msg search ${shQuote(p['query'])}${p['sections'] ? ' --titles' : ''}${flags({ section: '--section', page: '--page', scope: '--thread' })}`);
+      break;
+    case 'sections':
+      commands.push(`sfa-msg sections ${String(p['op'])}${flags({ section: '--section', title: '--title', parent: '--parent', messages: '--messages', merge: '--merge', expected_revision: '--revision', page: '--page' })}${p['make_current'] === false ? ' --no-current' : ''}${p['summary'] !== undefined ? stdin(String(p['summary'])) : ''}`);
+      break;
+    case 'full_control':
+      commands.push(`sfa-msg control request${stdin(JSON.stringify({ reason: p['reason'], plan: p['plan'], folders: p['folders'] }))}`);
+      break;
+    default:
+      throw new Error(`msgCall: no sfa-msg form for ${String(p['action'])}`);
+  }
+  return { name: 'shell', args: { command: commands.join('\n') } };
+}
+
 /** The stdout part of a shell result ("" when there is none). */
 export function shellStdout(content: string | undefined): string {
   return /Stdout: ([\s\S]*?)\n(?:Stderr:|Exit Code:)/.exec(content ?? '')?.[1]?.trim() ?? '';

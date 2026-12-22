@@ -19,7 +19,7 @@ import {
   type ChatMessage,
   type RuntimeEvent,
 } from '@sfagents/core';
-import { baseAgent, lastToolContent, makeTempDir, scriptedFactory, writeJson, type Script, writeAgent } from './helpers.js';
+import { baseAgent, lastToolContent, makeTempDir, scriptedFactory, writeJson, type Script, writeAgent, msgCall } from './helpers.js';
 
 const TARGET = { provider: 'openrouter', model: 'test/model' };
 
@@ -196,9 +196,9 @@ describe('working context', () => {
     assert.deepEqual(searchConversation(conv.state, 'OPS-4471'), before, 'search results come from the Markdown alone');
     const script: Script = (req) => {
       const last = req.messages[req.messages.length - 1]!;
-      if (last.role === 'user') return { toolCalls: [{ name: 'message', args: { action: 'search', query: 'migration', sections: true } }] };
+      if (last.role === 'user') return { toolCalls: [msgCall({ action: 'search', query: 'migration', sections: true })] };
       const out = lastToolContent(req)!;
-      if (out.startsWith('Sections matching')) return { toolCalls: [{ name: 'message', args: { action: 'sections', op: 'fetch', section: /\[(s\d+)\]/.exec(out)![1] } }] };
+      if (out.startsWith('Sections matching')) return { toolCalls: [msgCall({ action: 'sections', op: 'fetch', section: /\[(s\d+)\]/.exec(out)![1] })] };
       return { text: `The ticket is ${/OPS-\d+/.exec(out)?.[0]}, window ${/Sunday \d\d:\d\d UTC/.exec(out)?.[0]}.` };
     };
     const { factory, providers } = scriptedFactory(script);

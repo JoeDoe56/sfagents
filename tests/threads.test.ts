@@ -12,7 +12,7 @@ import {
   type AgentReplyPayload,
   type ModelRequest,
 } from '@sfagents/core';
-import { baseAgent, catFile, collectEvents, lastToolContent, makeTempDir, scriptedFactory, stdioServerConfig, writeJson, type Script, mcpCall, shellStdout } from './helpers.js';
+import { baseAgent, catFile, collectEvents, lastToolContent, makeTempDir, scriptedFactory, stdioServerConfig, writeJson, type Script, mcpCall, shellStdout, msgCall } from './helpers.js';
 import { NO_CONTAINER_TESTS as _NCT } from './helpers.js';
 
 
@@ -203,12 +203,12 @@ describe('agents messaging each other in threads', () => {
       const last = req.messages[req.messages.length - 1]!;
       if (agent === 'main') {
         if (last.role === 'user' && /^\[from worker, replied\]/.test(content(last))) return { text: `final: ${content(last)}` };
-        if (last.role === 'user' && /^\[from worker\] which number/.test(content(last))) return { toolCalls: [{ name: 'message', args: { to: 'worker', text: 'use 5' } }] };
+        if (last.role === 'user' && /^\[from worker\] which number/.test(content(last))) return { toolCalls: [msgCall({ to: 'worker', text: 'use 5' })] };
         if (last.role === 'tool') {
           if (/"status":"delivered"/.test(content(last))) return { text: 'answered the worker' };
           return { toolCalls: [{ name: 'message', args: { wait: true, timeout_seconds: 5 } }] };
         }
-        return { toolCalls: [{ name: 'message', args: { to: 'worker', text: 'compute' } }, { name: 'message', args: { to: 'other', text: 'x' } }] };
+        return { toolCalls: [msgCall({ to: 'worker', text: 'compute' }), msgCall({ to: 'other', text: 'x' })] };
       }
       // The worker asks the agent it works for and waits for the answer, mid-run.
       if (last.role !== 'tool') return { toolCalls: [{ name: 'message', args: { to: 'main', text: 'which number?', wait: true } }] };
@@ -281,7 +281,7 @@ describe('agents messaging each other in threads', () => {
       { to: 'user', text: 'Starting now.' },
       {},
     ];
-    const script: Script = (req, n) => (n === 0 ? { toolCalls: calls.map((args) => ({ name: 'message', args })) } : { text: JSON.stringify(req.messages.filter((m) => m.role === 'tool').map((m) => (m as { content: string }).content)) });
+    const script: Script = (req, n) => (n === 0 ? { toolCalls: calls.map((args) => (msgCall(args))) } : { text: JSON.stringify(req.messages.filter((m) => m.role === 'tool').map((m) => (m as { content: string }).content)) });
     const { runtime } = start(tree, script, conversation);
     const out = JSON.parse((await runtime.createSession().run('go')).text) as string[];
     assert.match(out[0]!, /must NOT have more than 6 items/);
@@ -316,7 +316,7 @@ describe('sleeping sessions: results of agents it started wake it', () => {
   test('with onWake, the turn ends while the worker works; its reply wakes the agent instead of being lost', async () => {
     const { tree, conversation } = project({ main: { agents: ['1-worker.json'] }, worker: {} });
     const script: Script = (req, _n, agent) => {
-      if (agent === 'main') return hasToolResult(req) ? { text: 'started it, sleeping' } : { toolCalls: [{ name: 'message', args: { to: 'worker', text: 'compute' } }] };
+      if (agent === 'main') return hasToolResult(req) ? { text: 'started it, sleeping' } : { toolCalls: [msgCall({ to: 'worker', text: 'compute' })] };
       return { text: 'result 42', delayMs: 400 };
     };
     const { runtime } = start(tree, script, conversation);
@@ -343,7 +343,7 @@ describe('sleeping sessions: results of agents it started wake it', () => {
       if (agent === 'main') {
         const last = String((req.messages.at(-1) as { content?: unknown }).content ?? '');
         if (/^\[from worker, replied\]/.test(last)) return { text: `got: ${last}` };
-        return hasToolResult(req) ? { text: 'waiting' } : { toolCalls: [{ name: 'message', args: { to: 'worker', text: 'compute' } }] };
+        return hasToolResult(req) ? { text: 'waiting' } : { toolCalls: [msgCall({ to: 'worker', text: 'compute' })] };
       }
       return { text: 'result 42', delayMs: 200 };
     };

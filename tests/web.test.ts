@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { ConversationDatabase, ConversationService, MemorySecretStore, ProviderRegistry, chatMessage, ensureProject, loadAgentTree, parseSetting } from '@sfagents/core';
 import { displayItems } from '@sfagents/web';
 import { WebServer, Up2kStore, up2kChunkSize, chunkHash, describeCall, parsePublicOrigin } from '@sfagents/web';
-import { NO_CONTAINER_TESTS, baseAgent, CLI_ENTRY, REPO_ROOT, lastToolContent, makeTempDir, scriptedFactory, stdioServerConfig, writeJson, type Script, writeAgent, mcpCall } from './helpers.js';
+import { NO_CONTAINER_TESTS, baseAgent, CLI_ENTRY, REPO_ROOT, lastToolContent, makeTempDir, scriptedFactory, stdioServerConfig, writeJson, type Script, writeAgent, mcpCall, msgCall } from './helpers.js';
 
 
 function project(agent: Record<string, unknown> = {}, files: Record<string, unknown> = {}) {
@@ -487,7 +487,7 @@ describe('web server', () => {
       const last = msgs[msgs.length - 1]!;
       requests.push({ system: String(msgs[0]!.content), last: typeof last.content === 'string' ? last.content : '', ids: '' });
       if (call === 0) return { text: 'Here is the plan.' };
-      if (call === 1) return { toolCalls: [{ name: 'message', args: { action: 'react', message_id: 'm2', emoji: '👍' } }, { name: 'message', args: { action: 'send', to: 'user', reply_to: 'm2', text: 'Noted, aside.' } }] };
+      if (call === 1) return { toolCalls: [msgCall({ action: 'react', message_id: 'm2', emoji: '👍' }), msgCall({ action: 'send', to: 'user', reply_to: 'm2', text: 'Noted, aside.' })] };
       return {};
     });
     const ev = events(s.base);
@@ -601,9 +601,9 @@ describe('web server', () => {
 
   test('the topic index follows the sections the model creates', async () => {
     const s = await startServer((req, call) => {
-      if (call === 0) return { toolCalls: [{ name: 'message', args: { action: 'send', to: 'user', text: 'Filed.', section: 'new: Kiln schedule' } }] };
+      if (call === 0) return { toolCalls: [msgCall({ action: 'send', to: 'user', text: 'Filed.', section: 'new: Kiln schedule' })] };
       if (call === 1) return { text: 'Filed under Kiln schedule.' };
-      if (call === 2) return { toolCalls: [{ name: 'message', args: { action: 'send', to: 'user', text: 'Filed.', section: 'new under s1: Cone 6 glazes' } }] };
+      if (call === 2) return { toolCalls: [msgCall({ action: 'send', to: 'user', text: 'Filed.', section: 'new under s1: Cone 6 glazes' })] };
       return { text: 'ok' };
     });
     const ev = events(s.base);
@@ -653,7 +653,7 @@ describe('web server', () => {
   test('questions from the agent show as a card that the next message answers', async () => {
     const questions = [{ question: 'Which color?', options: ['red', 'blue'] }, { question: 'Anything else?' }];
     const script: Script = (req, call) => {
-      if (call === 0) return { toolCalls: [{ name: 'message', args: { to: 'user', text: 'Two things first.', questions, wait: false, section: 'keep' } }] };
+      if (call === 0) return { toolCalls: [msgCall({ to: 'user', text: 'Two things first.', questions, wait: false, section: 'keep' })] };
       return { text: call === 1 ? 'Waiting for you.' : `Got: ${String((req.messages[req.messages.length - 1] as { content: unknown }).content)}` };
     };
     const s = await startServer(script);
@@ -686,7 +686,7 @@ describe('web server', () => {
     const script: Script = (_req, call) => {
       // Invalid parameters ("wait" must be a boolean): the send fails.
       if (call === 0) return { text: 'Draft of the report.', toolCalls: [{ name: 'message', args: { action: 'send', to: 'user', text: 'Failed copy.', wait: 'yes', section: 'keep' } }] };
-      if (call === 1) return { toolCalls: [{ name: 'message', args: { action: 'send', to: 'user', text: 'Real reply.', section: 'keep' } }] };
+      if (call === 1) return { toolCalls: [msgCall({ action: 'send', to: 'user', text: 'Real reply.', section: 'keep' })] };
       return { text: 'I sent the report; waiting for the person.' };
     };
     const s = await startServer(script);
@@ -716,7 +716,7 @@ describe('web server', () => {
     const script: Script = (req, call) => {
       const last = req.messages[req.messages.length - 1] as { content: unknown };
       if (typeof last.content === 'string') quoted = last.content;
-      if (call === 0) return { toolCalls: [{ name: 'message', args: { action: 'send', to: 'user', text: 'Sent through the tool.', section: 'keep' } }, { name: 'message', args: { action: 'send', to: 'user', text: 'Bad send.', wait: 'yes', section: 'keep' } }] };
+      if (call === 0) return { toolCalls: [msgCall({ action: 'send', to: 'user', text: 'Sent through the tool.', section: 'keep' }), { name: 'message', args: { action: 'send', to: 'user', text: 'Bad send.', wait: 'yes', section: 'keep' } }] };
       if (call === 1) return {};
       return { text: 'ok' };
     };
@@ -757,7 +757,7 @@ describe('web server', () => {
 
   test('Reply is offered only where the server accepts it: a failed send is not shown, and the chat says which messages are replyable', async () => {
     const script: Script = (_req, call) => {
-      if (call === 0) return { toolCalls: [{ name: 'message', args: { action: 'send', to: 'user', text: 'Sent through the tool.', section: 'keep' } }, { name: 'message', args: { action: 'send', to: 'user', text: 'Bad send.', wait: 'yes', section: 'keep' } }] };
+      if (call === 0) return { toolCalls: [msgCall({ action: 'send', to: 'user', text: 'Sent through the tool.', section: 'keep' }), { name: 'message', args: { action: 'send', to: 'user', text: 'Bad send.', wait: 'yes', section: 'keep' } }] };
       if (call === 1) return {};
       return { text: 'ok' };
     };

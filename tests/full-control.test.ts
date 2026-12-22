@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FullControlManager, RollbackJournal, AgentRuntime, ConversationService, loadAgentTree, UiService, AppSettings, ProviderRegistry, MemorySecretStore, runHostShell, withStepContext } from '@sfagents/core';
 import { WebServer } from '@sfagents/web';
-import { makeTempDir, baseAgent, writeAgent, scriptedFactory } from './helpers.js';
+import { makeTempDir, baseAgent, writeAgent, scriptedFactory, msgCall } from './helpers.js';
 
 function setup(confirm: 'allow_once' | 'allow_always' | 'deny' = 'allow_once') {
   const folder = makeTempDir(); const owner = {};
@@ -66,7 +66,7 @@ test('message requests are never auto-approved by --yes; a completed main run en
   const folder = makeTempDir(); writeAgent(folder, baseAgent('main'));
   const tree = loadAgentTree(folder); const conversation = ConversationService.memory(folder);
   let approvals = 0;
-  const factory = scriptedFactory((_req, n) => n === 0 ? { toolCalls: [{ name: 'message', args: { action: 'full_control', reason: 'test', plan: 'inspect temp folder', folders: [folder] } }] } : { text: 'done' });
+  const factory = scriptedFactory((_req, n) => n === 0 ? { toolCalls: [msgCall({ action: 'full_control', reason: 'test', plan: 'inspect temp folder', folders: [folder] })] } : { text: 'done' });
   const manager = new FullControlManager({ minutes: () => 1, confirm: async () => { approvals++; return 'allow_once'; }, journal: new RollbackJournal(path.join(makeTempDir(), 'journal')) });
   const runtime = new AgentRuntime({ tree, conversation, approveAll: true, providerFactory: factory.factory, fullControl: manager });
   try {
@@ -84,7 +84,7 @@ test('web approval, banner events, host shell, file review and undo work togethe
   const home = makeTempDir(); const file = path.join(folder, 'host-result.txt');
   const registry = new ProviderRegistry({ dir: home, secrets: new MemorySecretStore(true) });
   const states: Array<unknown> = [];
-  const factory = scriptedFactory((_r, n) => n === 0 ? { toolCalls: [{ name: 'message', args: { action: 'full_control', reason: 'Test host file', plan: 'Write a disposable test file', folders: [folder] } }] }
+  const factory = scriptedFactory((_r, n) => n === 0 ? { toolCalls: [msgCall({ action: 'full_control', reason: 'Test host file', plan: 'Write a disposable test file', folders: [folder] })] }
     : n === 1 ? { toolCalls: [{ name: 'shell', args: { target: 'host', command: process.platform === 'win32' ? `[IO.File]::WriteAllText('${file.replace(/'/g, "''")}','hello')` : `printf hello > '${file.replace(/'/g, "'\\''")}'` } }] } : { text: 'done' });
   const server = new WebServer({ tree, conversation, port: 0, auth: false, enablePushToTalk: false, providerFactory: factory.factory, registry, settings: new AppSettings(home), ui: new UiService({ decide: async () => ({}) }) });
   const unsubscribe = server.subscribe((event, data: any) => {
