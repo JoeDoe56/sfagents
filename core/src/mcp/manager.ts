@@ -72,6 +72,13 @@ export interface McpAnswer {
   content?: Record<string, string | number | boolean | string[]>;
 }
 
+/** How far a call is, as the server reports it. */
+export interface McpProgress {
+  progress: number;
+  total?: number;
+  message?: string;
+}
+
 /** Puts a server's question to the person. */
 export type McpAsk = (question: McpQuestion, signal: AbortSignal) => Promise<McpAnswer>;
 
@@ -303,11 +310,12 @@ export class McpManager {
     args: Record<string, unknown>,
     signal: AbortSignal,
     ask?: McpAsk,
+    onProgress?: (p: McpProgress) => void,
   ): Promise<McpCallResult> {
     const cfg = this.config.servers[server];
     const conn = await this.connection(server);
     if (conn.closed) throw new Error(`MCP server "${server}" connection is closed`);
-    const options = { signal, timeout: cfg?.timeout ?? DEFAULT_MCP_REQUEST_TIMEOUT_MS, allowInputRequired: true };
+    const options = { signal, timeout: cfg?.timeout ?? DEFAULT_MCP_REQUEST_TIMEOUT_MS, allowInputRequired: true, ...(onProgress ? { onprogress: onProgress, resetTimeoutOnProgress: true } : {}) };
     const result = await this.withInput(server, conn, ask, signal, (more) => conn.client.callTool({ name: tool, arguments: args, ...more } as never, options));
     return result as McpCallResult;
   }

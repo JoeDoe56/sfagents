@@ -246,6 +246,8 @@ export interface WebServerOptions {
 }
 
 interface LiveSegment {
+  /** How far a running step is (an MCP server's progress). */
+  progress?: string;
   kind: 'text' | 'activity' | 'user';
   /** A message the person sent while the run worked: it shows where the agent took it. */
   item?: DisplayItem;
@@ -3638,6 +3640,13 @@ export class WebServer {
         live.segments.push(seg);
         this.broadcastFor(chat, 'activity', { run: live.id, segment: seg });
         if (seg.thread) setTimeout(() => this.publishThreads(), 50);
+        return;
+      }
+      case 'tool_progress': {
+        const step = live.segments.find((s) => s.id === `${event.agentPath.join('/')}:${event.callId}`);
+        if (!step || step.status !== 'running') return;
+        step.progress = event.text;
+        this.broadcastFor(chat, 'activity_progress', { run: live.id, id: step.id, progress: event.text });
         return;
       }
       case 'tool_result': {

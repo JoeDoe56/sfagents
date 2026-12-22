@@ -824,6 +824,7 @@ export class AgentRuntime implements AgentMessenger {
     const isPrivate = this.isPrivate(conversation);
     const askPerson = this.askPerson;
     const grant: McpGrant = {
+      progress: (callId, text) => emit({ type: 'tool_progress', agentPath, callId, text }),
       ...(askPerson ? { ask: (question, signal) => askPerson({ agentPath, question }, signal) } : {}),
       manager: this.mcp,
       servers,

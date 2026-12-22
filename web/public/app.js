@@ -332,14 +332,16 @@ function applyMode(d) {
 
 /** Redraws the plan box of the open status sheet. */
 let planChanged = null;
+/** Redraws its steps. */
+let stepsChanged = null;
 
 /** A run's status sheet: the plan box, then the run's steps as they are shown. */
-function openRunStatus(segments, from) {
+function openRunStatus(segments, from, run) {
   openSheet({
     title: 'Status',
     from,
     detents: ['medium', 'large'],
-    onClose: () => (planChanged = null),
+    onClose: () => (planChanged = stepsChanged = null),
     build: (ctx) => {
       // The plan box follows the plan while the sheet is open.
       const plan = document.createElement('div');
@@ -350,16 +352,28 @@ function openRunStatus(segments, from) {
         drawPlan();
         ctx.refresh();
       };
-      for (const seg of segments) {
-        const line = document.createElement('div');
-        line.className = `activity ${seg.status || ''}`;
-        line.textContent = seg.text;
-        if (seg.id && !seg.hidden) {
-          line.classList.add('step');
-          line.addEventListener('click', () => openStep(seg.id, line));
-        }
-        ctx.body.append(line);
-      }
+      const steps = document.createElement('div');
+      ctx.body.append(steps);
+      let shown = segments;
+      const drawSteps = () => {
+        // After the run ends, its last steps stay.
+        if (state.live && state.live.id === run) shown = state.live.segments.filter((seg) => seg.kind !== 'user' && seg.kind !== 'text');
+        steps.replaceChildren(...shown.map((seg) => {
+          const line = document.createElement('div');
+          line.className = `activity ${seg.status || ''}`;
+          line.textContent = seg.progress && seg.status === 'running' ? `${seg.text} · ${seg.progress}` : seg.text;
+          if (seg.id && !seg.hidden) {
+            line.classList.add('step');
+            line.addEventListener('click', () => openStep(seg.id, line));
+          }
+          return line;
+        }));
+      };
+      drawSteps();
+      stepsChanged = () => {
+        drawSteps();
+        ctx.refresh();
+      };
       ctx.refresh();
     },
   });
@@ -787,7 +801,7 @@ function buildEntry(e) {
         tick();
       }, 1000);
       el.append(label);
-      el.addEventListener('click', () => openRunStatus(e.segments, el));
+      el.addEventListener('click', () => openRunStatus(e.segments, el, e.run));
       break;
     }
     case 'sleeping':
@@ -1630,6 +1644,14 @@ function listen() {
     state.live.segments.push(segment);
     markRead();
     render();
+    stepsChanged?.();
+  });
+  stream.addEventListener('activity_progress', (e) => {
+    const { run, id, progress } = JSON.parse(e.data);
+    const seg = state.live?.id === run ? state.live.segments.find((s) => s.id === id) : null;
+    if (!seg) return;
+    seg.progress = progress;
+    stepsChanged?.();
   });
   stream.addEventListener('activity_end', (e) => {
     const { run, id, status, artifact } = JSON.parse(e.data);
@@ -1637,6 +1659,7 @@ function listen() {
     if (seg) seg.status = status;
     if (seg && artifact) seg.artifact = artifact;
     render();
+    stepsChanged?.();
   });
   stream.addEventListener('full-control', (e) => setFullControl(JSON.parse(e.data).status));
   stream.addEventListener('approval', (e) => {

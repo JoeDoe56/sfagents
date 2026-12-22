@@ -71,6 +71,7 @@ type Item =
   | { kind: 'questions'; id: string; seq?: number; time: string; agent: string; questions: Question[]; answered: boolean };
 
 interface Segment {
+  progress?: string;
   kind: 'text' | 'activity' | 'user';
   /** A message the person sent while the run worked: it shows where the agent took it. */
   item?: Extract<Item, { kind: 'user' }>;
@@ -436,6 +437,11 @@ export class Tui {
         if (!this.live || this.live.id !== data.run) return;
         this.live.segments.push(data.segment as Segment);
         break;
+      case 'activity_progress': {
+        const seg = this.live && this.live.id === data.run ? this.live.segments.find((s) => s.id === data.id) : undefined;
+        if (seg) seg.progress = String(data.progress);
+        break;
+      }
       case 'activity_end': {
         const seg = this.live && this.live.id === data.run ? this.live.segments.find((s) => s.id === data.id) : undefined;
         if (seg) seg.status = String(data.status);
@@ -1620,9 +1626,9 @@ export class Tui {
     return out;
   }
 
-  private activityLine(seg: { text: string; status?: string; thread?: string }, w: number): string {
+  private activityLine(seg: { text: string; status?: string; thread?: string; progress?: string }, w: number): string {
     const mark = seg.status === 'ok' ? color.green('✓') : seg.status === 'error' ? color.red('✗') : seg.status === 'denied' ? color.red('⊘') : seg.status === 'running' ? color.yellow('…') : color.dim('·');
-    return `  ${mark} ${color.dim(truncate(clean(seg.text).replace(/\s+/g, ' '), w - 4))}`;
+    return `  ${mark} ${color.dim(truncate(clean(seg.progress && seg.status === 'running' ? `${seg.progress} · ${seg.text}` : seg.text).replace(/\s+/g, ' '), w - 4))}`;
   }
 
   private logView(width: number): string[] {

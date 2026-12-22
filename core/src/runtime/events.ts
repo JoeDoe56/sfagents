@@ -106,6 +106,8 @@ export type RuntimeEvent =
       id?: string;
       message: SentFields;
     })
+  /** How far a running call is, as an MCP server reports it. */
+  | (EventBase & { type: 'tool_progress'; callId: string; text: string })
   | (EventBase & { type: 'warning'; message: string })
   | (EventBase & { type: 'error'; message: string })
   | (EventBase & { type: 'agent_end'; result: AgentRunResult });

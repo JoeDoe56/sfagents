@@ -7,7 +7,7 @@
  */
 
 import type { ConfirmationHandler } from '../runtime/events.js';
-import type { McpAsk, McpManager } from './manager.js';
+import type { McpAsk, McpManager, McpProgress } from './manager.js';
 import { mcpApprovalKey, transformMcpResult } from './mcp-tool.js';
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 
@@ -94,6 +94,10 @@ export interface McpGrant {
   };
   /** Puts a question the server asks during a call to the person. */
   ask?: McpAsk;
+  /** Shows how far the call made by a shell call is. */
+  progress?: (callId: string, text: string) => void;
+  /** The same for the call being made (see withProgress). */
+  onProgress?: (p: McpProgress) => void;
 }
 
 export type McpReply = { ok: true; text: string } | { ok: false; error: string };
@@ -246,7 +250,7 @@ export async function runApprovedCall(grant: McpGrant, server: string, tool: str
   }
   onAllowed?.();
   try {
-    const result = await grant.manager.callTool(server, tool, params, signal, grant.ask);
+    const result = await grant.manager.callTool(server, tool, params, signal, grant.ask, grant.onProgress);
     const text = transformMcpResult(tool, result);
     if (result.isError) return { ok: false, error: `${tool} reported an error: ${text}` };
     return { ok: true, text: text || '(empty result)' };
@@ -309,13 +313,35 @@ async function offer(grant: McpGrant, op: string, args: readonly string[], signa
   }
 }
 
+const PROGRESS_EVERY_MS = 250;
+
+/** "Downloading (40%)", "40%" or "12". */
+export function progressText(p: McpProgress): string {
+  const at = p.total ? `${Math.min(100, Math.round((p.progress / p.total) * 100))}%` : String(p.progress);
+  return p.message ? `${p.message.replace(/\s+/g, ' ').slice(0, 120)}${p.total ? ` (${at})` : ''}` : at;
+}
+
+function withProgress(grant: McpGrant, callId: string | undefined): McpGrant {
+  const { progress } = grant;
+  if (!progress || !callId) return grant;
+  let last = 0;
+  return {
+    ...grant,
+    onProgress: (p) => {
+      if (Date.now() - last < PROGRESS_EVERY_MS) return;
+      last = Date.now();
+      progress(callId, progressText(p));
+    },
+  };
+}
+
 /** Runs `sfa-mcp <args>` for one agent. */
-export async function runMcpCommand(grant: McpGrant | undefined, args: readonly string[], o: { stdin?: string; signal: AbortSignal }): Promise<McpReply> {
+export async function runMcpCommand(grant: McpGrant | undefined, args: readonly string[], o: { stdin?: string; callId?: string; signal: AbortSignal }): Promise<McpReply> {
   const [op, ...rest] = args;
   if (!op || op === '-h' || op === '--help' || op === 'help') return { ok: true, text: MCP_USAGE };
   if (!grant) return { ok: false, error: 'This agent has no MCP servers (tools.mcpServers in its agent file).' };
   if (op === 'list') return list(grant, rest[0]);
-  if (op === 'call') return call(grant, rest, o.stdin, o.signal);
+  if (op === 'call') return call(withProgress(grant, o.callId), rest, o.stdin, o.signal);
   if (['resources', 'read', 'prompts', 'prompt'].includes(op)) return offer(grant, op, rest, o.signal);
   return { ok: false, error: MCP_USAGE };
 }
