@@ -1,3 +1,6 @@
+import { inCurrentSection } from '../agents/threads.js';
+import { buildIndex } from '../conversation/context.js';
+import type { ConversationStore } from '../conversation/store.js';
 import { shortenToolOutput } from './tool-executor.js';
 import { networkLog } from '../container/network-log.js';
 import { useJobDatabase } from '../tools/background-jobs.js';
@@ -297,10 +300,10 @@ export function buildSystemPrompt(node: AgentNode, toolNames: readonly string[],
 }
 
 /** What an agent answering another agent in a thread is told about it. */
-function threadNote(node: AgentNode, other: string, omitted: number): string {
+function threadNote(node: AgentNode, other: string, omitted: number, index?: string): string {
   return `<thread>
-You are "${node.id}", answering "${other}" in your persistent thread with it. Its messages arrive as user messages; answer with sfa-msg reply in the shell (the text on stdin). Answer what it asked, terse and structured for an agent to use. If you need something from it while you work, message it (it keeps working too, and its answer arrives as a message); it may also send you follow-ups while you work.${omitted ? ` ${omitted} earlier exchange(s) of this thread are not shown.` : ''}
-</thread>`;
+You are "${node.id}", answering "${other}" in your persistent thread with it. Its messages arrive as user messages; answer with sfa-msg reply in the shell (the text on stdin). Answer what it asked, terse and structured for an agent to use. If you need something from it while you work, message it (it keeps working too, and its answer arrives as a message); it may also send you follow-ups while you work.${omitted ? ` ${omitted} earlier exchange(s) of this thread are not shown; sfa-msg history and sfa-msg sections fetch read them.` : ''}
+</thread>${index ? `\n\n${index}` : ''}`;
 }
 
 interface PendingBase {
@@ -1400,6 +1403,10 @@ export class AgentRuntime implements AgentMessenger {
   }
 
   /** A thread's records (the message tool's "thread" action). */
+  openThread(key: string, conversation?: ConversationService): ConversationStore | undefined {
+    return this.threadsOf(conversation).openExisting(key);
+  }
+
   readThread(key: string, conversation?: ConversationService): ConversationState | undefined {
     return this.threadsOf(conversation).read(key);
   }
@@ -1456,7 +1463,7 @@ export class AgentRuntime implements AgentMessenger {
       const store = lease.store;
       // The thread the writer is itself working in (when another agent started it): the tree draws this thread under that one.
       const parentThread = writer?.partner?.thread;
-      store.append({ kind: 'message', id: `m${store.state.nextSeq}`, run, role: 'user', agent: from.id, content: params.message, ...(parentThread ? { extra: { parentThread } } : {}) });
+      store.append({ kind: 'message', id: `m${store.state.nextSeq}`, run, role: 'user', agent: from.id, content: params.message, ...inCurrentSection(store.state), ...(parentThread ? { extra: { parentThread } } : {}) });
       params.conversation?.noteThread?.(lease.relPath, `${from.id} ↔ ${to.id}${lease.instance > 1 ? ` (${lease.instance})` : ''}`);
       sent(lease.key);
       const recorder = new ThreadRecorder(store, run, to.id, this.tree.configDir);
@@ -1467,7 +1474,7 @@ export class AgentRuntime implements AgentMessenger {
         const usable = Math.floor(budget * (1 - TURN_RESERVE)) - Math.ceil(fixedText.length / 4) - 200;
         const oldBudget = d.context?.oldMessagesPercent === undefined ? undefined : Math.floor(budget * d.context.oldMessagesPercent / 100);
         const { messages, omitted } = threadMessages(store.state, to.id, target, Math.max(1000, usable), oldBudget);
-        return { messages, systemExtra: threadNote(to, from.id, omitted) };
+        return { messages, systemExtra: threadNote(to, from.id, omitted, store.state.sections.size ? buildIndex(store.state, 1000, true).text : undefined) };
       };
       // How the writer and this run reach each other while both work.
       const childLink: RunLink = {
@@ -1501,7 +1508,7 @@ export class AgentRuntime implements AgentMessenger {
         thread: lease.key,
         instance: lease.instance,
         link: childLink,
-        record: (text) => store.append({ kind: 'message', id: `m${store.state.nextSeq}`, run, role: 'user', agent: from.id, content: text }),
+        record: (text) => store.append({ kind: 'message', id: `m${store.state.nextSeq}`, run, role: 'user', agent: from.id, content: text, ...inCurrentSection(store.state) }),
         done,
       };
       const c = started;

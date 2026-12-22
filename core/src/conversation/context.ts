@@ -94,7 +94,7 @@ function exchanges(messages: readonly MessageRecord[]): MessageRecord[][] {
   return groups;
 }
 
-function buildIndex(state: ConversationState, maxTokens: number, retrievable: boolean): { text?: string; shown: number; total: number } {
+export function buildIndex(state: ConversationState, maxTokens: number, retrievable: boolean): { text?: string; shown: number; total: number } {
   const entries = sectionEntries(state);
   if (entries.length === 0) return { shown: 0, total: 0 };
   // Priority: current section and its ancestors, then most recently used.

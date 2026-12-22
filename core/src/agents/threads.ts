@@ -253,10 +253,24 @@ export class ThreadService {
     return fs.existsSync(file) ? readConversation(file).state : undefined;
   }
 
+  /** An existing thread's store, to file its messages in sections (its two agents share it). */
+  openExisting(key: string): ConversationStore | undefined {
+    const live = this.stores.get(key);
+    if (live) return live;
+    const agents = (this.read(key)?.header?.agent ?? '').split(',');
+    if (agents.length !== 2) return undefined;
+    return this.open(key, agents as [string, string], Number(/--(\d+)$/.exec(key)?.[1] ?? 1));
+  }
+
   close(): void {
     for (const store of this.stores.values()) store.close();
     this.stores.clear();
   }
+}
+
+/** New messages of a thread go into its current section, when it has one. */
+export function inCurrentSection(state: ConversationState): { section?: string } {
+  return state.currentSection ? { section: state.currentSection } : {};
 }
 
 /** The agent whose message started a run in a thread. */
@@ -376,7 +390,7 @@ export class ThreadRecorder implements RunRecorder {
   ) {}
 
   private message(fields: Omit<MessageRecord, 'kind' | 'seq' | 'time' | 'id' | 'run' | 'agent' | 'section'>): MessageRecord {
-    return this.store.append({ kind: 'message', id: `m${this.store.state.nextSeq}`, run: this.runId, agent: this.agent, ...fields }) as MessageRecord;
+    return this.store.append({ kind: 'message', id: `m${this.store.state.nextSeq}`, run: this.runId, agent: this.agent, ...(fields.role === 'tool' ? {} : inCurrentSection(this.store.state)), ...fields }) as MessageRecord;
   }
 
   user(content: string): void {
@@ -384,14 +398,14 @@ export class ThreadRecorder implements RunRecorder {
   }
 
   note(from: string, content: string): void {
-    this.store.append({ kind: 'message', id: `m${this.store.state.nextSeq}`, run: this.runId, agent: from, role: 'user', content, event: 'agent' });
+    this.store.append({ kind: 'message', id: `m${this.store.state.nextSeq}`, run: this.runId, agent: from, role: 'user', content, event: 'agent', ...inCurrentSection(this.store.state) });
   }
 
   sent(message: SentFields): string {
     const id = `m${this.store.state.nextSeq}`;
-    // Sections belong to the conversation with the person, not to a thread.
+    // The thread's own section, never one of another conversation.
     const { section: _none, ...fields } = message;
-    this.store.append({ kind: 'sent', id, run: this.runId, agent: this.agent, ...fields });
+    this.store.append({ kind: 'sent', id, run: this.runId, agent: this.agent, ...fields, ...inCurrentSection(this.store.state) });
     return id;
   }
 

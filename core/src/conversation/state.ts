@@ -161,7 +161,8 @@ export class ConversationState {
   /** What the agent said with sfa-msg, in the shape of a message (search, listings). */
   sentAsMessage(id: string): MessageRecord | undefined {
     const s = this.sentById.get(id);
-    if (!s || !s.text) return undefined;
+    const content = s?.op !== 'send' ? undefined : s.text?.trim() ? s.text : s.questions?.map((q) => q.question).join('\n');
+    if (!s || !content) return undefined;
     return {
       kind: 'message',
       seq: s.seq,
@@ -170,7 +171,7 @@ export class ConversationState {
       run: s.run,
       agent: s.agent,
       role: 'assistant',
-      content: s.text,
+      content,
       ...(s.section ? { section: s.section } : {}),
       ...(s.mode ? { mode: s.mode } : {}),
     };

@@ -10,6 +10,9 @@
  * conversation only, never on transcripts, and never change message bodies.
  */
 
+import { chatMessage } from './chat-tools.js';
+import type { MessageRecord } from './types.js';
+import type { ConversationState } from './state.js';
 import type { ToolResult } from '../tools/tools.js';
 import { ToolErrorType } from '../tools/tool-error.js';
 import { findToolCall, type ConversationService } from './service.js';
@@ -58,7 +61,7 @@ const guard = (run: () => ToolResult): ToolResult => {
  * when it was too long for the model) or, from the conversation, its stored
  * result and arguments. By page, or only the lines matching "grep".
  */
-export function toolOutput(p: { call_id?: string; grep?: string; page?: number }, service?: ConversationService): ToolResult {
+export function toolOutput(p: { call_id?: string; grep?: string; page?: number }, service?: Pick<ConversationService, 'state'>): ToolResult {
   const id = p.call_id?.trim();
   if (!id) return fail(new SectionOperationError('"call_id" is required'));
   const call = service ? findToolCall(service.state, id) : undefined;
@@ -86,11 +89,36 @@ export interface SectionsParams {
 /** How "section" on a message to the person reads: "keep", an existing ID, or "new: Title" / "new under s2: Title". */
 export const SECTION_CHOICE_HELP = '"keep" (same topic), an existing section ID such as "s3" (an earlier topic returns), or "new: <title>" / "new under <parent ID>: <title>" (a new topic or subtopic)';
 
-/** The searching, reading and filing one agent may do in the main conversation. */
+/** What the actions need of a conversation: the one with the person, or a thread between agents. */
+export type ActionTarget = Pick<ConversationService, 'state' | 'main' | 'activeRootRun' | 'threadId' | 'database' | 'embedder'>;
+
+/** What the person and the agent said to each other, oldest first. */
+function personLog(state: ConversationState): MessageRecord[] {
+  const visible = (m: MessageRecord) => state.countsAsMain(m) || m.mode === state.activeMode?.id;
+  const sent = [...state.sentById.values()].filter((s) => s.op === 'send' && s.to === 'user');
+  const spoke = new Set(sent.map((s) => s.run));
+  const out: MessageRecord[] = sent.map((s) => state.sentAsMessage(s.id)).filter((m) => m !== undefined);
+  for (const m of state.messages) {
+    if (m.role === 'user' && !m.event) out.push(m);
+    if (m.role !== 'assistant') continue;
+    // Plain text of a run that messaged the person never reached them.
+    if (m.content.trim() && !spoke.has(m.run)) out.push(m);
+    // Conversations from before sent records said it in a tool call's arguments.
+    for (const c of m.toolCalls ?? []) {
+      const said = state.sentByCall.has(`${m.run}:${c.id}`) ? undefined : chatMessage(state, `${m.id}:${c.id}`);
+      if (said) out.push({ ...m, id: said.id, content: said.text });
+    }
+  }
+  return out.filter(visible).sort((a, b) => a.seq - b.seq);
+}
+
+/** The searching, reading and filing one agent may do in a conversation. */
 export class ConversationActions {
   constructor(
-    readonly service: ConversationService,
+    readonly service: ActionTarget,
     readonly access: Exclude<ConversationAccess, 'none'>,
+    /** For a thread between agents: what the two said to each other. */
+    private readonly threadLog?: () => MessageRecord[],
   ) {}
 
   get organizes(): boolean {
@@ -122,7 +150,7 @@ export class ConversationActions {
   history(p: { before?: string; limit?: number }): ToolResult {
     const state = this.service.state;
     const limit = Math.max(1, Math.min(p.limit ?? 20, 100));
-    let list = state.messages.filter((m) => (m.role === 'user' && !m.event) || (m.role === 'assistant' && m.content.trim()));
+    let list = this.threadLog ? this.threadLog() : personLog(state);
     if (p.before) {
       const at = list.findIndex((m) => m.id === p.before);
       if (at < 0) return fail(new SectionOperationError(`No message "${p.before}"`));
@@ -130,8 +158,8 @@ export class ConversationActions {
     }
     const page = list.slice(-limit);
     if (!page.length) return ok('No messages.', 'no messages');
-    const lines = page.map((m) => `[${m.id}] ${m.role === 'user' ? 'person' : m.agent}${m.section ? ` (${m.section})` : ''}: ${m.content.length > 2000 ? `${m.content.slice(0, 2000)}...` : m.content}`);
-    const more = list.length > page.length ? `\n(${list.length - page.length} earlier; pass "before": "${page[0]!.id}")` : '';
+    const lines = page.map((m) => `[${m.id}] ${m.role === 'user' && !this.threadLog ? 'person' : m.agent}${m.section ? ` (${m.section})` : ''}: ${m.content.length > 2000 ? `${m.content.slice(0, 2000)}...` : m.content}`);
+    const more = list.length > page.length ? `\n(${list.length - page.length} earlier; --before ${page[0]!.id})` : '';
     return ok(lines.join('\n\n') + more, `${page.length} message(s)`);
   }
 

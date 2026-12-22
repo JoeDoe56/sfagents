@@ -20,10 +20,9 @@ export const MSG_USAGE = [
   '  sfa-msg wait --until <+30m|09:00|ISO|job:<id>|file:<path>|reply:<agent>> [--note <text>] [--timeout <s>]   registers a wake-up and returns; end your turn to sleep',
   '  sfa-msg waits | sfa-msg unwait <id>',
   '  sfa-msg search <words...> [--thread user|<agent>|<agent>#<n>] [--section <s>] [--titles] [--page <n>]   every thread you take part in, or one',
-  '  sfa-msg history [--before <id>] [--limit <n>]',
-  '  sfa-msg sections list|fetch|add [--section <s>] [--title <t>] [--parent <s|null>] [--messages m1,m2-m5] [--merge s1,s2] [--revision <n>] [--page <n>] [--no-current]   add: a summary on stdin',
+  '  sfa-msg history [--thread user|<agent>|<agent>#<n>] [--before <id>] [--limit <n>]   the thread you are working in, unless you name one',
+  '  sfa-msg sections list|fetch|add [--thread user|<agent>|<agent>#<n>] [--section <s>] [--title <t>] [--parent <s|null>] [--messages m1,m2-m5] [--merge s1,s2] [--revision <n>] [--page <n>] [--no-current]   add: a summary on stdin',
   '  sfa-msg output <call id> [--grep <regex>] [--page <n>]',
-  '  sfa-msg thread <agent> [--thread <n>] [--limit <n>]',
   '  sfa-msg control request                                      full control: JSON {reason, plan, folders} on stdin',
   '  sfa-msg plan show|set|update|none|history [--revision <n>] [--reason <text>]   set: {goal, steps} JSON on stdin (last step: {"title": "Check", "command": "npm test"}); update: {goal?, steps?} on stdin with --revision',
   '  sfa-msg done [--verify]                                      finish the task; --verify runs the command of the plan\'s check step and refuses if it fails',
@@ -226,7 +225,7 @@ export function parseMsgCommand(args: readonly string[], stdin?: string): Parsed
   if (typeof s === 'string') return { ok: false, error: `${s}\n${MSG_USAGE}` };
   const { words, flags } = s;
   const nums: Record<string, number | undefined> = {};
-  for (const k of [...(op === 'search' ? [] : ['--thread']), '--timeout', '--page', '--limit', '--revision']) {
+  for (const k of [...(['search', 'history', 'sections'].includes(op ?? '') ? [] : ['--thread']), '--timeout', '--page', '--limit', '--revision']) {
     const n = int(flags, k);
     if (typeof n === 'string') return { ok: false, error: n };
     nums[k] = n;
@@ -293,6 +292,7 @@ export function parseMsgCommand(args: readonly string[], stdin?: string): Parsed
       return { ok: true, params: p };
     case 'history':
       p.action = 'history';
+      set('scope', str(flags, '--thread'));
       set('before', str(flags, '--before'));
       set('limit', nums['--limit']);
       return { ok: true, params: p };
@@ -300,6 +300,7 @@ export function parseMsgCommand(args: readonly string[], stdin?: string): Parsed
       const sub = words[0];
       if (sub !== 'list' && sub !== 'fetch' && sub !== 'add') return { ok: false, error: 'sfa-msg sections list|fetch|add' };
       p.action = 'sections';
+      set('scope', str(flags, '--thread'));
       p.op = sub;
       set('section', str(flags, '--section'));
       set('title', str(flags, '--title'));

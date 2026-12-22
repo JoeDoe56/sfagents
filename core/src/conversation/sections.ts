@@ -44,9 +44,15 @@ export const SUMMARY_EVERY_EXCHANGES = 8;
 /** Leaving a section needs a summary once it holds this many exchanges the summary does not cover (a quick question and answer does not). */
 export const SUMMARY_ON_LEAVING_EXCHANGES = 2;
 
+/** The messages with what agents said through sfa-msg among them, in order. */
+function withSent(state: ConversationState): readonly MessageRecord[] {
+  const said = [...state.sentById.keys()].map((id) => state.sentAsMessage(id)).filter((m) => m !== undefined);
+  return said.length ? [...state.messages, ...said].sort((a, b) => a.seq - b.seq) : state.messages;
+}
+
 /** Messages that carry meaning for sections (tool results follow their call). */
 function semantic(state: ConversationState): MessageRecord[] {
-  return state.messages.filter((m) => m.role !== 'tool' && state.countsAsMain(m));
+  return withSent(state).filter((m) => m.role !== 'tool' && state.countsAsMain(m));
 }
 
 /** Sections in depth-first order with membership statistics. */
@@ -145,7 +151,7 @@ export function resolveMessageRefs(state: ConversationState, refs: readonly stri
     const range = /^m(\d+)\s*(?:-|\.\.)\s*m?(\d+)$/.exec(ref);
     if (range) {
       const [a, b] = [Number(range[1]), Number(range[2])].sort((x, y) => x - y);
-      const hits = [...semantic(state), ...state.sentById.values()].filter((m) => m.seq >= a! && m.seq <= b!);
+      const hits = semantic(state).filter((m) => m.seq >= a! && m.seq <= b!);
       if (hits.length === 0) throw new SectionOperationError(`No user or assistant messages in ${ref}`);
       hits.forEach((m) => out.add(m.id));
       continue;
@@ -462,8 +468,7 @@ export function fetchSection(state: ConversationState, section: string, options:
   const pageChars = Math.max(2000, Math.min(options.pageChars ?? 12_000, 100_000));
   const toolChars = options.toolResultChars ?? 600;
   const blocks: string[] = [];
-  for (const m of state.messages) {
-    if (m.role === 'tool') continue;
+  for (const m of semantic(state)) {
     const s = state.sectionOf(m.id);
     if (!(s ? scope.has(s) : scope.has(UNASSIGNED))) continue;
     const when = m.time.slice(0, 16).replace('T', ' ');

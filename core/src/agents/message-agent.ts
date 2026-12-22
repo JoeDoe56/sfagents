@@ -1,3 +1,4 @@
+import type { ConversationStore } from '../conversation/store.js';
 import type { FullControlManager, FullControlPlan } from '../runtime/full-control.js';
 /**
  * The `message` tool: everything an agent says to the person or to another
@@ -24,7 +25,7 @@ import { ThreadBusyError } from './threads.js';
 import type { RunRecorder } from '../runtime/recorder.js';
 import { delay, type Mailbox, type MailItem } from './mailbox.js';
 import type { ConversationState } from '../conversation/state.js';
-import { conversationActions, SECTION_CHOICE_HELP, toolOutput, type ConversationAccess, type ConversationActions, type SectionsParams } from '../conversation/tools.js';
+import { conversationActions, SECTION_CHOICE_HELP, toolOutput, type ConversationAccess, type ActionTarget, ConversationActions, type SectionsParams } from '../conversation/tools.js';
 import { MAX_SECTION_SUMMARY_CHARS, SectionOperationError } from '../conversation/sections.js';
 import { threadKey } from './threads.js';
 import { formatThreadSearch, searchThreads, type SearchThread } from '../conversation/search.js';
@@ -39,7 +40,7 @@ export const AGENT_MESSAGING_GUIDANCE = `<agent_messaging>
 You can talk to other agents from the shell: sfa-msg send <agent>, with the text on stdin. Each pair of agents shares one persistent thread: everything either of you said before is still there, so follow-ups can be short.
 Sending never blocks: it hands the work over and returns at once, and the agent works alongside you. Its answer, and anything it asks or tells you on the way, arrives in your context as a message ("[from <agent>, thread N]"), between your steps or by waking you after your turn ended.
 - Talk back and forth freely while both of you work: send corrections, extra context or new priorities to an agent that is still working (send again with --thread and its thread number), answer its questions as soon as they arrive, and share findings it can use.
-- Keep working on your own part meanwhile. When you have nothing else to do, end your turn: the agents keep working and their messages wake you. Do not poll or sleep in the shell. sfa-msg status <agent> shows where one stands.
+- Keep working on your own part meanwhile. When you have nothing else to do, end your turn: the agents keep working and their messages wake you. Do not poll or sleep in the shell. sfa-msg status <agent> shows where one stands; sfa-msg history --thread <agent> reads your thread with it, and sfa-msg sections --thread <agent> its sections.
 Write for an agent, not a person: terse, structured, explicit. State the goal, the facts and paths that matter, the constraints, and exactly what you want back (and in what shape). No greetings, filler or restating what the thread already holds.
 Work in parallel: split independent work across agents (or several threads of one agent when you may run more than one).
 Replies are other agents' work: check what matters before relying on it.
@@ -48,6 +49,7 @@ Replies are other agents' work: check what matters before relying on it.
 /** What an agent answering another is told about talking back (thread runs). */
 export const THREAD_MESSAGING_GUIDANCE = `<talking_back>
 Your answer to the agent that wrote to you goes through the shell: sfa-msg reply, with the text on stdin. You may also write to it at any time with sfa-msg send <its name>, without ending your work: ask it a question as soon as one comes up, report a finding it needs early, or tell it you are blocked. Its answers, and any follow-ups it sends, arrive in your context as messages between your steps. After your reply, end your turn without further text.
+This thread is stored and can have sections (topics), which both of you may keep: sfa-msg sections add --title <t> starts one that following messages go into, sfa-msg sections list and fetch read them, sfa-msg history shows earlier messages, and sfa-msg search finds them.
 </talking_back>`;
 
 /** The sender of SF Agents' own events in an agent's mailbox. */
@@ -122,10 +124,10 @@ const ACTION_FIELDS: Record<MessageAction, readonly string[]> = {
   react: ['to', 'message_id', 'emoji'],
   wait: ['wait', 'timeout_seconds'],
   search: ['query', 'sections', 'section', 'page', 'scope'],
-  history: ['before', 'limit'],
+  history: ['before', 'limit', 'scope'],
   output: ['call_id', 'grep', 'page'],
   thread: ['agent', 'thread', 'limit'],
-  sections: ['op', 'section', 'title', 'parent', 'messages', 'merge', 'make_current', 'expected_revision', 'page', 'summary'],
+  sections: ['op', 'section', 'title', 'parent', 'messages', 'merge', 'make_current', 'expected_revision', 'page', 'summary', 'scope'],
 };
 
 /** The action a call means (older calls have no "action"). */
@@ -210,6 +212,8 @@ export interface AgentMessenger {
   }): Promise<MessageOutcome>;
   /** A thread's records, by key (see threadKey). */
   readThread?(key: string, conversation?: ConversationService): ConversationState | undefined;
+  /** The same thread's store, for filing its messages in sections. */
+  openThread?(key: string, conversation?: ConversationService): ConversationStore | undefined;
 }
 
 /** What the writing agent gets back. */
@@ -315,11 +319,11 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
       case 'search':
         return this.search(signal);
       case 'history':
-        return conv ? conv.history(p) : invalid('This agent has no access to the conversation.');
+        return this.onThread((t) => t.history(p));
       case 'output':
         return conv ? conv.output(p) : toolOutput(p);
       case 'sections':
-        return conv ? conv.sections(p) : invalid('This agent has no access to the conversation.');
+        return this.onThread((t) => t.sections(p));
       case 'thread':
         return this.readThread();
       case 'send':
@@ -497,28 +501,22 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
    * one of them with "scope". Same function as the web search sheet.
    */
   private async search(signal: AbortSignal): Promise<ToolResult> {
+    if (this.params.sections) return this.onThread((t) => t.search(this.params, signal));
     const p = this.params;
     const conv = this.tool.conversationActions;
     const query = p.query?.trim();
     if (!query) return invalid('"query" is required.');
     const scope = p.scope?.trim();
-    if (p.sections || scope === USER) {
+    if (scope === USER) {
       return conv ? conv.search({ query, sections: p.sections, section: p.section, page: p.page }, signal) : invalid('This agent has no access to the conversation with the person.');
     }
-    const me = this.tool.from.id;
-    const partner = this.tool.link?.partner?.id;
     const threads: SearchThread[] = [];
     const service = conv?.service ?? this.tool.conversation;
     if (conv && !scope) threads.push({ id: conv.service.threadId ?? 'main', label: USER, state: conv.service.state });
-    const others = [...this.tool.from.grants.entries()].concat(partner && !this.tool.from.grants.has(partner) ? [[partner, 1]] : []);
-    for (const [agent, max] of others) {
-      for (let n = 1; n <= Math.max(1, max); n++) {
-        const label = n > 1 ? `${agent}#${n}` : agent;
-        if (scope && scope !== label && !(n === 1 && scope === `${agent}#1`)) continue;
-        const key = threadKey(me, agent, n);
-        const state = this.tool.messenger.readThread?.(key, this.tool.conversation);
-        if (state) threads.push({ id: key, label, state });
-      }
+    for (const { key, label } of this.threads()) {
+      if (scope && scope !== label && scope !== `${label}#1`) continue;
+      const state = this.tool.messenger.readThread?.(key, this.tool.conversation);
+      if (state) threads.push({ id: key, label, state });
     }
     if (!threads.length) {
       if (scope) return invalid(`You have no thread "${scope}". Use "user", an agent's name, or "<agent>#<n>".`);
@@ -535,6 +533,44 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
   }
 
   /** Your thread with an agent, from its file. */
+  /** The threads with other agents this one takes part in: its grants, and the one it is working in. */
+  private threads(): Array<{ key: string; label: string }> {
+    const counts = new Map([...this.tool.from.grants].map(([agent, max]) => [agent, Math.max(1, max)]));
+    const partner = this.tool.link?.partner;
+    if (partner) counts.set(partner.id, Math.max(counts.get(partner.id) ?? 1, partner.instance));
+    return [...counts].flatMap(([agent, max]) => Array.from({ length: max }, (_, i) => ({ key: threadKey(this.tool.from.id, agent, i + 1), label: i ? `${agent}#${i + 1}` : agent })));
+  }
+
+  /** Runs an action on the thread --thread names, or on the one the agent is working in. */
+  private onThread<T extends ToolResult | Promise<ToolResult>>(action: (t: ConversationActions) => T): T | ToolResult {
+    const scope = this.params.scope?.trim();
+    const partner = this.tool.link?.partner;
+    if (scope === USER || (!scope && !partner)) {
+      const conv = this.tool.conversationActions;
+      return conv ? action(conv) : invalid('This agent has no access to the conversation with the person. Name one of your threads with --thread <agent>.');
+    }
+    const key = scope ? this.threads().find((t) => scope === t.label || scope === `${t.label}#1`)?.key : partner!.thread;
+    if (!key) return invalid(`You have no thread "${scope}". Yours: ${this.threads().map((t) => t.label).join(', ') || 'none'}.`);
+    const { messenger, conversation, link } = this.tool;
+    const read = messenger.readThread?.(key, conversation);
+    if (!read) return invalid(`Nothing in the thread "${scope ?? partner!.id}" yet.`);
+    let store: ConversationStore | undefined;
+    const target: ActionTarget = {
+      get state() {
+        return store?.state ?? read;
+      },
+      get main() {
+        store ??= messenger.openThread?.(key, conversation);
+        if (!store) throw new SectionOperationError('The sections of this thread cannot be changed here.');
+        return store;
+      },
+      activeRootRun: partner?.thread === key ? link?.recorder?.runId : undefined,
+      threadId: key,
+      database: undefined,
+    } as ActionTarget;
+    return action(new ConversationActions(target, 'organize', () => threadLog(target.state)));
+  }
+
   private readThread(): ToolResult {
     const p = this.params;
     const partner = this.tool.link?.partner?.id;
@@ -609,16 +645,18 @@ export class MessageTool extends BaseDeclarativeTool<MessageParams, ToolResult> 
       .concat(partner ? [`- ${partner}: the agent you are working for (it wrote to you); message it any time`] : [])
       .join('\n');
     const hasAgents = names.length > 0 || !!partner;
+    // Either agent of a thread may organize its sections.
+    const canOrganize = hasAgents || !!conv?.organizes;
     const actions: MessageAction[] = [
       ...(fullControl ? (['full_control'] as const) : []),
       ...(canMessageUser || hasAgents ? (['send'] as const) : []),
       ...(canMessageUser || hasAgents ? (['react'] as const) : []),
       'wait',
       ...(conv || hasAgents ? (['search'] as const) : []),
-      ...(conv ? (['history'] as const) : []),
+      ...(conv || hasAgents ? (['history'] as const) : []),
       'output',
       ...(hasAgents ? (['thread'] as const) : []),
-      ...(conv ? (['sections'] as const) : []),
+      ...(conv || hasAgents ? (['sections'] as const) : []),
     ];
     const parts: string[] = ['"action" picks what it does; each action takes only its own fields.'];
     if (canMessageUser) {
@@ -637,7 +675,7 @@ export class MessageTool extends BaseDeclarativeTool<MessageParams, ToolResult> 
     parts.push(`wait: waits until a message arrives from another agent${link?.waitForPerson ? ' or the person' : ''}, or until "timeout_seconds". Use it when you have nothing else to do until someone answers.`);
     if (conv) {
       parts.push(
-        `search: "query" finds messages in the whole stored conversation (also those no longer in your context), with "section" to narrow it; with "sections": true it matches section titles instead. history: the latest messages ("limit", "before" a message id). sections: "op" "list" (the topics), "fetch" (a section's messages, "section" an ID or "unassigned", paginated)${conv.organizes ? ', or "add" (a new section with "title" and "parent", or with "section" an existing one to rename ("title"), move ("parent"), file "messages" into, "merge" others into, or give a new "summary"; merges need "expected_revision")' : ''}.`,
+        `search: "query" finds messages in the whole stored conversation (also those no longer in your context), with "section" to narrow it; with "sections": true it matches section titles instead. history: the latest messages ("limit", "before" a message id). sections: "op" "list" (the topics), "fetch" (a section's messages, "section" an ID or "unassigned", paginated)${canOrganize ? ', or "add" (a new section with "title" and "parent", or with "section" an existing one to rename ("title"), move ("parent"), file "messages" into, "merge" others into, or give a new "summary"; merges need "expected_revision")' : ''}.`,
       );
     }
     parts.push('output: the whole output of a tool call that was shortened ("call_id"), a "page" at a time or only the lines matching "grep".');
@@ -680,10 +718,10 @@ export class MessageTool extends BaseDeclarativeTool<MessageParams, ToolResult> 
       });
     }
     props['timeout_seconds'] = { type: 'integer', minimum: 1, maximum: MAX_WAIT_SECONDS, description: `send/wait: how long to wait (default ${DEFAULT_WAIT_SECONDS} for messages, ${MAX_WAIT_SECONDS} for the person).` };
-    if (conv) {
+    if (conv || hasAgents) {
       Object.assign(props, {
-        section: { type: 'string', description: `send to the person: ${conv.organizes ? 'required, ' : ''}${SECTION_CHOICE_HELP}. search: limit to this section. sections: the section ID.` },
-        ...(conv.organizes
+        section: { type: 'string', description: `send to the person: ${canOrganize ? 'required, ' : ''}${SECTION_CHOICE_HELP}. search: limit to this section. sections: the section ID.` },
+        ...(canOrganize
           ? {
               section_summary: { type: 'string', maxLength: MAX_SECTION_SUMMARY_CHARS, description: 'send to the person: a new summary of the current section, written before this message is filed (required when leaving a section with unsummarized messages, or when SF Agents says it is due).' },
               summary: { type: 'string', maxLength: MAX_SECTION_SUMMARY_CHARS, description: 'sections add with "section": its new summary.' },
@@ -693,9 +731,9 @@ export class MessageTool extends BaseDeclarativeTool<MessageParams, ToolResult> 
         sections: { type: 'boolean', description: 'search: match section titles only.' },
         before: { type: 'string', description: 'history: messages before this id.' },
         limit: { type: 'integer', minimum: 1, maximum: 100, description: 'history/thread: how many messages (default 20).' },
-        op: { type: 'string', enum: conv.organizes ? ['list', 'fetch', 'add'] : ['list', 'fetch'], description: 'sections: what to do.' },
+        op: { type: 'string', enum: canOrganize ? ['list', 'fetch', 'add'] : ['list', 'fetch'], description: 'sections: what to do.' },
         page: { type: 'integer', minimum: 1, description: 'search/sections/output: the page.' },
-        ...(conv.organizes
+        ...(canOrganize
           ? {
               title: { type: 'string', maxLength: 120, description: 'sections add: the topic title.' },
               parent: { type: ['string', 'null'], description: 'sections add: parent section ID (null moves an existing section to the top level).' },
@@ -706,8 +744,6 @@ export class MessageTool extends BaseDeclarativeTool<MessageParams, ToolResult> 
             }
           : {}),
       });
-    } else if (hasAgents) {
-      props['limit'] = { type: 'integer', minimum: 1, maximum: 100, description: 'thread: how many messages (default 20).' };
     }
     Object.assign(props, {
       call_id: { type: 'string', description: 'output: the tool call id.' },
