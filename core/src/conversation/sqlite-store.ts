@@ -12,6 +12,7 @@
  * is validated against the reconstructed state before the transaction runs.
  */
 
+import { randomBytes } from 'node:crypto';
 import type { WaitRow } from '../schedule/waits.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -51,6 +52,37 @@ export interface ScheduleRow {
   lastRun: number | null;
   lastResult: string | null;
   nextRun: number | null;
+}
+
+const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+/** A ULID: the time (sortable), then 80 random bits. */
+export function ulid(time: string | number = Date.now()): string {
+  let ms = typeof time === 'number' ? time : Date.parse(time);
+  if (!Number.isFinite(ms) || ms < 0) ms = Date.now();
+  let head = '';
+  for (let i = 0; i < 10; i++) {
+    head = CROCKFORD[ms % 32]! + head;
+    ms = Math.floor(ms / 32);
+  }
+  return head + [...randomBytes(16)].map((b) => CROCKFORD[b & 31]).join('');
+}
+
+/** Every message and thread has a global id (ULID); rows from before them get theirs once. */
+function addGlobalIds(db: Database): void {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const [table, time] of [['threads', 'created'], ['messages', 'time']] as const) {
+      if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c['name'] === 'uid')) db.exec(`ALTER TABLE ${table} ADD COLUMN uid TEXT`);
+      const set = db.prepare(`UPDATE ${table} SET uid = ? WHERE rowid = ?`);
+      for (const r of db.prepare(`SELECT rowid AS n, ${time} AS time FROM ${table} WHERE uid IS NULL`).all()) set.run(ulid(String(r['time'])), r['n']);
+      db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${table}_uid ON ${table}(uid)`);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 function openDatabase(file: string): Database {
@@ -145,6 +177,7 @@ function openDatabase(file: string): Database {
   const hadFts = !!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'message_fts'").get();
   db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(content, content='messages', content_rowid='rowid', tokenize='unicode61 remove_diacritics 2')");
   if (!hadFts) db.exec("INSERT INTO message_fts(message_fts) VALUES ('rebuild')");
+  addGlobalIds(db);
   db.prepare("INSERT INTO meta (key, value) VALUES ('schema', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(SCHEMA_VERSION));
   return db;
 }
@@ -266,7 +299,7 @@ export class ConversationDatabase {
     if (!this.vectors) return [];
     return this.db
       .prepare(
-        "SELECT m.rowid AS rowid, m.thread AS thread, m.content AS content FROM messages m WHERE m.role IN ('user', 'assistant') AND length(trim(m.content)) > 0 AND NOT EXISTS (SELECT 1 FROM message_vec v WHERE v.rowid = m.rowid) ORDER BY m.rowid LIMIT ?",
+        "SELECT m.rowid AS rowid, m.thread AS thread, m.content AS content FROM messages m WHERE m.role IN ('user', 'assistant', 'sent') AND length(trim(m.content)) > 0 AND NOT EXISTS (SELECT 1 FROM message_vec v WHERE v.rowid = m.rowid) ORDER BY m.rowid LIMIT ?",
       )
       .all(limit)
       .map((r) => ({ rowid: Number(r['rowid']), thread: String(r['thread']), content: String(r['content']) }));
@@ -275,7 +308,7 @@ export class ConversationDatabase {
   /** How many messages have a vector, and how many could. */
   embeddingProgress(): { done: number; total: number } {
     if (!this.vectors) return { done: 0, total: 0 };
-    const total = Number(this.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE role IN ('user', 'assistant') AND length(trim(content)) > 0").get()?.['n'] ?? 0);
+    const total = Number(this.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE role IN ('user', 'assistant', 'sent') AND length(trim(content)) > 0").get()?.['n'] ?? 0);
     const done = Number(this.db.prepare('SELECT COUNT(*) AS n FROM message_vec').get()?.['n'] ?? 0);
     return { done, total };
   }
@@ -685,7 +718,21 @@ export class ConversationDatabase {
     return !!this.db.prepare('SELECT 1 FROM threads WHERE id = ?').get(id);
   }
 
-  /** The thread that holds a message (ids are global). */
+  /** The global id (ULID) of a thread, or of a message in it. */
+  globalId(thread: string, message?: string): string | undefined {
+    const r = message === undefined ? this.db.prepare('SELECT uid FROM threads WHERE id = ?').get(thread) : this.db.prepare('SELECT uid FROM messages WHERE id = ?').get(globalMessageId(thread, message));
+    return r?.['uid'] != null ? String(r['uid']) : undefined;
+  }
+
+  /** What a global id points to: a thread, or one message in it. */
+  locate(uid: string): { thread: string; message?: string } | undefined {
+    const m = this.db.prepare('SELECT thread, id FROM messages WHERE uid = ?').get(uid);
+    if (m) return { thread: String(m['thread']), message: localMessageId(String(m['thread']), String(m['id'])) };
+    const t = this.db.prepare('SELECT id FROM threads WHERE uid = ?').get(uid);
+    return t ? { thread: String(t['id']) } : undefined;
+  }
+
+  /** The thread that holds a message, by its key in the messages table. */
   threadOfMessage(messageId: string): string | undefined {
     const r = this.db.prepare('SELECT thread FROM messages WHERE id = ?').get(messageId);
     return r ? String(r['thread']) : undefined;
@@ -756,7 +803,7 @@ export class ConversationDatabase {
     const db = this.db;
     {
       if (record.kind === 'conversation') {
-        db.prepare('INSERT INTO threads (id, kind, agent, run, parent_run, created, updated, next_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+        db.prepare('INSERT INTO threads (id, kind, agent, run, parent_run, created, updated, next_seq, uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
           thread,
           record.conversationKind,
           record.agent ?? null,
@@ -765,6 +812,7 @@ export class ConversationDatabase {
           record.time,
           record.time,
           record.seq + 1,
+          ulid(record.time),
         );
       } else {
         const r = db.prepare('UPDATE threads SET updated = ?, next_seq = ? WHERE id = ? AND next_seq = ?').run(record.time, record.seq + 1, thread, record.seq);
@@ -773,7 +821,7 @@ export class ConversationDatabase {
       db.prepare('INSERT INTO events (thread, seq, kind, time, data) VALUES (?, ?, ?, ?, ?)').run(thread, record.seq, record.kind, record.time, JSON.stringify(record));
       if (record.kind === 'message') {
         const m = record as MessageRecord;
-        db.prepare('INSERT INTO messages (id, thread, seq, run, role, agent, time, mode, content) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+        db.prepare('INSERT INTO messages (id, thread, seq, run, role, agent, time, mode, content, uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
           globalMessageId(thread, m.id),
           thread,
           m.seq,
@@ -783,13 +831,14 @@ export class ConversationDatabase {
           m.time,
           m.mode ?? null,
           m.content,
+          ulid(m.time),
         );
         // The full-text index is written in the same transaction as the message.
         db.prepare("INSERT INTO message_fts (rowid, content) SELECT rowid, content FROM messages WHERE id = ?").run(globalMessageId(thread, m.id));
       } else if (record.kind === 'sent' && record.text) {
         // What the agent said is searchable like any message (role "sent").
         const id = globalMessageId(thread, record.id);
-        db.prepare('INSERT INTO messages (id, thread, seq, run, role, agent, time, mode, content) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+        db.prepare('INSERT INTO messages (id, thread, seq, run, role, agent, time, mode, content, uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
           id,
           thread,
           record.seq,
@@ -799,6 +848,7 @@ export class ConversationDatabase {
           record.time,
           record.mode ?? null,
           record.text,
+          ulid(record.time),
         );
         db.prepare('INSERT INTO message_fts (rowid, content) SELECT rowid, content FROM messages WHERE id = ?').run(id);
       }
@@ -816,7 +866,7 @@ export class ConversationDatabase {
 /**
  * The key a message has in the database's messages table. Today's records
  * keep their per-thread `m<seq>` ids (the model and the chat use them), so
- * the table key adds the thread; new records will carry global ids.
+ * the table key adds the thread. Each row also has a ULID (globalId, locate).
  */
 export function globalMessageId(thread: string, id: string): string {
   return `${thread}/${id}`;
