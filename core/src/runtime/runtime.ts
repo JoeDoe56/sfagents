@@ -1,3 +1,4 @@
+import { networkLog } from '../container/network-log.js';
 import { useJobDatabase } from '../tools/background-jobs.js';
 import type { ConversationDatabase } from '../conversation/sqlite-store.js';
 import { containerManager, CONTAINER_WORKSPACES } from '../container/containers.js';
@@ -389,6 +390,10 @@ export class AgentRuntime implements AgentMessenger {
     this.conversation = options.conversation;
     this.threads = new ThreadService(options.conversation?.dir, undefined, options.conversation?.database);
     if (options.conversation?.database) useJobDatabase(options.conversation.database);
+    if (options.conversation?.database) {
+      networkLog().useDatabase(options.conversation.database);
+      this.fullControl.journal.useDatabase(options.conversation.database);
+    }
     this.web = options.web ?? new BrightDataWeb(() => new ProviderRegistry().webKey());
     if (options.git) this.git = options.git;
     if (options.scheduler) this.scheduler = options.scheduler;

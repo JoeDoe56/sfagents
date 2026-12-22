@@ -1,3 +1,4 @@
+import type { ConversationDatabase } from '../conversation/sqlite-store.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
@@ -16,6 +17,20 @@ const SECRET = /^(?:\.env(?:\..*)?|\.git|\.npmrc|\.pypirc|\.netrc|\.git-credenti
 /** Only files in the requested folders are journaled; symlinks and credentials are never copied. */
 export class RollbackJournal {
   constructor(readonly dir = path.join(sfagentsHome(), 'full-control'), private readonly excluded: readonly string[] = []) {}
+
+  private db: ConversationDatabase | undefined;
+
+  /** Keeps the index of journals in the database; the ones from before it are added once. */
+  useDatabase(db: ConversationDatabase): void {
+    db.importOnce('rollback-journals', () => {
+      try {
+        for (const j of this.fromFiles()) db.putRollbackJournal(j);
+      } catch {
+        // an unreadable folder: only new journals are listed
+      }
+    });
+    this.db = db;
+  }
 
   private scan(folders: readonly string[], save: boolean): Snapshot[] {
     const files: Snapshot[] = [];
@@ -45,7 +60,7 @@ export class RollbackJournal {
     if (!/^[\da-f-]{36}$/.test(id)) throw new Error('Invalid journal id.');
     return path.join(this.dir, `${id}.json`);
   }
-  private write(j: Journal): void { fs.mkdirSync(this.dir, { recursive: true }); fs.writeFileSync(this.file(j.id), JSON.stringify(j), { mode: 0o600 }); }
+  private write(j: Journal): void { fs.mkdirSync(this.dir, { recursive: true }); fs.writeFileSync(this.file(j.id), JSON.stringify(j), { mode: 0o600 }); const { before: _b, after: _a, ...index } = j; this.db?.putRollbackJournal(index); }
   read(id: string): Journal { return JSON.parse(fs.readFileSync(this.file(id), 'utf8')); }
   start(agent: string, folders: string[]): Journal {
     const j: Journal = { id: randomUUID(), agent, folders, started: new Date().toISOString(), before: this.scan(folders, true) };
@@ -58,6 +73,11 @@ export class RollbackJournal {
     this.write(j);
   }
   list(): Array<Omit<Journal, 'before' | 'after'>> {
+    // A journal whose file is gone cannot be shown or undone.
+    if (this.db) return (this.db.rollbackJournals() as Array<Omit<Journal, 'before' | 'after'>>).filter((j) => fs.existsSync(this.file(j.id)));
+    return this.fromFiles();
+  }
+  private fromFiles(): Array<Omit<Journal, 'before' | 'after'>> {
     if (!fs.existsSync(this.dir)) return [];
     return fs.readdirSync(this.dir).filter((n) => /^[\da-f-]{36}\.json$/.test(n)).map((n) => {
       const { before: _b, after: _a, ...j } = this.read(n.slice(0, -5)); return j;

@@ -7,7 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { sfagentsHome } from '@sfagents/core';
+import { sfagentsHome, type ConversationDatabase } from '@sfagents/core';
 
 /** The folder of the daily log files: SFAGENTS_LOG_DIR, else "logs" in SF Agents' own folder. "off" turns the files off. */
 export function defaultLogDir(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -29,6 +29,13 @@ export interface LogLine {
 
 const LEVEL = /^(error|failed|could not|couldn't)\b|\b(error|failed)\b:/i;
 const WARNING = /^(warning|note)\b/i;
+
+/** The agent a line is about, when it names one ("model: main > worker turn 3: ..."). */
+export function agentOfLine(text: string): string | undefined {
+  const path = /^model: (.+?)(?: turn \d+:| run ended|: )/.exec(text)?.[1];
+  if (path) return path.split(' > ').at(-1);
+  return /^wake: (.+) woken by /.exec(text)?.[1] ?? /^wait \S+ for (.+) fired:/.exec(text)?.[1];
+}
 
 export class LogBook {
   private readonly kept: LogLine[] = [];
@@ -83,6 +90,7 @@ export class LogBook {
       if (!part.trim()) continue;
       const line: LogLine = { seq: ++this.seq, time: new Date().toISOString(), text: part, level: level ?? (LEVEL.test(part) ? 'error' : WARNING.test(part) ? 'warning' : 'info') };
       this.kept.push(line);
+      this.store(line);
       if (this.dir && !this.fileFailed) {
         try {
           fs.appendFileSync(this.file(line.time), lineText(line));
@@ -94,6 +102,26 @@ export class LogBook {
       if (this.kept.length > this.max) this.kept.splice(0, this.kept.length - this.max);
       for (const l of this.listeners) l(line);
     }
+  }
+
+  private db: ConversationDatabase | undefined;
+
+  /** Keeps every line in the database from now on, with the ones so far. */
+  useDatabase(db: ConversationDatabase): void {
+    if (this.db === db) return;
+    this.db = db;
+    for (const line of this.kept) this.store(line);
+  }
+
+  private store(line: LogLine): void {
+    const agent = agentOfLine(line.text);
+    this.db?.addLog({ kind: 'app', time: line.time, ...(agent ? { agent } : {}), data: { text: line.text, level: line.level } });
+  }
+
+  /** Lines about an agent and from a stretch of time, oldest first; with a database also from earlier starts. */
+  query(o: { agent?: string; from?: string; to?: string; limit?: number }): LogLine[] {
+    if (this.db) return this.db.logs('app', o).map((r) => ({ seq: r.n, time: r.time, ...(r.data as Pick<LogLine, 'text' | 'level'>) }));
+    return this.kept.filter((l) => (!o.agent || agentOfLine(l.text) === o.agent) && (!o.from || l.time >= o.from) && (!o.to || l.time <= o.to)).slice(-(o.limit ?? this.max));
   }
 
   lines(): LogLine[] {

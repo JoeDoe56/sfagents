@@ -122,6 +122,9 @@ function openDatabase(file: string): Database {
     CREATE TABLE IF NOT EXISTS reactions (thread TEXT NOT NULL REFERENCES threads(id), target TEXT NOT NULL, message TEXT NOT NULL REFERENCES messages(id), emoji TEXT NOT NULL, PRIMARY KEY (thread, target));
     CREATE TABLE IF NOT EXISTS read_state (thread TEXT PRIMARY KEY REFERENCES threads(id), message TEXT NOT NULL, time TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS logs (n INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, time TEXT NOT NULL, agent TEXT, json TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS logs_time ON logs(kind, time);
+    CREATE TABLE IF NOT EXISTS rollback_journals (id TEXT PRIMARY KEY, agent TEXT NOT NULL, started TEXT NOT NULL, json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS approvals (agent TEXT NOT NULL, tool TEXT NOT NULL, created TEXT NOT NULL, PRIMARY KEY (agent, tool));
     CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, pid INTEGER NOT NULL, json TEXT NOT NULL, output TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS git_repos (name TEXT PRIMARY KEY, url TEXT NOT NULL, default_branch TEXT NOT NULL);
@@ -185,6 +188,17 @@ export function ftsQuery(query: string): string {
     .split(/[^\p{L}\p{N}_]+/u)
     .filter(Boolean);
   return [...new Set(words)].map((w) => `"${w.replace(/"/g, '""')}"*`).join(' ');
+}
+
+/** Log lines older than this are deleted. */
+export const LOG_KEEP_DAYS = 14;
+
+/** A line of the app's log or of the network log. */
+export interface LogRow {
+  kind: 'app' | 'network';
+  time: string;
+  agent?: string;
+  data: unknown;
 }
 
 /**
@@ -558,6 +572,72 @@ export class ConversationDatabase {
     this.db.prepare('DELETE FROM approvals WHERE agent = ? AND tool = ?').run(agent, tool);
   }
 
+  private logBuffer: LogRow[] = [];
+  private logTimer: NodeJS.Timeout | undefined;
+  private logsPruned = 0;
+
+  /** Adds a log line. Lines are written together, about once a second. */
+  addLog(row: LogRow): void {
+    if (this.closed) return;
+    this.logBuffer.push(row);
+    if (this.logTimer) return;
+    this.logTimer = setTimeout(() => this.flushLogs(), 1000);
+    this.logTimer.unref();
+  }
+
+  /** @internal Writes log rows at once (inside importOnce, or from flushLogs). */
+  putLogs(rows: readonly LogRow[]): void {
+    const insert = this.db.prepare('INSERT INTO logs (kind, time, agent, json) VALUES (?, ?, ?, ?)');
+    for (const r of rows) insert.run(r.kind, r.time, r.agent ?? null, JSON.stringify(r.data));
+  }
+
+  /** Writes the waiting lines, and now and then drops the ones past their time. Logging never throws. */
+  flushLogs(): void {
+    clearTimeout(this.logTimer);
+    this.logTimer = undefined;
+    const rows = this.logBuffer.splice(0);
+    if (this.closed) return;
+    try {
+      this.transaction(() => {
+        this.putLogs(rows);
+        if (Date.now() - this.logsPruned < 3_600_000) return;
+        this.logsPruned = Date.now();
+        this.db.prepare('DELETE FROM logs WHERE time < ?').run(new Date(Date.now() - LOG_KEEP_DAYS * 86_400_000).toISOString());
+      });
+    } catch {
+      // a full disk must not stop SF Agents
+    }
+  }
+
+  /** Log lines of one kind, oldest first: the newest `limit` that match. `from` and `to` are ISO times. */
+  logs(kind: LogRow['kind'], o: { agent?: string; from?: string; to?: string; limit?: number } = {}): Array<LogRow & { n: number }> {
+    this.flushLogs();
+    const where = ['kind = ?'];
+    const args: Array<string | number> = [kind];
+    for (const [sql, value] of [['agent = ?', o.agent], ['time >= ?', o.from], ['time <= ?', o.to]] as const) {
+      if (!value) continue;
+      where.push(sql);
+      args.push(value);
+    }
+    return this.db
+      .prepare(`SELECT n, time, agent, json FROM logs WHERE ${where.join(' AND ')} ORDER BY n DESC LIMIT ?`)
+      .all(...args, o.limit ?? 5000)
+      .reverse()
+      .map((r) => ({ n: Number(r['n']), kind, time: String(r['time']), ...(r['agent'] != null ? { agent: String(r['agent']) } : {}), data: JSON.parse(String(r['json'])) as unknown }));
+  }
+
+  /** The full-control sessions' rollback journals, newest first (their snapshots are files). */
+  rollbackJournals(): unknown[] {
+    return this.db
+      .prepare('SELECT json FROM rollback_journals ORDER BY started DESC')
+      .all()
+      .map((r) => JSON.parse(String(r['json'])) as unknown);
+  }
+
+  putRollbackJournal(j: { id: string; agent: string; started: string }): void {
+    this.db.prepare('INSERT INTO rollback_journals (id, agent, started, json) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json').run(j.id, j.agent, j.started, JSON.stringify(j));
+  }
+
   /** Messages and events waiting for an agent, oldest first. They stay until the agent's conversation has them. */
   queued(): Array<{ id: string; agent: string; event: unknown }> {
     return this.db
@@ -709,6 +789,7 @@ export class ConversationDatabase {
   }
 
   close(): void {
+    this.flushLogs();
     if (this.closed) return;
     this.closed = true;
     this.db.close();

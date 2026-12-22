@@ -296,6 +296,21 @@ interface PendingApproval {
   resolve: (decision: ConfirmationDecision) => void;
 }
 
+/** The agent and time filters of a log request; undefined when there are none. */
+function logFilter(q: URLSearchParams): { agent?: string; from?: string; to?: string } | undefined {
+  const out: { agent?: string; from?: string; to?: string } = {};
+  const agent = q.get('agent');
+  if (agent) out.agent = agent;
+  for (const k of ['from', 'to'] as const) {
+    const v = q.get(k);
+    if (!v) continue;
+    const t = Date.parse(v);
+    if (Number.isNaN(t)) throw new HttpError(400, `"${k}" must be a time.`);
+    out[k] = new Date(t).toISOString();
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 class HttpError extends Error {
   constructor(
     readonly status: number,
@@ -545,6 +560,7 @@ export class WebServer {
       (pathname) => this.ownNames.has(decodeURIComponent(pathname.split('/')[1] ?? '')),
     );
     this.logs = options.logs ?? new LogBook();
+    if (options.conversation.database) this.logs.useDatabase(options.conversation.database);
     // Detailed logs (model requests, usage) go to a daily file too; the CLI turns it on for the app.
     if (options.logDir) {
       const file = this.logs.writeTo(options.logDir);
@@ -1525,7 +1541,7 @@ export class WebServer {
         if (parts[1] === 'network') {
           // What the agents' containers connected to (allowed and refused), newest first.
           const node = this.session.node;
-          return sendJson(res, 200, { agent: node.id, level: node.definition.network, entries: networkLog().entries().slice(-200).reverse() });
+          return sendJson(res, 200, { agent: node.id, level: node.definition.network, entries: networkLog().query({ ...logFilter(url.searchParams), limit: 200 }).reverse() });
         }
         if (parts[1]) throw new HttpError(404, 'Not found.');
         return sendJson(res, 200, this.agentInfo());
@@ -1555,7 +1571,11 @@ export class WebServer {
         return sendJson(res, 200, await this.status());
       case 'GET logs':
         this.checkFetchSite(req);
-        return sendJson(res, 200, { lines: this.logs.lines() });
+        {
+          // ?agent=, ?from= and ?to= (ISO times) narrow it, and reach back over earlier starts.
+          const filter = logFilter(url.searchParams);
+          return sendJson(res, 200, { lines: filter ? this.logs.query(filter) : this.logs.lines() });
+        }
       case 'GET events':
         return this.openEvents(req, res);
       case 'POST messages':

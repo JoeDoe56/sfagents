@@ -5,6 +5,7 @@
  * agent sheet and the TUI show it across restarts.
  */
 
+import type { ConversationDatabase, LogRow } from '../conversation/sqlite-store.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { sfagentsHome } from '../settings/home.js';
@@ -23,6 +24,8 @@ export interface NetworkLogEntry {
 const MAX_LOG = 500;
 /** The file starts over from the kept entries past this size. */
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+const toRow = (e: NetworkLogEntry): LogRow => ({ kind: 'network', time: e.time, agent: e.agent, data: e });
 
 export class NetworkLog {
   private log: NetworkLogEntry[] = [];
@@ -44,6 +47,22 @@ export class NetworkLog {
     }
   }
 
+  private db: ConversationDatabase | undefined;
+
+  /** Keeps the log in the database from now on; the file from before it is imported once. */
+  useDatabase(db: ConversationDatabase): void {
+    if (this.db === db) return;
+    db.importOnce('network-log', () => db.putLogs(this.log.map(toRow)));
+    this.db = db;
+    this.log = this.query({ limit: MAX_LOG });
+  }
+
+  /** Stored entries of an agent and a stretch of time, oldest first (without a database: the last ones in memory). */
+  query(o: { agent?: string; from?: string; to?: string; limit?: number } = {}): NetworkLogEntry[] {
+    if (this.db) return this.db.logs('network', o).map((r) => r.data as NetworkLogEntry);
+    return this.log.filter((e) => (!o.agent || e.agent === o.agent) && (!o.from || e.time >= o.from) && (!o.to || e.time <= o.to)).slice(-(o.limit ?? MAX_LOG));
+  }
+
   entries(agent?: string): NetworkLogEntry[] {
     return agent ? this.log.filter((e) => e.agent === agent) : [...this.log];
   }
@@ -51,7 +70,8 @@ export class NetworkLog {
   add(entry: Omit<NetworkLogEntry, 'time'>): void {
     const full: NetworkLogEntry = { time: new Date().toISOString(), ...entry };
     this.log.push(full);
-    if (this.file) {
+    if (this.db) this.db.addLog(toRow(full));
+    else if (this.file) {
       try {
         fs.mkdirSync(path.dirname(this.file), { recursive: true });
         if ((fs.statSync(this.file, { throwIfNoEntry: false })?.size ?? 0) > MAX_FILE_BYTES) {
