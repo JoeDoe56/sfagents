@@ -119,6 +119,10 @@ function openDatabase(file: string): Database {
       updated TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS plan_history (thread TEXT NOT NULL, revision INTEGER NOT NULL, plan TEXT NOT NULL, replaced TEXT NOT NULL, PRIMARY KEY (thread, revision));
+    CREATE TABLE IF NOT EXISTS reactions (thread TEXT NOT NULL REFERENCES threads(id), target TEXT NOT NULL, message TEXT NOT NULL REFERENCES messages(id), emoji TEXT NOT NULL, PRIMARY KEY (thread, target));
+    CREATE TABLE IF NOT EXISTS read_state (thread TEXT PRIMARY KEY REFERENCES threads(id), message TEXT NOT NULL, time TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS event_queue (n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, agent TEXT NOT NULL, json TEXT NOT NULL);
   `);
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get();
   if (row && Number(row['value']) > SCHEMA_VERSION) {
@@ -398,6 +402,68 @@ export class ConversationDatabase {
       .prepare('SELECT revision, plan, replaced FROM plan_history WHERE thread = ? ORDER BY revision DESC')
       .all(thread)
       .map((r) => ({ revision: Number(r['revision']), plan: String(r['plan']), replaced: String(r['replaced']) }));
+  }
+
+  /** The person's reactions in a thread, by the id the chat gives the message. */
+  reactions(thread: string): Record<string, string> {
+    return Object.fromEntries(this.db.prepare('SELECT target, emoji FROM reactions WHERE thread = ?').all(thread).map((r) => [String(r['target']), String(r['emoji'])]));
+  }
+
+  /** Sets (null: removes) a reaction. A message that is not in the thread is refused by the database. */
+  putReaction(thread: string, target: string, emoji: string | null): void {
+    if (emoji === null) {
+      this.db.prepare('DELETE FROM reactions WHERE thread = ? AND target = ?').run(thread, target);
+      return;
+    }
+    // "<message id>:<call id>" (older conversations) belongs to that message.
+    const message = globalMessageId(thread, target.split(':')[0]!);
+    this.db.prepare('INSERT INTO reactions (thread, target, message, emoji) VALUES (?, ?, ?, ?) ON CONFLICT(thread, target) DO UPDATE SET emoji = excluded.emoji').run(thread, target, message, emoji);
+  }
+
+  /** The agent's newest message the person has seen in a thread. */
+  readState(thread: string): { id: string; time: string } | undefined {
+    const r = this.db.prepare('SELECT message, time FROM read_state WHERE thread = ?').get(thread);
+    return r ? { id: String(r['message']), time: String(r['time']) } : undefined;
+  }
+
+  putReadState(thread: string, seen: { id: string; time: string }): void {
+    this.db.prepare('INSERT INTO read_state (thread, message, time) VALUES (?, ?, ?) ON CONFLICT(thread) DO UPDATE SET message = excluded.message, time = excluded.time').run(thread, seen.id, seen.time);
+  }
+
+  /** A small JSON value kept under a name (page settings). */
+  appState(key: string): unknown {
+    const r = this.db.prepare('SELECT json FROM app_state WHERE key = ?').get(key);
+    return r ? (JSON.parse(String(r['json'])) as unknown) : undefined;
+  }
+
+  putAppState(key: string, value: unknown): void {
+    this.db.prepare('INSERT INTO app_state (key, json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET json = excluded.json').run(key, JSON.stringify(value));
+  }
+
+  /** Messages and events waiting for an agent, oldest first. They stay until the agent's conversation has them. */
+  queued(): Array<{ id: string; agent: string; event: unknown }> {
+    return this.db
+      .prepare('SELECT id, agent, json FROM event_queue ORDER BY n')
+      .all()
+      .map((r) => ({ id: String(r['id']), agent: String(r['agent']), event: JSON.parse(String(r['json'])) as unknown }));
+  }
+
+  enqueue(id: string, agent: string, event: unknown): void {
+    this.db.prepare('INSERT OR IGNORE INTO event_queue (id, agent, json) VALUES (?, ?, ?)').run(id, agent, JSON.stringify(event));
+  }
+
+  dequeue(id: string): void {
+    this.db.prepare('DELETE FROM event_queue WHERE id = ?').run(id);
+  }
+
+  /** Runs `fn` the first time only (moving older files in), in one transaction with the note that it ran. */
+  importOnce(name: string, fn: () => void): void {
+    const key = `import:${name}`;
+    if (this.db.prepare('SELECT 1 FROM meta WHERE key = ?').get(key)) return;
+    this.transaction(() => {
+      fn();
+      this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run(key, new Date().toISOString());
+    });
   }
 
   hasThread(id: string): boolean {

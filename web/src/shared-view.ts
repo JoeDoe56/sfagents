@@ -1,12 +1,13 @@
 /**
  * What every page shows the same way, kept on the computer rather than in
  * each browser: the Files window's favorites, view, sort order and hidden
- * files. Stored as web-view.json in the conversation's state directory;
+ * files. Stored in the conversation database (see state-slot.ts);
  * a change is sent to every open page.
  */
 
 import path from 'node:path';
-import { readJsonFile, writeFileAtomic } from '@sfagents/core';
+import type { ConversationDatabase } from '@sfagents/core';
+import { stateSlot, type StateSlot } from './state-slot.js';
 
 export interface SharedView {
   files: {
@@ -32,12 +33,12 @@ function clean(input: unknown): SharedView['files'] {
 }
 
 export class SharedViewStore {
-  private readonly file: string;
+  private readonly slot: StateSlot;
   private value: SharedView;
 
-  constructor(stateDir: string) {
-    this.file = path.join(stateDir, 'web-view.json');
-    const raw = readJsonFile<Record<string, unknown>>(this.file, {});
+  constructor(stateDir: string, db?: ConversationDatabase) {
+    this.slot = stateSlot('web-view', path.join(stateDir, 'web-view.json'), db);
+    const raw = (this.slot.read() ?? {}) as Record<string, unknown>;
     this.value = { files: clean(raw.files) };
   }
 
@@ -49,7 +50,7 @@ export class SharedViewStore {
   update(patch: unknown): SharedView {
     const files = patch && typeof patch === 'object' ? clean((patch as { files?: unknown }).files) : {};
     this.value = { files: { ...this.value.files, ...files } };
-    writeFileAtomic(this.file, `${JSON.stringify(this.value, null, 2)}\n`);
+    this.slot.write(this.value);
     return this.get();
   }
 }

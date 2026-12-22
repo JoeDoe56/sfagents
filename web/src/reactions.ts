@@ -1,11 +1,12 @@
 /**
  * Reactions: one emoji per message, added from the chat (double-tap or
  * hold → Add Reaction). They are for the reader only, so they live beside
- * the conversation (web-reactions.json) rather than in it.
+ * the conversation's records rather than in them.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeFileAtomic, type ConversationDatabase } from '@sfagents/core';
 
 /** At most a short emoji sequence (flags, skin tones and ZWJ families fit). */
 const MAX_EMOJI_LENGTH = 32;
@@ -20,15 +21,38 @@ export class ReactionStore {
   private readonly file: string | undefined;
   private value: Record<string, string> = {};
 
-  /** Without a folder (an incognito chat) the reactions stay in memory. */
-  constructor(stateDir: string | undefined) {
+  /**
+   * In the conversation database when there is one (web-reactions.json from
+   * before it is imported once, into the first thread opened: the main one).
+   * Without a folder (an incognito chat) the reactions stay in memory.
+   */
+  constructor(
+    stateDir: string | undefined,
+    private readonly stored?: { db: ConversationDatabase; thread: string },
+  ) {
     this.file = stateDir ? path.join(stateDir, 'web-reactions.json') : undefined;
-    if (!this.file) return;
+    if (stored) {
+      const { db, thread } = stored;
+      db.importOnce('web-reactions', () => {
+        for (const [id, emoji] of Object.entries(this.fromFile())) {
+          try {
+            db.putReaction(thread, id, emoji);
+          } catch {
+            // its message is not in the thread
+          }
+        }
+      });
+      this.value = db.reactions(thread);
+    } else this.value = this.fromFile();
+  }
+
+  private fromFile(): Record<string, string> {
+    if (!this.file) return {};
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Record<string, unknown>;
-      for (const [k, v] of Object.entries(raw)) if (typeof v === 'string' && isEmoji(v)) this.value[k] = v;
+      return Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string' && isEmoji(e[1])));
     } catch {
-      // none saved yet
+      return {}; // none saved yet
     }
   }
 
@@ -38,13 +62,10 @@ export class ReactionStore {
 
   /** Sets (or with null, removes) the reaction on message `id`. */
   set(id: string, emoji: string | null): Record<string, string> {
+    this.stored?.db.putReaction(this.stored.thread, id, emoji);
     if (emoji) this.value[id] = emoji;
     else delete this.value[id];
-    if (!this.file) return this.all();
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.value, null, 2));
-    fs.renameSync(tmp, this.file);
+    if (this.file && !this.stored) writeFileAtomic(this.file, JSON.stringify(this.value, null, 2));
     return this.all();
   }
 }

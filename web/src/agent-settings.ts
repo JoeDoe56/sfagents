@@ -5,9 +5,9 @@
  * model's context window.
  */
 
-import fs from 'node:fs';
 import path from 'node:path';
-import { OPENROUTER_BASE_URL, REASONING_EFFORTS, type AgentDefinition, type ReasoningEffort } from '@sfagents/core';
+import { OPENROUTER_BASE_URL, REASONING_EFFORTS, type AgentDefinition, type ConversationDatabase, type ReasoningEffort } from '@sfagents/core';
+import { stateSlot, type StateSlot } from './state-slot.js';
 
 /** The levels the slider offers, lowest first. */
 export const EFFORT_LEVELS: readonly ReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -26,13 +26,13 @@ export interface AgentSettings {
 }
 
 export class AgentSettingsStore {
-  private readonly file: string;
+  private readonly slot: StateSlot;
   private value: AgentSettings = {};
 
-  constructor(stateDir: string) {
-    this.file = path.join(stateDir, 'web-agent.json');
+  constructor(stateDir: string, db?: ConversationDatabase) {
+    this.slot = stateSlot('web-agent', path.join(stateDir, 'web-agent.json'), db);
     try {
-      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Record<string, unknown>;
+      const raw = this.slot.read() as Record<string, unknown>;
       if (typeof raw.agent === 'string') this.value.agent = raw.agent;
       const efforts: Record<string, ReasoningEffort> = {};
       if (raw.efforts && typeof raw.efforts === 'object') {
@@ -69,10 +69,7 @@ export class AgentSettingsStore {
 
   set(next: AgentSettings): AgentSettings {
     this.value = { ...next };
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.value, null, 2));
-    fs.renameSync(tmp, this.file);
+    this.slot.write(this.value);
     return this.get();
   }
 }

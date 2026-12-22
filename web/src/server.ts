@@ -707,8 +707,8 @@ export class WebServer {
       const plan = record ? this.usage.get(record.id) : undefined;
       return plan ? usageLine({ plan }) || undefined : undefined;
     };
-    this.agentSettings = new AgentSettingsStore(options.conversation.dir);
-    this.sharedView = new SharedViewStore(options.conversation.dir);
+    this.agentSettings = new AgentSettingsStore(options.conversation.dir, options.conversation.database);
+    this.sharedView = new SharedViewStore(options.conversation.dir, options.conversation.database);
     for (const [agent, provider] of Object.entries(this.agentSettings.get().accounts ?? {})) this.accounts.set(agent, provider);
     this.accounts.onChange((agent, provider) => {
       const settings = this.agentSettings.get();
@@ -759,9 +759,21 @@ export class WebServer {
     this.server.headersTimeout = 60_000;
   }
 
+  /** What was waiting for an agent when SF Agents stopped is delivered now, in order. */
+  private deliverQueued(): void {
+    for (const { id, agent, event } of this.options.conversation.database?.queued() ?? []) {
+      if (!this.runtime.tree.byId.has(agent)) {
+        this.log(`queue: ${id} still waits for ${agent}, which is not in the agents folder`);
+        continue;
+      }
+      this.deliver(this.chatFor(agent), event as PendingInput);
+    }
+  }
+
   /** Starts listening; resolves with the URL to open. */
   async start(): Promise<string> {
     this.up2k.init();
+    this.deliverQueued();
     this.scheduler?.start();
     this.waits?.start();
     await new Promise<void>((resolve, reject) => {
@@ -2024,7 +2036,14 @@ export class WebServer {
   }
 
   private newChat(agent: string, conversation: ConversationService, session: AgentSession): AgentChat {
-    const seen = conversation.dir ? readJsonFile<{ id?: unknown; time?: unknown }>(path.join(conversation.dir, 'web-seen.json'), {}) : {};
+    const fileSeen = () => (conversation.dir ? readJsonFile<{ id?: unknown; time?: unknown }>(path.join(conversation.dir, 'web-seen.json'), {}) : {});
+    const stored = conversation.database && conversation.threadId ? { db: conversation.database, thread: conversation.threadId } : undefined;
+    // web-seen.json from before the database: imported once, for the main thread (the first one opened).
+    stored?.db.importOnce('web-seen', () => {
+      const old = fileSeen();
+      if (typeof old.id === 'string' && typeof old.time === 'string') stored.db.putReadState(stored.thread, { id: old.id, time: old.time });
+    });
+    const seen: { id?: unknown; time?: unknown } = stored ? (stored.db.readState(stored.thread) ?? {}) : fileSeen();
     const chat: AgentChat = {
       agent,
       conversation,
@@ -2033,7 +2052,7 @@ export class WebServer {
       inputWaiters: [],
       read: null,
       seen: typeof seen.id === 'string' && typeof seen.time === 'string' ? { id: seen.id, time: seen.time } : null,
-      reactions: new ReactionStore(conversation.dir),
+      reactions: new ReactionStore(conversation.dir, stored),
     };
     // Mail that arrives after the agent's turn ended (a result of an agent it started, a
     // message from one) wakes it: a new turn in this conversation, shown as the agent's activity.
@@ -3250,6 +3269,8 @@ export class WebServer {
     // Writing answers the questions the agent asked so far.
     for (const seg of chat.live.segments) if (seg.questions) seg.answered = true;
     chat.pending.push(p);
+    // Kept until the conversation has it, so a restart delivers it (never in incognito: it has no database).
+    chat.conversation.database?.enqueue(p.id, chat.agent, p);
     this.publishPending(chat);
     const wake = chat.inputWaiters.splice(0);
     wake.forEach((w) => w());
@@ -3297,7 +3318,9 @@ export class WebServer {
     const shown = inline ? `your inline reply to ${inline.messageId}` : `your message ${id}`;
     const content = emoji ? `[SF Agents] The person reacted ${emoji} to ${shown}: "${quote}"` : `[SF Agents] The person removed their reaction from ${shown}: "${quote}"`;
     // A reaction changed before the agent saw it replaces the earlier one.
-    this.pending = this.pending.filter((p) => !(p.event === 'reaction' && p.target === id));
+    const replaced = this.pending.filter((p) => p.event === 'reaction' && p.target === id);
+    this.pending = this.pending.filter((p) => !replaced.includes(p));
+    for (const p of replaced) this.conversation.database?.dequeue(p.id);
     this.deliver(this.chat, { id: `q${randomBytes(6).toString('hex')}`, time: new Date().toISOString(), text: content, attachments: [], event: 'reaction', target: id });
   }
 
@@ -3309,7 +3332,9 @@ export class WebServer {
     if (!last || this.seen?.id === last.id || new Date(last.time).getTime() > now.getTime()) return;
     this.seen = { id: last.id, time: now.toISOString() };
     try {
-      if (this.conversation.dir) writeFileAtomic(path.join(this.conversation.dir, 'web-seen.json'), `${JSON.stringify(this.seen)}\n`);
+      const { database, threadId } = this.conversation;
+      if (database && threadId) database.putReadState(threadId, this.seen);
+      else if (this.conversation.dir) writeFileAtomic(path.join(this.conversation.dir, 'web-seen.json'), `${JSON.stringify(this.seen)}\n`);
     } catch {
       // kept in memory for this run
     }
@@ -3374,6 +3399,7 @@ export class WebServer {
       },
       onInput: (record) => {
         const from = live.taken.shift();
+        if (from) chat.conversation.database?.dequeue(from.id);
         if (!record.event) {
           this.broadcastUser(chat, live.id, record, from?.id, live);
           this.markRead(chat, record.id);
@@ -3384,6 +3410,7 @@ export class WebServer {
     });
     // The generator records the user message synchronously on the first next().
     const first = it.next();
+    chat.conversation.database?.dequeue(p.id);
     const stored = [...chat.conversation.state.messages].reverse().find((m) => m.role === 'user');
     if (stored && !stored.event) {
       live.userId = stored.id;
