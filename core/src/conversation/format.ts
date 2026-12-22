@@ -49,6 +49,7 @@ const KNOWN_FIELDS: Record<string, readonly string[]> = {
   artifact_pin: ['seq', 'time', 'artifact', 'pinned', 'saved'],
   context_reset: ['seq', 'time'],
   mode: ['seq', 'time', 'op', 'id', 'mode', 'resolution', 'summary'],
+  sent: ['seq', 'time', 'id', 'op', 'run', 'callId', 'agent', 'to', 'thread', 'section', 'mode', 'text', 'questions', 'target', 'answer', 'emoji'],
   interrupted: ['seq', 'time', 'run', 'notStarted', 'unknown'],
   recovery: ['seq', 'time', 'reason', 'savedTo', 'bytes'],
 };

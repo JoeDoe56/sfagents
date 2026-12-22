@@ -16,6 +16,7 @@ import {
   ConversationDatabase,
   conversationDatabaseFor,
   readStoredConversation,
+  serializeConversation,
   ConversationService,
   ConversationStorageError,
   defaultConversationFile,
@@ -212,8 +213,42 @@ export async function conversationCommand(
       }
       return 0;
     }
+    case 'export': {
+      // Markdown for reading and debugging; the database stays the source of truth.
+      if (!args[0]) {
+        streams.stdout.write(serializeConversation(state.records));
+        return 0;
+      }
+      const folder = path.resolve(args[0]);
+      const dbFile = conversationDatabaseFor(file);
+      let db: ConversationDatabase | undefined;
+      try {
+        if (fs.existsSync(folder) && (!fs.statSync(folder).isDirectory() || fs.readdirSync(folder).length)) {
+          streams.stderr.write(`${folder} already exists and is not an empty folder. Give a new one.\n`);
+          return 1;
+        }
+        db = fs.existsSync(dbFile) && source.startsWith(dbFile) ? ConversationDatabase.open(dbFile) : undefined;
+        const threads = db ? db.threads().map((t) => ({ id: t.id, records: db!.records(t.id) })) : [{ id: 'main', records: state.records }];
+        fs.mkdirSync(folder, { recursive: true });
+        const used = new Set<string>();
+        for (const t of threads) {
+          const base = t.id.replace(/[^A-Za-z0-9_.-]+/g, '_');
+          let name = `${base}.md`;
+          for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base}-${n}.md`;
+          used.add(name.toLowerCase());
+          fs.writeFileSync(path.join(folder, name), serializeConversation(t.records), { flag: 'wx' });
+        }
+        streams.stdout.write(`Exported ${threads.length} conversation${threads.length === 1 ? '' : 's'} to ${folder}\n`);
+        return 0;
+      } catch (error) {
+        streams.stderr.write(`${getErrorMessage(error)}\n`);
+        return 1;
+      } finally {
+        db?.close();
+      }
+    }
     default:
-      streams.stderr.write(`Unknown command "conversation ${sub}". Commands: info, sections, show, search, artifacts, unlock.\n`);
+      streams.stderr.write(`Unknown command "conversation ${sub}". Commands: info, sections, show, search, artifacts, export, unlock.\n`);
       return 2;
   }
 }

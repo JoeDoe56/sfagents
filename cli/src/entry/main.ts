@@ -85,7 +85,7 @@ Usage:
                                         the system keyring); agent files name them in "provider"
   sfagents settings [list|set <key> <value>|reset <key>]
                                         App settings (web port and address, sensors, terminal output)
-  sfagents conversation [info|sections|show <id>|search <words>|artifacts|unlock]
+  sfagents conversation [info|sections|show <id>|search <words>|artifacts|export [folder]|unlock]
                                         Inspect the stored conversation (or remove a stale lock)
   sfagents containers [status|setup]    Agent containers: check them, or set them up (Windows: the sfagents
                                         WSL distro; everywhere: the agent image)
