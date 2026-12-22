@@ -73,7 +73,6 @@ import { UsageWarnings } from '../providers/usage-warnings.js';
 import type { Scheduler } from '../schedule/scheduler.js';
 import { describeWait, type WaitWatcher } from '../schedule/waits.js';
 import { runShellCommand, gitIdentityEnv } from '../tools/shell.js';
-import { BrightDataWeb, type WebAccess } from '../web/brightdata.js';
 import { ProviderRegistry } from '../providers/registry.js';
 import { patchFormatFor, type PatchFormat } from '../tools/sfa-patch.js';
 import { McpManager, type McpToolInfo } from '../mcp/manager.js';
@@ -157,8 +156,6 @@ export interface RuntimeOptions {
    * keeps an ephemeral in-memory conversation.
    */
   conversation?: ConversationService;
-  /** Web access for agents at network level "on" (default: Bright Data, with the key added in Settings). */
-  web?: WebAccess;
   /** Git workspaces for sfa-git (including sfa-git ci), and the checkpoint after each run. */
   git?: GitWorkspaces;
   /**
@@ -386,7 +383,6 @@ export class AgentRuntime implements AgentMessenger {
   readonly threads: ThreadService;
   private disposed = false;
   readonly conversation?: ConversationService;
-  private readonly web: WebAccess;
   readonly git?: GitWorkspaces;
   private readonly scheduler?: Scheduler;
   private readonly waits?: WaitWatcher;
@@ -435,7 +431,6 @@ export class AgentRuntime implements AgentMessenger {
       networkLog().useDatabase(options.conversation.database);
       this.fullControl.journal.useDatabase(options.conversation.database);
     }
-    this.web = options.web ?? new BrightDataWeb(() => new ProviderRegistry().webKey());
     if (options.git) this.git = options.git;
     if (options.scheduler) this.scheduler = options.scheduler;
     if (options.waits) this.waits = options.waits;
@@ -1658,7 +1653,7 @@ export class AgentRuntime implements AgentMessenger {
     this.disposed = true;
     this.threads.close();
     for (const t of this.privateThreads.values()) t.close();
-    await Promise.all([this.mcp.dispose(), ...this.retired.map((m) => m.dispose()), this.web.close()]);
+    await Promise.all([this.mcp.dispose(), ...this.retired.map((m) => m.dispose())]);
   }
 }
 

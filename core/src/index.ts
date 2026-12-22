@@ -194,8 +194,8 @@ export {
   validateGenui,
   writeGenuiState,
 } from './conversation/genui.js';
-export { availableHostCommands, HOST_COMMAND_NAMES, MAX_WEB_RESULT_BYTES, runHostCommand } from './tools/host-commands.js';
-export type { HostCommandReply, HostCommands, WebGrant } from './tools/host-commands.js';
+export { availableHostCommands, HOST_COMMAND_NAMES, runHostCommand } from './tools/host-commands.js';
+export type { HostCommandReply, HostCommands } from './tools/host-commands.js';
 export {
   IMAGE_TOKEN_ESTIMATE,
   looksLikeText,
@@ -212,8 +212,6 @@ export { CronError, nextCronRun, parseCron, type CronSpec } from './schedule/cro
 export { Scheduler, ScheduleError, type ScheduleInput, type SchedulerOptions } from './schedule/scheduler.js';
 export { WaitWatcher, WaitError, parseUntil, describeWait, type WaitRow, type WaitKind, type WaitChecks, type WaitWatcherOptions } from './schedule/waits.js';
 export { getJob } from './tools/background-jobs.js';
-export { BrightDataWeb, BRIGHT_DATA_MCP_URL, WebAccessError, WEB_FORMATS, MAX_WEB_BATCH, formatWebResult, unwrapUntrusted } from './web/brightdata.js';
-export type { WebAccess, WebFormat, WebReply, WebRequest, WebSearch, SearchEngine, TimeRange } from './web/brightdata.js';
 export { ContainerBridge, BridgeStream, encodeFrame, FrameReader, lazyDuplex, BRIDGE_CONTAINER, RUN_VOLUME } from './container/bridge.js';
 export { ContainerManager, containerManager, setContainerManagerForTesting, containerIdFor, containerName, containerIdFromAppHost, rootMounts, hostToContainerPath, containerToHostPath, findSecretFiles, hostWorkspacesDir, agentImage, APP_HOST_SUFFIX, CONTAINER_COMMANDS, CONTAINER_CAPS, type AgentContainerSpec, type RootMount } from './container/containers.js';
 export { CommandDockerCli, defaultDockerCli, docker, WSL_DISTRO, type DockerCli, type DockerResult } from './container/docker.js';

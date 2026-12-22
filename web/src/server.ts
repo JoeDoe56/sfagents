@@ -65,7 +65,6 @@ import {
   DEFAULT_MODELS,
   contextStops,
   knownContextWindow,
-  BrightDataWeb,
   parseOrigin,
   chatEffects,
   forgetPrivateOutput,
@@ -730,7 +729,6 @@ export class WebServer {
         if (state === 'missing' || state === 'installing') throw new Error('Speech to text is not installed yet: set up dictation in Settings → Speech first.');
         return this.dictation.transcribe(wav);
       },
-      web: new BrightDataWeb(() => this.registry.webKey()),
       git: options.git ?? defaultGitWorkspaces({ onChange: () => this.workspacesChanged(), ...(options.conversation.database ? { database: options.conversation.database } : {}) }),
       ...(this.scheduler ? { scheduler: this.scheduler } : {}),
       ...(this.waits ? { waits: this.waits } : {}),

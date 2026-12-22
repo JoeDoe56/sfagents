@@ -4,7 +4,6 @@
  * secrets are referenced as ${keyring:NAME}, never stored here.
  */
 
-import { BRIGHT_DATA_MCP_URL } from '../web/brightdata.js';
 import type { McpServerConfig } from './config.js';
 
 export interface McpPreset {
@@ -15,6 +14,7 @@ export interface McpPreset {
   network: 'off' | 'pkg' | 'on';
 }
 
+const BRIGHT_DATA_MCP_URL = 'https://mcp.brightdata.com/mcp';
 const BRIGHT_DATA_TOOLS = ['search_engine', 'search_engine_batch', 'web_fetch', 'scrape_batch'];
 
 export const MCP_PRESETS: readonly McpPreset[] = Object.freeze([

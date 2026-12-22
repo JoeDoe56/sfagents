@@ -2,20 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AgentRuntime, buildSystemPrompt, loadAgentTree, type AnyDeclarativeTool, type WebAccess } from '@sfagents/core';
+import { AgentRuntime, buildSystemPrompt, loadAgentTree, type AnyDeclarativeTool } from '@sfagents/core';
 import { baseAgent, makeTempDir, writeAgent } from './helpers.js';
 
 /** What each agent is told about its tools must match what it really has. */
 
-function web(ready: boolean): WebAccess {
-  return { request: async () => ({ text: '' }), ready: async () => ready, close: async () => {} };
-}
-
-async function shellFor(agent: Record<string, unknown>, o: { ready?: boolean; main?: boolean } = {}): Promise<{ description: string; schema: Record<string, unknown>; tools: Map<string, AnyDeclarativeTool> }> {
+async function shellFor(agent: Record<string, unknown>, o: { main?: boolean } = {}): Promise<{ description: string; schema: Record<string, unknown>; tools: Map<string, AnyDeclarativeTool> }> {
   const dir = makeTempDir();
   writeAgent(dir, baseAgent('main', agent));
   const tree = loadAgentTree(dir);
-  const runtime = new AgentRuntime({ tree, web: web(o.ready ?? true), providerFactory: () => { throw new Error('unused'); } });
+  const runtime = new AgentRuntime({ tree, providerFactory: () => { throw new Error('unused'); } });
   const tools = await runtime.buildTools(tree.root, o.main === false ? ['main', 'sub'] : ['main'], () => {});
   const shell = tools.get('shell')!;
   return { description: shell.description, schema: shell.schema.parameters as Record<string, unknown>, tools };

@@ -10,7 +10,6 @@ import { UI_COMMAND, UI_USAGE, runUiCommand, type UiGrant } from '../ui/ui.js';
 import { ArtifactError, ARTIFACT_COMMAND, ARTIFACT_USAGE, type ArtifactCommand, type ArtifactContainer } from '../conversation/artifacts.js';
 import { GENUI_SPEC } from '../conversation/genui.js';
 import { getErrorMessage } from '../utils/errors.js';
-import type { WebAccess } from '../web/brightdata.js';
 import { MCP_COMMAND, MCP_USAGE, runMcpCommand, type McpGrant } from '../mcp/sfa-mcp.js';
 import { runViewCommand, VIEW_COMMAND, VIEW_USAGE, type ViewGrant } from './sfa-view.js';
 import type { ToolImage } from './tools.js';
@@ -19,25 +18,9 @@ import { MSG_COMMAND, MSG_USAGE, runMsgCommand, type MsgGrant } from '../agents/
 
 export const HOST_COMMAND_NAMES: readonly string[] = [ARTIFACT_COMMAND, MCP_COMMAND, VIEW_COMMAND, GIT_COMMAND, UI_COMMAND, MSG_COMMAND];
 
-/** Web requests an agent may make per run, unless limits.webRequests says otherwise. */
-export const DEFAULT_WEB_REQUESTS = 25;
-
-/** An agent's web access for one run: shared by its commands, so the quota is per run. */
-export interface WebGrant {
-  access: WebAccess;
-  remaining: number;
-  /** False when web access is not set up (no Bright Data key), so the prompt says so. */
-  ready?: boolean;
-}
-
-export const MAX_WEB_RESULT_BYTES = 1024 * 1024;
-export const WEB_REQUEST_TIMEOUT_MS = 90_000;
-
 /** What one agent's commands may use in this run. */
 export interface HostCommands {
   networkLevel?: () => NetworkLevel;
-  /** Web access (network level "on"), with this run's remaining requests. */
-  web?: WebGrant;
   /** Artifacts (artifacts.access "create"). */
   artifact?: ArtifactCommand;
   /** MCP servers (tools.mcpServers). */
