@@ -439,3 +439,11 @@
 .plan-mark { display: inline-block; width: 18px; text-align: center; color: var(--label-2); }
 .plan-mark.doing, .plan-mark.done { color: var(--blue); }
 .plan-step .sf-row-subtitle { white-space: pre-line; overflow-wrap: anywhere; }
+
+/* ------------------------------------------------------------------ an agent's MCP tools (mcpaccess.js) */
+
+.sf-row.mcp-tool { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding-top: 12px; padding-bottom: 12px; }
+.mcp-tool-name { overflow-wrap: anywhere; }
+.mcp-tool-text { font-size: 13px; line-height: 18px; color: var(--label-2, var(--label-3)); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.mcp-modes { margin-top: 6px; }
+.mcp-modes.mixed .sf-tabs-thumb { visibility: hidden; }

@@ -17,6 +17,7 @@ import { showError, confirmDialog, toast, alertDialog } from './dialogs.js';
 import { showMenu } from './menu.js';
 import { openAgentEditor } from './agenteditor.js';
 import { openWorkspaces } from './workspaces.js';
+import { openMcpAccess } from './mcpaccess.js';
 
 const LEVEL_NAMES = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max' };
 const EASE = 'cubic-bezier(0.32, 0.72, 0, 1)';
@@ -375,6 +376,7 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
     parts.modelRow.update({ accessory: models.length < 2 ? 'none' : 'menu', disabled: models.length < 2 });
     parts.agentSection.setNote(picked?.model ?? (sameAgent ? account?.model : null) ?? a?.model ?? '');
     parts.agentRow.setSubtitle(a?.description ?? '');
+    parts.mcpRow.setValue(String((a?.mcpServers ?? info?.mcpServers ?? []).length));
     const levels = levelsOf();
     const value = staged.reasoning && levels.includes(staged.reasoning) ? staged.reasoning : 'medium';
     parts.level.textContent = staged.reasoning ? (LEVEL_NAMES[value] ?? value) : 'Default';
@@ -452,24 +454,10 @@ export function openAgentSheet({ agent, onSaved, onEditFile } = {}) {
     });
   }
 
+  /** The MCP servers of the agent shown (picked here, even if not saved yet). */
   function showMcp() {
-    openSheet({
-      title: 'MCP Servers',
-      detents: ['large'],
-      className: 'st-sheet',
-      build(sheet) {
-        const attached = new Set((info?.mcpServers ?? []).map((s) => (typeof s === 'string' ? s : s.server)));
-        sheet.body.append(el('p', 'sf-section-note', 'Servers from Settings → MCP Servers that this agent may use.'));
-        getJson('/api/mcp')
-          .then(({ servers = [] }) => {
-            const rows = servers.map((s) =>
-              createRow({ title: s.name, subtitle: `${s.status} · ${s.tools.length} tools`, value: attached.has(s.name) ? 'On' : 'Off', wrap: true }),
-            );
-            sheet.body.append(createSection({ rows }).el);
-          })
-          .catch((error) => showError(error.message, "Couldn't load MCP servers"));
-      },
-    });
+    const agent = stagedAgent()?.id ?? info?.id;
+    if (agent) openMcpAccess({ agent, onChanged: () => loadAgent() });
   }
 
   // The agent's long-term memory file: plain text, saved with the revision last read.

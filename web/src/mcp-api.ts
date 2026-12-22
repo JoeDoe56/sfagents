@@ -22,6 +22,7 @@ import {
   parseMcpConfig,
   setAgentMcpGrant,
   writeFileAtomic,
+  type AgentNode,
   type AgentTree,
   type McpGrantForm,
   type McpServerState,
@@ -68,8 +69,11 @@ function keyringRefs(value: unknown): Set<string> {
 export class McpApi {
   constructor(private readonly options: McpApiOptions) {}
 
-  async list() {
+  /** The servers with their state; for an agent, also its access and why a server is out of its reach. */
+  async list(agent?: string | null) {
     const tree = this.options.tree();
+    const node = agent ? tree.byId.get(agent) : undefined;
+    if (agent && !node) throw new ApiError(404, `No agent named "${agent}".`);
     let raw: Json = {};
     let error = tree.mcp.error;
     try {
@@ -81,8 +85,19 @@ export class McpApi {
       ...s,
       definition: Object.hasOwn(raw, s.name) ? raw[s.name] : null,
       agents: agentsUsingMcp(tree, s.name),
+      ...(node ? { blocked: this.blocked(node, s.name) } : {}),
     }));
-    return { servers, skipped: tree.mcp.skipped ?? [], presets: MCP_PRESETS, ...(error ? { error } : {}) };
+    const access: { mcpServers: Array<string | { server: string; tools?: string[] }>; autoApprove: string[] } | undefined = node
+      ? { mcpServers: node.definition.tools?.mcpServers ?? [], autoApprove: node.definition.tools?.autoApprove ?? [] }
+      : undefined;
+    return { servers, skipped: tree.mcp.skipped ?? [], presets: MCP_PRESETS, ...(access ? { access } : {}), ...(error ? { error } : {}) };
+  }
+
+  /** Why an agent may not use a server (its network level is too low), or null. */
+  private blocked(node: AgentNode, server: string): string | null {
+    const needed = this.options.tree().mcp.servers[server]?.network;
+    const has = node.definition.network;
+    return needed && !networkAtLeast(has, needed) ? `"${server}" needs network level "${needed}", but ${node.id} has "${has}".` : null;
   }
 
   async handle(body: Json) {
@@ -238,10 +253,8 @@ export class McpApi {
     if (grant) {
       const cfg = Object.hasOwn(tree.mcp.servers, server) ? tree.mcp.servers[server] : undefined;
       if (!cfg) throw new ApiError(404, `No MCP server named "${server}".`);
-      const has = node.definition.network;
-      if (cfg.network && !networkAtLeast(has, cfg.network)) {
-        throw new ApiError(409, `"${server}" needs network level "${cfg.network}", but ${agent} has "${has}".`);
-      }
+      const blocked = this.blocked(node, server);
+      if (blocked) throw new ApiError(409, blocked);
     }
     try {
       setAgentMcpGrant(tree, agent, server, grant);

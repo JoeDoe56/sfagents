@@ -1484,7 +1484,7 @@ export class WebServer {
       case 'GET mcp':
         // Each mcp.json server with its state and tools, for Settings → MCP Servers.
         this.checkFetchSite(req);
-        return sendJson(res, 200, await this.mcpApi.list());
+        return sendJson(res, 200, await this.mcpApi.list(url.searchParams.get('agent')));
       case 'POST mcp':
         // Tests, saves or removes a server, or sets an agent's access to one.
         return sendJson(res, 200, await this.mcpApi.handle(((await readJson(req)) ?? {}) as Record<string, unknown>));
@@ -2167,6 +2167,8 @@ export class WebServer {
       speak: d.voice?.speak === true,
       file: node.file,
       grants: [...node.grants].map(([agent, max]) => ({ agent, max })),
+      // The MCP servers this agent is granted (tools.mcpServers), for the agent sheet.
+      mcpServers: (d.tools?.mcpServers ?? []) as Array<string | { server: string; tools?: string[] }>,
       prompts: d.prompts ?? [],
     };
   }
@@ -2214,8 +2216,6 @@ export class WebServer {
       accounts,
       models: node.definition.models.map((m, i) => ({ provider: m.providers[0]?.provider ?? '', providers: m.providers.map((p) => p.provider), model: m.model, default: i === 0 })),
       modelChoice: this.session.modelChoice() ? { provider: this.session.model!.provider, model: this.session.model!.model } : null,
-      // The MCP servers this agent is granted (tools.mcpServers), for the agent sheet.
-      mcpServers: (node.definition.tools?.mcpServers ?? []) as Array<string | { server: string; tools?: string[] }>,
       reasoning: this.session.reasoning ?? node.definition.reasoning ?? null,
       levels: EFFORT_LEVELS,
       // The checkbox by a usage-limit message: shown while the Settings switch is on.
