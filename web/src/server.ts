@@ -100,7 +100,6 @@ import {
   GitWorkspaces,
   GitError,
   type WorkspaceInfo,
-  parseMcpConfig,
   PlanStore,
   PlanError,
   PlanRevisionError,
@@ -109,6 +108,7 @@ import {
   isUsageLimitText,
 } from '@sfagents/core';
 import { ApiError, ProvidersApi } from './providers-api.js';
+import { McpApi } from './mcp-api.js';
 import { pickNativeFolder } from './folder-dialog.js';
 import { AppProxy } from './apps.js';
 import { AuthError, WebAuth } from './auth.js';
@@ -540,6 +540,7 @@ export class WebServer {
   private readonly terminals: TerminalManager;
   private readonly ownNames: Set<string>;
   private readonly mcpFile: string;
+  private readonly mcpApi: McpApi;
   readonly accounts: AccountState;
   private readonly providersApi: ProvidersApi;
   /** The plans' 5-hour and weekly usage, as ChatGPT and Claude report it. */
@@ -589,6 +590,14 @@ export class WebServer {
     this.registry = options.registry ?? new ProviderRegistry();
     this.auth = options.auth === false ? null : (options.auth ?? new WebAuth({ ...(options.conversation.database ? { database: options.conversation.database } : {}) }));
     this.mcpFile = options.tree.mcp.file ?? path.join(options.tree.dataDir, 'mcp.json');
+    this.mcpApi = new McpApi({
+      file: this.mcpFile,
+      tree: () => this.runtime.tree,
+      status: () => this.runtime.mcp.statusAll(),
+      secrets: this.registry.secrets,
+      reload: () => this.reloadAgents(),
+      log: (line) => this.log(line),
+    });
     this.dictation =
       options.dictation ??
       new Dictation({
@@ -1474,19 +1483,11 @@ export class WebServer {
       }
       case 'GET mcp':
         // Each mcp.json server with its state and tools, for Settings → MCP Servers.
-        return sendJson(res, 200, { servers: await this.runtime.mcp.statusAll() });
-      case 'POST mcp': {
-        // Adds or replaces one server in mcp.json. The whole file is validated before it is written.
-        const body = ((await readJson(req)) ?? {}) as { name?: unknown; server?: unknown };
-        if (typeof body.name !== 'string' || !body.server || typeof body.server !== 'object') throw new HttpError(400, 'Give a server name and its definition.');
-        const current = readJsonFile<{ mcpServers?: Record<string, unknown> }>(this.mcpFile, {});
-        const mcpServers = { ...(current.mcpServers ?? {}), [body.name]: body.server };
-        const next = { mcpServers };
-        const parsed = parseMcpConfig(next, this.mcpFile);
-        if (parsed.skipped?.length) throw new HttpError(400, `${parsed.skipped[0]!.server}: ${parsed.skipped[0]!.error}`);
-        writeFileAtomic(this.mcpFile, `${JSON.stringify(next, null, 2)}\n`);
-        return sendJson(res, 200, { ok: true });
-      }
+        this.checkFetchSite(req);
+        return sendJson(res, 200, await this.mcpApi.list());
+      case 'POST mcp':
+        // Tests, saves or removes a server, or sets an agent's access to one.
+        return sendJson(res, 200, await this.mcpApi.handle(((await readJson(req)) ?? {}) as Record<string, unknown>));
       case 'GET providers':
         this.checkFetchSite(req);
         return sendJson(res, 200, await this.providersApi.handle('GET', parts, {}));

@@ -1,3 +1,4 @@
+import { networkAtLeast } from '../container/network.js';
 import type { McpAnswer, McpQuestion } from '../mcp/manager.js';
 import type { McpReply } from '../mcp/sfa-mcp.js';
 import { inCurrentSection } from '../agents/threads.js';
@@ -800,8 +801,7 @@ export class AgentRuntime implements AgentMessenger {
     for (const [server, grantedTools] of mcpGrants(d)) {
       const cfg = this.tree.mcp.servers[server];
       if (!cfg) continue;
-      const rank: Record<string, number> = { off: 0, pkg: 1, on: 2 };
-      if (cfg.network && rank[d.network]! < rank[cfg.network]!) {
+      if (cfg.network && !networkAtLeast(d.network, cfg.network)) {
         emit({ type: 'warning', agentPath, message: `MCP server "${server}" needs network level "${cfg.network}", but this agent has "${d.network}", so it is not available to this agent.` });
         continue;
       }

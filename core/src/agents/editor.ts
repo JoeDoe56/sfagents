@@ -498,6 +498,65 @@ function renameGrants(tree: AgentEditorContext, from: string, to: string): void 
   }
 }
 
+/** What an agent may do with one MCP tool: not use it, use it with approval, or use it freely. */
+export type McpToolMode = 'off' | 'ask' | 'on';
+
+/** An agent's access to one server: the same for every tool (later ones too), or tool by tool. */
+export type McpGrantForm = { all: 'ask' | 'on' } | { tools: Record<string, McpToolMode> };
+
+const mcpServerOf = (g: unknown): string => (typeof g === 'string' ? g : String((g as Record<string, unknown> | null)?.['server'] ?? ''));
+
+/** The agents whose files name an MCP server, files that do not load included. */
+export function agentsUsingMcp(tree: AgentEditorContext, server: string): string[] {
+  if (!fs.existsSync(tree.agentsDir)) return [];
+  const out: string[] = [];
+  for (const n of fs.readdirSync(tree.agentsDir)) {
+    if (!n.toLowerCase().endsWith('.json')) continue;
+    try {
+      const grants = (readRaw(path.join(tree.agentsDir, n))['tools'] as Record<string, unknown> | undefined)?.['mcpServers'];
+      if (Array.isArray(grants) && grants.some((g) => mcpServerOf(g) === server)) out.push(n.replace(/\.json$/i, ''));
+    } catch {
+      // not readable: nothing to show or change
+    }
+  }
+  return out.sort((a, b) => a.localeCompare(b));
+}
+
+/** Sets an agent's access to one MCP server in its file; null (or every tool off) detaches the server. */
+export function setAgentMcpGrant(tree: AgentEditorContext, agent: string, server: string, grant: McpGrantForm | null): void {
+  const file = fileOf(tree, agent);
+  if (!file) throw new Error(`No agent named "${agent}".`);
+  const raw = readRaw(file);
+  const tools = { ...((raw['tools'] as Record<string, unknown> | undefined) ?? {}) };
+  const servers = Array.isArray(tools['mcpServers']) ? [...(tools['mcpServers'] as unknown[])] : [];
+  const prefix = `mcp__${server}__`;
+  const auto = (Array.isArray(tools['autoApprove']) ? (tools['autoApprove'] as unknown[]) : []).filter((a) => !String(a).startsWith(prefix));
+  let entry: unknown = null;
+  if (grant && 'all' in grant) {
+    entry = server;
+    if (grant.all === 'on') auto.push(`${prefix}*`);
+  } else if (grant) {
+    const usable = Object.entries(grant.tools).filter(([, mode]) => mode !== 'off');
+    if (usable.length) {
+      entry = usable.length === Object.keys(grant.tools).length ? server : { server, tools: usable.map(([name]) => name) };
+      for (const [name, mode] of usable) if (mode === 'on') auto.push(`${prefix}${name}`);
+    }
+  }
+  const at = servers.findIndex((g) => mcpServerOf(g) === server);
+  if (at >= 0) servers.splice(at, 1, ...(entry ? [entry] : []));
+  else if (entry) servers.push(entry);
+  if (servers.length) tools['mcpServers'] = servers;
+  else delete tools['mcpServers'];
+  if (auto.length) tools['autoApprove'] = auto;
+  else delete tools['autoApprove'];
+  if (Object.keys(tools).length) raw['tools'] = tools;
+  else delete raw['tools'];
+  // Detaching also works on a file with another problem.
+  if (entry) parseAgentDefinition(raw, path.basename(file), path.basename(file).replace(/\.json$/i, ''));
+  fs.writeFileSync(`${file}.tmp`, `${JSON.stringify(raw, null, 2)}\n`);
+  fs.renameSync(`${file}.tmp`, file);
+}
+
 /** Copies an agent to "<name> copy" (numbered when taken); returns the new name. */
 export function duplicateAgentFile(tree: AgentEditorContext, name: string): string {
   const file = fileOf(tree, name);

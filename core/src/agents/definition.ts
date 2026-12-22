@@ -480,7 +480,10 @@ export function parseAgentDefinition(raw: unknown, file: string, agentName?: str
     autoApprove?.forEach((entry, i) => {
       const field = `tools.autoApprove[${i}]`;
       if (!entry.startsWith(MCP_TOOL_PREFIX)) c.fail(field, 'lists MCP tools only ("mcp__<server>__<tool>" or "mcp__<server>__*"); shell commands never ask');
-      const parts = entry.slice(MCP_TOOL_PREFIX.length).split('__');
+      // Server names have no "__"; tool names may.
+      const rest = entry.slice(MCP_TOOL_PREFIX.length);
+      const cut = rest.indexOf('__');
+      const parts = cut < 0 ? [rest] : [rest.slice(0, cut), rest.slice(cut + 2)];
       if (parts.length !== 2 || !parts[0] || !parts[1]) {
         c.fail(field, 'MCP entries must look like "mcp__<server>__<tool>" or "mcp__<server>__*"');
       }

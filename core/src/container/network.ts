@@ -26,6 +26,11 @@ export function isNetworkLevel(value: unknown): value is NetworkLevel {
   return typeof value === 'string' && (NETWORK_LEVELS as readonly string[]).includes(value);
 }
 
+/** Whether `level` gives at least what `needed` does (the levels are in rising order). */
+export function networkAtLeast(level: NetworkLevel, needed: NetworkLevel): boolean {
+  return NETWORK_LEVELS.indexOf(level) >= NETWORK_LEVELS.indexOf(needed);
+}
+
 /** An agent file's workspace.network as a level: true (older form) is "on", and false or nothing is "pkg". */
 export function networkLevelOf(value: boolean | NetworkLevel | undefined): NetworkLevel {
   if (value === true) return 'on';
