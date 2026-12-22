@@ -85,6 +85,8 @@ export class ConversationState {
   readonly messageById = new Map<string, MessageRecord>();
   /** What the agent said with sfa-msg, by message id (they share the numbering). */
   readonly sentById = new Map<string, SentRecord>();
+  /** The same, by the shell call that sent them (`<run>:<call id>`); one call can send several. */
+  readonly sentByCall = new Map<string, SentRecord[]>();
   readonly sections = new Map<string, SectionState>();
   /** Explicit (re)assignments: message ID → section ID, or null for unassigned. */
   readonly assignment = new Map<string, string | null>();
@@ -347,6 +349,12 @@ export class ConversationState {
       }
       case 'sent':
         this.sentById.set(record.id, record);
+        if (record.callId) {
+          const key = `${record.run}:${record.callId}`;
+          const list = this.sentByCall.get(key);
+          if (list) list.push(record);
+          else this.sentByCall.set(key, [record]);
+        }
         break;
       case 'run_start':
         this.run(record.run).start = record;

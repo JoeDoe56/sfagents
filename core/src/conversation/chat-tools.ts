@@ -1,9 +1,9 @@
 /**
  * What the agent did in the chat besides plain messages, read from the
  * record: its reactions on the person's messages and its inline replies.
- * Both are message tool calls (action "react", and "send" to the person
- * with "reply_to"); conversations from before the message tool had them as
- * react_to_message and reply_inline, which are still read.
+ * Both are `sent` records, written when they went through. Conversations
+ * from before those had them only as tool calls (message, and earlier
+ * react_to_message and reply_inline), whose arguments are still read.
  */
 
 import type { ConversationState } from './state.js';
@@ -49,6 +49,8 @@ export function chatEffectOf(name: string, argsJson: string): { react: { target:
 export function chatMessage(state: ConversationState, id: string): { id: string; text: string } | undefined {
   if (!id) return undefined;
   const visible = (m: { mode?: string }) => !m.mode || state.modes.get(m.mode)?.resolution !== 'discard';
+  const sent = state.sentById.get(id);
+  if (sent) return sent.op === 'send' && sent.to === 'user' && sent.text?.trim() && visible(sent) ? { id, text: sent.text } : undefined;
   const direct = state.messageById.get(id);
   if (direct) {
     if (direct.role === 'tool' || direct.event || !visible(direct)) return undefined;
@@ -56,7 +58,8 @@ export function chatMessage(state: ConversationState, id: string): { id: string;
     if (direct.content.trim()) return { id, text: direct.content };
     // The text went out through the message tool: the first send that reached the person.
     for (const c of direct.toolCalls ?? []) {
-      const said = chatMessage(state, `${id}:${c.id}`);
+      const records = state.sentByCall.get(`${direct.run}:${c.id}`);
+      const said = records ? records.map((r) => chatMessage(state, r.id)).find((r) => r !== undefined) : chatMessage(state, `${id}:${c.id}`);
       if (said) return { id, text: said.text };
     }
     return undefined;
@@ -82,7 +85,8 @@ export function chatMessage(state: ConversationState, id: string): { id: string;
 
 /**
  * What the agent did in the chat, from the record: its reaction on each of
- * the person's messages, and its inline replies (by the call's message).
+ * the person's messages, and its inline replies (by the id the chat gives
+ * them: the sent record's, or `<message id>:<call id>` in older ones).
  */
 export function chatEffects(state: ConversationState): { reactions: Record<string, string>; replies: Map<string, { messageId: string; text: string }> } {
   const reactions: Record<string, string> = {};
@@ -91,6 +95,7 @@ export function chatEffects(state: ConversationState): { reactions: Record<strin
     if (m.role !== 'assistant' || !m.toolCalls?.length) continue;
     const run = state.runs.get(m.run);
     for (const c of m.toolCalls) {
+      if (state.sentByCall.has(`${m.run}:${c.id}`)) continue; // read from its record below
       const effect = chatEffectOf(c.name, c.arguments);
       if (!effect || run?.results.get(c.id)?.status !== 'ok') continue;
       if ('react' in effect) {
@@ -98,6 +103,13 @@ export function chatEffects(state: ConversationState): { reactions: Record<strin
         else delete reactions[effect.react.target];
       } else replies.set(`${m.id}:${c.id}`, { messageId: effect.reply.target, text: effect.reply.text });
     }
+  }
+  for (const s of state.sentById.values()) {
+    if (s.to !== 'user' || !s.target) continue;
+    if (s.op === 'react') {
+      if (s.emoji) reactions[s.target] = s.emoji;
+      else delete reactions[s.target];
+    } else if (s.text) replies.set(s.id, { messageId: s.target, text: s.text });
   }
   return { reactions, replies };
 }

@@ -259,7 +259,14 @@ function artifactOf(name: string, argsJson: string, created: string | undefined)
 export function replyRoots(state: ConversationState): { messages: Map<string, string>; runs: Map<string, string> } {
   const messages = new Map<string, string>(); // message id → thread root
   const runs = new Map<string, string>(); // run id → thread root
-  for (const m of state.messages) {
+  for (const m of state.records) {
+    if (m.kind === 'sent') {
+      if (m.op !== 'send' || m.to !== 'user') continue;
+      const root = m.target ? (messages.get(m.target) ?? m.target) : runs.get(m.run);
+      if (root) messages.set(m.id, root);
+      continue;
+    }
+    if (m.kind !== 'message') continue;
     if (m.role === 'user' && m.event) continue;
     if (m.role === 'user' && m.replyTo) {
       const root = messages.get(m.replyTo) ?? m.replyTo;
@@ -301,6 +308,7 @@ export function displayItems(
       if (chat.replies.has(`${m.id}:${c.id}`) || messageToUser(c.name, c.arguments)) spoke.add(m.run);
     }
   }
+  for (const s of state.sentById.values()) if (s.op === 'send' && s.to === 'user') spoke.add(s.run);
   // The run shown live: messages the person sent while it worked show among its live steps.
   let liveRunUser = false;
   let lastAgent: string | undefined;
@@ -326,6 +334,8 @@ export function displayItems(
         for (const c of m.toolCalls ?? []) {
           const effect = chatEffectOf(c.name, c.arguments);
           if (c.name === 'keep_section' || (effect && 'react' in effect)) continue; // the topic; a reaction shows as its badge
+          // What it said to the person has its own record, shown below.
+          if (c.name === 'message' && state.sentByCall.get(`${m.run}:${c.id}`)?.some((s) => s.to === 'user')) continue;
           const inline = chat.replies.get(`${m.id}:${c.id}`);
           if (inline) {
             items.push({ kind: 'assistant', id: `${m.id}:${c.id}`, seq: m.seq, time: m.time, text: inline.text, agent: m.agent, replyTo: roots.messages.get(inline.messageId) ?? inline.messageId, replyable: chatMessage(state, `${m.id}:${c.id}`) !== undefined });
@@ -349,6 +359,20 @@ export function displayItems(
       // The person handed the conversation to another agent.
       if (lastAgent !== undefined && record.agent !== lastAgent) items.push({ kind: 'notice', id: `n${record.seq}`, seq: record.seq, time: record.time, text: `Switched to ${record.agent} (${record.model})` });
       lastAgent = record.agent;
+    } else if (record.kind === 'sent') {
+      // Something the agent said with sfa-msg. A reaction shows as its badge; the live run shows its own.
+      if (record.op !== 'send' || record.run === options.hideRun) continue;
+      if (record.to === 'user') {
+        const replyTo = roots.messages.get(record.id);
+        if (record.text?.trim()) items.push({ kind: 'assistant', id: record.id, seq: record.seq, time: record.time, text: record.text, agent: record.agent, ...(replyTo ? { replyTo } : {}), replyable: chatMessage(state, record.id) !== undefined });
+        if (record.questions?.length) {
+          const questions = record.questions.map((q) => ({ question: q.question, options: (q.options ?? []).slice(0, 6), ...(q.multiple ? { multiple: true } : {}) }));
+          items.push({ kind: 'questions', id: `${record.id}:q`, seq: record.seq, time: record.time, agent: record.agent, questions, answered: false });
+        }
+      } else if (state.runs.get(record.run)?.requested.get(record.callId ?? '')?.name !== 'message') {
+        // To another agent, from the shell: a step that opens their thread (a message tool call is that step itself).
+        items.push({ kind: 'activity', id: record.id, seq: record.seq, time: record.time, text: `To ${record.to}: ${clip(record.text ?? '', 80)}`, status: 'ok', agent: record.to, ...(record.thread ? { thread: record.thread } : {}) });
+      }
     } else if (record.kind === 'mode') {
       items.push({ kind: 'mode', id: `x${record.seq}`, seq: record.seq, time: record.time, op: record.op, modeId: record.id, modeKind: state.modes.get(record.id)?.mode ?? 'aside', ...(state.modes.get(record.id)?.resolution ? { resolution: state.modes.get(record.id)!.resolution as string } : {}) });
     } else if (record.kind === 'context_reset') {
