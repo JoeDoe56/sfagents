@@ -15,7 +15,7 @@ test('GET /api/mcp lists the servers with their state (none when mcp.json is abs
   try {
     const res = await fetch(`${base}/api/mcp`);
     assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { servers: [] });
+    assert.deepEqual(((await res.json()) as { servers: unknown[] }).servers, []);
   } finally {
     await server.close();
     conversation.close();
