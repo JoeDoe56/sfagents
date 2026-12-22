@@ -53,6 +53,10 @@ export interface McpToolInfo {
   outputSchema?: Record<string, unknown>;
   /** A data: address. */
   icon?: string;
+  /** The ui:// resource with the tool's own page (MCP Apps). */
+  appUri?: string;
+  /** Only for the server's app, not for agents. */
+  appOnly?: true;
 }
 
 export type McpServerStatus = 'not_connected' | 'connecting' | 'connected' | 'error' | 'closed';
@@ -184,6 +188,30 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
       timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms}ms`)), ms);
     }),
   ]).finally(() => clearTimeout(timer));
+}
+
+const APP_EXTENSION = 'io.modelcontextprotocol/ui';
+const APP_MIME = 'text/html;profile=mcp-app';
+const MAX_APP_PAGE_BYTES = 5 * 1024 * 1024;
+
+/** A tool's page (MCP Apps), with what the server asks for it: addresses it may reach and device permissions. */
+export interface McpAppPage {
+  html: string;
+  csp?: Record<string, unknown>;
+  permissions?: Record<string, unknown>;
+}
+
+const asObject = (v: unknown): Record<string, unknown> | undefined => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
+
+/** What a tool's _meta says about its app (the older flat key too). */
+function appInfo(meta: Record<string, unknown> | undefined): Pick<McpToolInfo, 'appUri' | 'appOnly'> {
+  const ui = asObject(meta?.['ui']);
+  const uri = ui?.['resourceUri'] ?? meta?.['ui/resourceUri'];
+  const visibility = ui?.['visibility'];
+  return {
+    ...(typeof uri === 'string' && uri.startsWith('ui://') ? { appUri: uri } : {}),
+    ...(Array.isArray(visibility) && visibility.includes('app') && !visibility.includes('model') ? { appOnly: true as const } : {}),
+  };
 }
 
 const MAX_ICON_CHARS = 64 * 1024;
@@ -322,7 +350,7 @@ export class McpManager {
     const timeoutMs = cfg.timeout ?? DEFAULT_MCP_CONNECT_TIMEOUT_MS;
     // "auto": server/discover first (2026-07-28), then the initialize handshake for older servers. The SDK's default only does the latter.
     const tasks = new TasksClientExtension();
-    const client = new Client({ name: 'sfagents', version: '0.1.0' }, { extensions: [tasks], capabilities: { elicitation: { form: {}, url: {} } }, versionNegotiation: { mode: 'auto' },
+    const client = new Client({ name: 'sfagents', version: '0.1.0' }, { extensions: [tasks], capabilities: { elicitation: { form: {}, url: {} }, extensions: { [APP_EXTENSION]: { mimeTypes: [APP_MIME] } } }, versionNegotiation: { mode: 'auto' },
       // Lists are kept as long as the server says (ttlMs), or this long when it does not say, and read again when it reports a change.
       defaultCacheTtlMs: DEFAULT_LIST_TTL_MS,
       listChanged: {
@@ -387,6 +415,7 @@ export class McpManager {
         title: t.title,
         outputSchema: t.outputSchema as Record<string, unknown> | undefined,
         icon: embeddedIcon(t.icons),
+        ...appInfo(t._meta as Record<string, unknown> | undefined),
       }));
   }
 
@@ -547,6 +576,19 @@ export class McpManager {
   async readResource(server: string, uri: string, signal?: AbortSignal) {
     const { client, timeout } = await this.live(server);
     return (await client.readResource({ uri }, { timeout, ...(signal ? { signal } : {}) })).contents;
+  }
+
+  /** Reads a tool's app page. */
+  async readAppPage(server: string, uri: string, signal?: AbortSignal): Promise<McpAppPage> {
+    const contents = await this.readResource(server, uri, signal);
+    const page = contents.find((c) => (c.mimeType ?? '').replace(/\s+/g, '').toLowerCase() === APP_MIME);
+    if (!page) throw new Error(`${uri} is not an app page (${APP_MIME})`);
+    const html = 'text' in page ? page.text : Buffer.from(page.blob, 'base64').toString('utf8');
+    if (Buffer.byteLength(html) > MAX_APP_PAGE_BYTES) throw new Error(`${uri} is larger than 5 MB`);
+    const ui = asObject((page._meta as Record<string, unknown> | undefined)?.['ui']);
+    const csp = asObject(ui?.['csp']);
+    const permissions = asObject(ui?.['permissions']);
+    return { html, ...(csp ? { csp } : {}), ...(permissions ? { permissions } : {}) };
   }
 
   /** The server's prompts (none when it does not offer them). */
