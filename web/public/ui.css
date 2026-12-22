@@ -444,6 +444,7 @@
 
 .sf-row.mcp-tool { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding-top: 12px; padding-bottom: 12px; }
 .mcp-tool-name { overflow-wrap: anywhere; }
+.mcp-tool-icon { width: 20px; height: 20px; margin-right: 8px; vertical-align: -4px; object-fit: contain; }
 .mcp-tool-text { font-size: 13px; line-height: 18px; color: var(--label-2, var(--label-3)); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
 .mcp-modes { margin-top: 6px; }
 .mcp-modes.mixed .sf-tabs-thumb { visibility: hidden; }

@@ -157,7 +157,17 @@ async function list(grant: McpGrant, server?: string): Promise<McpReply> {
     if (!grant.servers.has(server)) return { ok: false, error: `No MCP server "${server}" for this agent. Yours: ${[...grant.servers.keys()].join(', ')}.` };
     const tools = await toolsOf(grant, server);
     if (!tools.length) return { ok: true, text: `${server} has no tools for this agent.` };
-    const blocks = tools.map((t) => `## ${t.name}\n${t.description || '(no description)'}\nInput: ${JSON.stringify(t.inputSchema)}`);
+    const blocks = tools.map((t) => {
+      const title = t.title ?? t.annotations?.['title'];
+      const hint = t.annotations?.['readOnlyHint'] === true ? 'only reads' : t.annotations?.['destructiveHint'] === true ? 'can delete or overwrite' : '';
+      return [
+        `## ${t.name}${title && title !== t.name ? ` - ${String(title)}` : ''}`,
+        t.description || '(no description)',
+        ...(hint ? [`The server says it ${hint}.`] : []),
+        `Input: ${JSON.stringify(t.inputSchema)}`,
+        ...(t.outputSchema ? [`Output: ${JSON.stringify(t.outputSchema)}`] : []),
+      ].join('\n');
+    });
     return { ok: true, text: blocks.join('\n\n') };
   }
   const out: string[] = [];

@@ -47,6 +47,12 @@ export interface McpToolInfo {
   description: string;
   inputSchema: Record<string, unknown>;
   annotations?: Record<string, unknown>;
+  /** A readable name for people. */
+  title?: string;
+  /** The form of its structured result. */
+  outputSchema?: Record<string, unknown>;
+  /** A data: address. */
+  icon?: string;
 }
 
 export type McpServerStatus = 'not_connected' | 'connecting' | 'connected' | 'error' | 'closed';
@@ -177,6 +183,13 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
       timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms}ms`)), ms);
     }),
   ]).finally(() => clearTimeout(timer));
+}
+
+const MAX_ICON_CHARS = 64 * 1024;
+
+/** The first icon that comes with the reply itself. Ones at an address are left out: showing them would contact that site. */
+export function embeddedIcon(icons: ReadonlyArray<{ src: string }> | undefined): string | undefined {
+  return icons?.find((i) => i.src.length <= MAX_ICON_CHARS && /^data:image\/(png|jpeg|webp|svg\+xml)[;,]/i.test(i.src))?.src;
 }
 
 /** True when a server-level includeTools/excludeTools filter keeps the tool. */
@@ -359,6 +372,9 @@ export class McpManager {
         description: t.description ?? '',
         inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: 'object', properties: {} },
         annotations: t.annotations as Record<string, unknown> | undefined,
+        title: t.title,
+        outputSchema: t.outputSchema as Record<string, unknown> | undefined,
+        icon: embeddedIcon(t.icons),
       }));
   }
 

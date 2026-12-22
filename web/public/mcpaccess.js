@@ -163,9 +163,16 @@ export function openMcpAccess({ agent, onChanged }) {
         }
         save(s.name, { all: mode });
       });
-      const line = (title, text, control) => {
+      const line = (title, text, control, icon) => {
         const row = el('div', 'sf-row mcp-tool');
-        row.append(el('span', 'mcp-tool-name', title));
+        const name = el('span', 'mcp-tool-name', title);
+        if (icon) {
+          const image = el('img', 'mcp-tool-icon');
+          image.alt = '';
+          image.src = icon;
+          name.prepend(image);
+        }
+        row.append(name);
         if (text) row.append(el('span', 'mcp-tool-text', text));
         row.append(control.el);
         return row;
@@ -180,7 +187,7 @@ export function openMcpAccess({ agent, onChanged }) {
         });
         each.set(t.name, control);
         const hint = t.annotations?.readOnlyHint === true ? 'Only reads' : t.annotations?.destructiveHint === true ? 'Can delete or overwrite' : null;
-        return line(t.annotations?.title || t.name, [hint, t.description].filter(Boolean).join(' · '), control);
+        return line(t.title || t.annotations?.title || t.name, [hint, t.description].filter(Boolean).join(' · '), control, t.icon);
       });
       controls = [all, ...each.values()];
       const trusted = s.definition?.trust === true ? ' mcp.json trusts this server, so its tools never ask, even at Ask First.' : '';
