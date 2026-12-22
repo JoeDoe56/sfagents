@@ -208,6 +208,45 @@ export interface ModeRecord extends RecordBase {
   summary?: string;
 }
 
+/** A question on the card a message to the person shows. */
+export interface SentQuestion {
+  question: string;
+  options?: string[];
+  multiple?: boolean;
+}
+
+/**
+ * Something the agent said with sfa-msg, written when it went through: a
+ * message (to the person or another agent), an inline reply, questions, or a
+ * reaction. The chat shows these; what the model itself sees of them is the
+ * shell call that sent them, so they are not replayed in its context. One
+ * shell call can send several.
+ */
+export interface SentRecord extends RecordBase {
+  kind: 'sent';
+  /** Shares the numbering of messages ("m12"). */
+  id: string;
+  op: 'send' | 'react';
+  run: string;
+  /** The shell call that sent it. */
+  callId?: string;
+  /** The agent that said it. */
+  agent: string;
+  /** "user" (the person) or an agent's name. */
+  to: string;
+  /** To an agent: the key of the thread it went through. */
+  thread?: string;
+  section?: string;
+  /** Sent while a temporary mode was on (see ModeRecord): the mode's id. */
+  mode?: string;
+  text?: string;
+  questions?: SentQuestion[];
+  /** An inline reply: the message it answers. A reaction: the message it is on. */
+  target?: string;
+  /** A reaction: the emoji, or null when it was taken back. */
+  emoji?: string | null;
+}
+
 export interface InterruptedRecord extends RecordBase {
   kind: 'interrupted';
   run: string;
@@ -234,6 +273,7 @@ export type ConversationRecord =
   | ArtifactPinRecord
   | ContextResetRecord
   | ModeRecord
+  | SentRecord
   | InterruptedRecord
   | RecoveryRecord;
 

@@ -13,6 +13,7 @@ import {
   type MessageRecord,
   type ParsedConversation,
   type RecordKind,
+  type SentQuestion,
 } from './types.js';
 
 const HEADER_PREFIX = '<!-- sfa:';
@@ -30,6 +31,7 @@ const KINDS: ReadonlySet<string> = new Set([
   'artifact_pin',
   'context_reset',
   'mode',
+  'sent',
   'interrupted',
   'recovery',
 ]);
@@ -109,6 +111,9 @@ export function decorationFor(record: ConversationRecord): string {
     case 'artifact_pin':
       if (record.saved !== undefined) return `<sub>Artifact ${escapeHtml(record.artifact)} ${record.saved ? 'saved' : 'unsaved'}</sub>`;
       return `<sub>Artifact ${escapeHtml(record.artifact)} ${record.pinned ? 'pinned' : 'unpinned'}</sub>`;
+    case 'sent':
+      if (record.op === 'react') return `<sub><b>${escapeHtml(record.agent)}</b> ${record.emoji ? `reacted ${escapeHtml(record.emoji)}` : 'took back a reaction'}</sub>`;
+      return `<sub><b>${escapeHtml(record.agent)}</b> to ${escapeHtml(record.to)}: ${escapeHtml((record.text ?? record.questions?.map((q) => q.question).join(' ') ?? '').replace(/\s+/g, ' ').slice(0, 200))}</sub>`;
     case 'context_reset':
       return '<sub>Context reset</sub>';
     case 'mode':
@@ -417,6 +422,32 @@ function buildRecord(kind: string, meta: Record<string, unknown>, content: strin
       const saved = meta['saved'];
       if (saved !== undefined && typeof saved !== 'boolean') p.push('"saved" must be a boolean');
       record = { kind: 'artifact_pin', ...base, artifact: str(meta, 'artifact', true, p) ?? '', pinned: pinned === true, ...(typeof saved === 'boolean' ? { saved } : {}) };
+      break;
+    }
+    case 'sent': {
+      const op = str(meta, 'op', true, p);
+      if (op !== undefined && op !== 'send' && op !== 'react') p.push('"op" must be "send" or "react"');
+      const questions = meta['questions'];
+      if (questions !== undefined && !(Array.isArray(questions) && questions.every((q) => q && typeof (q as { question?: unknown }).question === 'string'))) p.push('"questions" must be a list of questions');
+      const emoji = meta['emoji'];
+      if (emoji !== undefined && emoji !== null && typeof emoji !== 'string') p.push('"emoji" must be a string or null');
+      record = {
+        kind: 'sent',
+        ...base,
+        id: str(meta, 'id', true, p) ?? '',
+        op: op === 'react' ? 'react' : 'send',
+        run: str(meta, 'run', true, p) ?? '',
+        callId: str(meta, 'callId', false, p),
+        agent: str(meta, 'agent', true, p) ?? '',
+        to: str(meta, 'to', true, p) ?? '',
+        thread: str(meta, 'thread', false, p),
+        section: str(meta, 'section', false, p),
+        mode: str(meta, 'mode', false, p),
+        text: str(meta, 'text', false, p),
+        ...(Array.isArray(questions) ? { questions: questions as SentQuestion[] } : {}),
+        target: str(meta, 'target', false, p),
+        ...(emoji === null || typeof emoji === 'string' ? { emoji } : {}),
+      };
       break;
     }
     case 'context_reset':
