@@ -578,6 +578,11 @@ export class AgentRuntime implements AgentMessenger {
           }
           return `Plan updated (revision ${plans.update(thread, patch, revision).revision}).\n${plans.show(thread)}`;
         },
+        history: () =>
+          plans
+            .history(thread)
+            .map((h) => `Replaced ${h.replaced.slice(0, 16).replace('T', ' ')} UTC\n${showPlan({ thread, revision: h.revision, plan: h.plan })}`)
+            .join('\n\n') || 'No earlier plans in this thread.',
         none: (reason) => `Noted: no plan or check needed (${reason.trim()}). Finish with sfa-msg done when the task is complete.`,
       };
       const none = extras.plan.none;
@@ -658,6 +663,10 @@ export class AgentRuntime implements AgentMessenger {
       const view = plans && thread ? plans.view(thread) : undefined;
       if (verify !== undefined) {
         if (!view?.plan) return { ok: false, error: `done --verify needs a plan whose last step is the check. ${view?.none ? 'You said no plan was needed; write one with sfa-msg plan set to add a check.' : 'Write one with sfa-msg plan set.'}` };
+        const check = plans!.checkCommand(thread!);
+        if (!check) return { ok: false, error: 'The plan names no real check command. Put it on the last step with sfa-msg plan update (for example "command": "npm test"), then run sfa-msg done --verify.' };
+        if (verify.trim() && verify.trim() !== check) return { ok: false, error: `Not run: done --verify runs only the plan's check, which is: ${check}\nRun sfa-msg done --verify without a command, or change the check with sfa-msg plan update first.` };
+        verify = check;
         const manager = containerManager();
         const c = ctx.container;
         const name = await manager.prepare({ agentId: node.id, level: c.level, roots: [...c.roots], hidden: [...c.hidden], ...(c.memoryMb ? { memoryMb: c.memoryMb } : {}), ...(c.cpus ? { cpus: c.cpus } : {}) });

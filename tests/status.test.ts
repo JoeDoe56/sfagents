@@ -10,7 +10,7 @@ describe('status', () => {
     const store = db.thread('main', { conversationKind: 'main', agent: 'A' } as never);
     const plan = plans.set('main', {
       goal: 'Ship it.',
-      steps: [{ title: 'Do it', state: 'doing' }, { title: 'Check', state: 'todo', command: 'sfa-msg done --verify' }],
+      steps: [{ title: 'Do it', state: 'doing' }, { title: 'Check', state: 'todo', command: 'npm test' }],
     });
     const working = statusReport({ agent: 'A', state: store.state, plan, running: { since: '2026-12-20T10:00:00.000Z' } });
     assert.equal(working.state, 'working');

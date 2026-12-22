@@ -1,12 +1,13 @@
 /**
  * Plans and goals (Plan.md, "Plans and goals"): one active plan per thread,
  * stored with the thread in the conversation database. The last top-level
- * step is the check, whose command is `sfa-msg done --verify`. Nothing here
- * runs a command; the runtime and sfa-msg call these functions.
+ * step is the check: the exact command `sfa-msg done --verify` runs. Plans
+ * that were replaced stay in the thread's plan history. Nothing here runs a command; the runtime and sfa-msg call these functions.
  */
 
 import type { ConversationDatabase } from './sqlite-store.js';
 
+/** What runs the check. Older plans have this as the check step's command, which names no real check. */
 export const CHECK_COMMAND = 'sfa-msg done --verify';
 const MAX_GOAL = 600;
 const STATES = ['todo', 'doing', 'done', 'skipped'] as const;
@@ -73,8 +74,10 @@ function parseStep(raw: unknown, where: string, allowCommand: boolean): PlanStep
   }
   if (raw['command'] !== undefined) {
     if (!allowCommand) throw new PlanError(`${where}: only the last top-level step is the check and can have a command`);
-    if (raw['command'] !== CHECK_COMMAND) throw new PlanError(`${where}: the check command must be exactly "${CHECK_COMMAND}"`);
-    step.command = CHECK_COMMAND;
+    const command = typeof raw['command'] === 'string' ? raw['command'].trim() : '';
+    if (!command) throw new PlanError(`${where}: the check command must be text`);
+    if (/^sfa-msg\s+done\b/.test(command)) throw new PlanError(`${where}: name the command that checks the work (for example "npm test"); ${CHECK_COMMAND} runs it`);
+    step.command = command;
   }
   if (raw['steps'] !== undefined) {
     if (!Array.isArray(raw['steps'])) throw new PlanError(`${where}: steps must be a list`);
@@ -93,7 +96,7 @@ export function parsePlan(input: unknown): Plan {
   const last = input['steps'].length - 1;
   const steps = input['steps'].map((s: unknown, i: number) => parseStep(s, `step ${i + 1}`, i === last));
   const check = steps[last]!;
-  if (check.command !== CHECK_COMMAND) throw new PlanError(`The last step must be the check, with the command "${CHECK_COMMAND}"`);
+  if (!check.command) throw new PlanError(`The last step must be the check, with the command that ${CHECK_COMMAND} runs (for example "npm test")`);
   return { goal, steps };
 }
 
@@ -203,7 +206,7 @@ export class PlanStore {
     const plan = parsePlan(raw);
     const cur = this.view(thread);
     if (expectedRevision !== undefined && expectedRevision !== cur.revision) throw new PlanRevisionError(expectedRevision, cur.revision);
-    return this.save(thread, cur.revision + 1, plan);
+    return this.save(thread, cur.revision + 1, plan, undefined, true);
   }
 
   /** Changes the goal and/or the steps. Refused when the revision is not the current one. */
@@ -219,26 +222,32 @@ export class PlanStore {
   none(thread: string, reason: string): PlanView {
     const why = reason.trim();
     if (!why) throw new PlanError('plan none needs a reason');
-    return this.save(thread, this.view(thread).revision + 1, undefined, why);
+    return this.save(thread, this.view(thread).revision + 1, undefined, why, true);
   }
 
-  /** The command the check step runs, if the thread has a plan. */
+  /** The command the check step runs. Undefined without a plan, or when an older plan names no real command. */
   checkCommand(thread: string): string | undefined {
     const plan = this.view(thread).plan;
-    return plan?.steps[plan.steps.length - 1]?.command;
+    const command = plan?.steps[plan.steps.length - 1]?.command;
+    return command === CHECK_COMMAND ? undefined : command;
+  }
+
+  /** Earlier plans of the thread, newest first: each as it was when another plan (or none) took its place. */
+  history(thread: string): Array<{ revision: number; plan: Plan; replaced: string }> {
+    return this.db.planHistory(thread).map((r) => ({ revision: r.revision, plan: JSON.parse(r.plan) as Plan, replaced: r.replaced }));
   }
 
   show(thread: string): string {
     return showPlan(this.view(thread));
   }
 
-  private save(thread: string, revision: number, plan?: Plan, noneReason?: string): PlanView {
+  private save(thread: string, revision: number, plan?: Plan, noneReason?: string, replaces = false): PlanView {
     this.db.savePlanRecord(thread, {
       revision,
       ...(plan ? { plan: JSON.stringify(plan) } : {}),
       ...(noneReason ? { noneReason } : {}),
       updated: this.now(),
-    });
+    }, replaces);
     return this.view(thread);
   }
 }

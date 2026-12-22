@@ -25,8 +25,8 @@ export const MSG_USAGE = [
   '  sfa-msg output <call id> [--grep <regex>] [--page <n>]',
   '  sfa-msg thread <agent> [--thread <n>] [--limit <n>]',
   '  sfa-msg control request                                      full control: JSON {reason, plan, folders} on stdin',
-  '  sfa-msg plan show|set|update|none [--revision <n>] [--reason <text>]   set: {goal, steps} JSON on stdin (last step: {"title": "Check", "command": "sfa-msg done --verify"}); update: {goal?, steps?} on stdin with --revision',
-  '  sfa-msg done [--verify "<command>"]                          finish the task; --verify runs the command (the plan\'s check) and refuses if it fails',
+  '  sfa-msg plan show|set|update|none|history [--revision <n>] [--reason <text>]   set: {goal, steps} JSON on stdin (last step: {"title": "Check", "command": "npm test"}); update: {goal?, steps?} on stdin with --revision',
+  '  sfa-msg done [--verify]                                      finish the task; --verify runs the command of the plan\'s check step and refuses if it fails',
   '  sfa-msg memory show|add|edit|write [--revision <n>]          add/write: text on stdin; edit: {"old": "...", "new": "..."} on stdin',
   '  sfa-msg usage                                                context, account limits and spend',
   '  sfa-msg status <agent> [--thread <n>]                        an agent you started or may message: state, plan, latest steps',
@@ -41,7 +41,7 @@ export const MSG_USAGE = [
  * refused with the reason (incognito has no memory, plans need the database).
  */
 export interface MsgExtras {
-  plan?: { show(): string; set(text: string, revision?: number): string; update(text: string, revision: number): string; none(reason: string): string };
+  plan?: { show(): string; set(text: string, revision?: number): string; update(text: string, revision: number): string; none(reason: string): string; history(): string };
   memory?: { show(): string; add(text: string, revision?: number): string; edit(oldText: string, newText: string, revision?: number): string; write(text: string, revision: number): string };
   usage?: () => Promise<string>;
   schedules?: { add(cron: string, kind: 'note' | 'script', body: string): string; remove(id: string): string; list(): string };
@@ -68,7 +68,8 @@ const EXTRA_OPS = new Set(['waits', 'unwait', 'status', 'plan', 'done', 'memory'
 
 /** plan, done, memory, usage and schedules. Throws readable errors. */
 async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin: string, signal: AbortSignal): Promise<HostCommandReply> {
-  const s = split(args);
+  // `done --verify` alone runs the plan's check.
+  const s = split(op === 'done' && args[args.length - 1] === '--verify' ? [...args, ''] : args);
   if (typeof s === 'string') return { ok: false, error: s };
   const { words, flags } = s;
   const rev = int(flags, '--revision');
@@ -112,12 +113,12 @@ async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin
             try {
               steps = JSON.parse(stepsText);
             } catch {
-              return { ok: false, error: '--steps takes a JSON list: [{"title": "..."}, {"title": "Check", "command": "sfa-msg done --verify"}]' };
+              return { ok: false, error: '--steps takes a JSON list: [{"title": "..."}, {"title": "Check", "command": "npm test"}]' };
             }
           }
           return ok(x.plan.set(JSON.stringify({ goal, steps }), rev));
         }
-        if (!body) return { ok: false, error: 'The plan comes on stdin as JSON: {"goal": "...", "steps": [{"title": "..."}, {"title": "Check", "command": "sfa-msg done --verify"}]}' };
+        if (!body) return { ok: false, error: 'The plan comes on stdin as JSON: {"goal": "...", "steps": [{"title": "..."}, {"title": "Check", "command": "npm test"}]}' };
         return ok(x.plan.set(body, rev));
       }
       if (sub === 'update') {
@@ -125,16 +126,16 @@ async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin
         if (!body) return { ok: false, error: 'The change comes on stdin as JSON: {"goal": "..."} and/or {"steps": [...]} (the whole list).' };
         return ok(x.plan.update(body, rev));
       }
+      if (sub === 'history') return ok(x.plan.history());
       if (sub === 'none') {
         const reason = str(flags, '--reason') ?? body;
         if (!reason?.trim()) return { ok: false, error: 'sfa-msg plan none --reason "why no plan or check is needed"' };
         return ok(x.plan.none(reason));
       }
-      return { ok: false, error: 'sfa-msg plan show|set|update|none' };
+      return { ok: false, error: 'sfa-msg plan show|set|update|none|history' };
     }
     case 'done':
       if (!x.done) return { ok: false, error: 'sfa-msg done is not available here.' };
-      if (flags.has('--verify') && !str(flags, '--verify')?.trim()) return { ok: false, error: 'sfa-msg done --verify "<command>" (for example the tests)' };
       return x.done(str(flags, '--verify'), signal);
     case 'memory': {
       if (!x.memory) return { ok: false, error: 'Memory is not available here (incognito neither reads nor writes it).' };

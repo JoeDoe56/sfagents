@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { ConversationDatabase, PlanStore, PlanError, PlanRevisionError, allowedBeforePlan, parsePlan, CHECK_COMMAND } from '@sfagents/core';
+import { ConversationDatabase, PlanStore, PlanError, PlanRevisionError, allowedBeforePlan, parsePlan } from '@sfagents/core';
 import { makeTempDir } from './helpers.js';
 
 const PLAN = {
@@ -9,7 +9,7 @@ const PLAN = {
   steps: [
     { title: 'Read the code', state: 'done', notes: 'two files' },
     { title: 'Fix it', state: 'doing', steps: [{ title: 'Edit parser', state: 'todo' }] },
-    { title: 'Check', state: 'todo', command: CHECK_COMMAND },
+    { title: 'Check', state: 'todo', command: 'npm test' },
   ],
 };
 
@@ -20,7 +20,7 @@ describe('plans', () => {
     assert.equal(plans.view('main').revision, 0);
     assert.equal(plans.checkCommand('main'), undefined);
     assert.equal(plans.set('main', JSON.stringify(PLAN)).revision, 1);
-    assert.equal(plans.checkCommand('main'), CHECK_COMMAND);
+    assert.equal(plans.checkCommand('main'), 'npm test');
     const text = plans.show('main');
     assert.match(text, /Goal: Fix the parser\./);
     assert.match(text, /1\. \[x\] Read the code/);
@@ -69,9 +69,9 @@ describe('plans', () => {
       ['no steps', { goal: 'x', steps: [] }, /steps/],
       ['no check last', { goal: 'x', steps: [{ title: 'a' }] }, /last step must be the check/],
       ['wrong check command', { goal: 'x', steps: [{ title: 'a', command: 'sfa-msg done' }] }, /exactly/],
-      ['command not last', { goal: 'x', steps: [{ title: 'a', command: CHECK_COMMAND }, { title: 'b', command: CHECK_COMMAND }] }, /only the last/],
-      ['unknown state', { goal: 'x', steps: [{ title: 'a', state: 'later', command: CHECK_COMMAND }] }, /unknown state/],
-      ['skipped without reason', { goal: 'x', steps: [{ title: 'a', state: 'skipped' }, { title: 'c', command: CHECK_COMMAND }] }, /reason/],
+      ['command not last', { goal: 'x', steps: [{ title: 'a', command: 'npm test' }, { title: 'b', command: 'npm test' }] }, /only the last/],
+      ['unknown state', { goal: 'x', steps: [{ title: 'a', state: 'later', command: 'npm test' }] }, /unknown state/],
+      ['skipped without reason', { goal: 'x', steps: [{ title: 'a', state: 'skipped' }, { title: 'c', command: 'npm test' }] }, /reason/],
     ];
     for (const [, input, re] of bad) assert.throws(() => parsePlan(input), (e: unknown) => e instanceof PlanError && re.test(e.message));
     const db = ConversationDatabase.open(':memory:');

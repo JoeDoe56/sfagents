@@ -118,6 +118,7 @@ function openDatabase(file: string): Database {
       none_reason TEXT,
       updated TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS plan_history (thread TEXT NOT NULL, revision INTEGER NOT NULL, plan TEXT NOT NULL, replaced TEXT NOT NULL, PRIMARY KEY (thread, revision));
   `);
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get();
   if (row && Number(row['value']) > SCHEMA_VERSION) {
@@ -376,13 +377,24 @@ export class ConversationDatabase {
     };
   }
 
-  /** @internal Replaces a thread's plan row in one write (see PlanStore). */
-  savePlanRecord(thread: string, rec: { revision: number; plan?: string; noneReason?: string; updated: string }): void {
-    this.db
-      .prepare(
-        'INSERT INTO plans (thread, revision, plan, none_reason, updated) VALUES (?, ?, ?, ?, ?) ON CONFLICT(thread) DO UPDATE SET revision = excluded.revision, plan = excluded.plan, none_reason = excluded.none_reason, updated = excluded.updated',
-      )
-      .run(thread, rec.revision, rec.plan ?? null, rec.noneReason ?? null, rec.updated);
+  /** @internal Replaces a thread's plan row in one transaction; `archive` keeps the plan it replaces in the history (see PlanStore). */
+  savePlanRecord(thread: string, rec: { revision: number; plan?: string; noneReason?: string; updated: string }, archive = false): void {
+    this.transaction(() => {
+      if (archive) this.db.prepare('INSERT OR REPLACE INTO plan_history (thread, revision, plan, replaced) SELECT thread, revision, plan, ? FROM plans WHERE thread = ? AND plan IS NOT NULL').run(rec.updated, thread);
+      this.db
+        .prepare(
+          'INSERT INTO plans (thread, revision, plan, none_reason, updated) VALUES (?, ?, ?, ?, ?) ON CONFLICT(thread) DO UPDATE SET revision = excluded.revision, plan = excluded.plan, none_reason = excluded.none_reason, updated = excluded.updated',
+        )
+        .run(thread, rec.revision, rec.plan ?? null, rec.noneReason ?? null, rec.updated);
+    });
+  }
+
+  /** Plans a thread had before its current one, newest first. */
+  planHistory(thread: string): Array<{ revision: number; plan: string; replaced: string }> {
+    return this.db
+      .prepare('SELECT revision, plan, replaced FROM plan_history WHERE thread = ? ORDER BY revision DESC')
+      .all(thread)
+      .map((r) => ({ revision: Number(r['revision']), plan: String(r['plan']), replaced: String(r['replaced']) }));
   }
 
   hasThread(id: string): boolean {

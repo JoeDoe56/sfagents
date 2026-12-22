@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
-import { AgentRuntime, ConversationDatabase, ConversationService, Scheduler, loadAgentTree, runHostCommand, CHECK_COMMAND, type MsgGrant } from '@sfagents/core';
+import { AgentRuntime, ConversationDatabase, ConversationService, Scheduler, loadAgentTree, runHostCommand, type MsgGrant } from '@sfagents/core';
 import { baseAgent, makeTempDir, scriptedFactory, writeAgent } from './helpers.js';
 
 async function setup(opts: { incognito?: boolean } = {}) {
@@ -22,7 +22,7 @@ async function setup(opts: { incognito?: boolean } = {}) {
   return { dir, db, run, async close() { await runtime.dispose(); conversation.close(); db.close(); } };
 }
 
-const PLAN = JSON.stringify({ goal: 'Fix it.', steps: [{ title: 'Edit' }, { title: 'Check', command: CHECK_COMMAND }] });
+const PLAN = JSON.stringify({ goal: 'Fix it.', steps: [{ title: 'Edit' }, { title: 'Check', command: 'npm test' }] });
 
 describe('sfa-msg plan, memory, usage, schedules, done', () => {
   test('plan show, set, update and none, with revisions', async () => {
@@ -39,7 +39,7 @@ describe('sfa-msg plan, memory, usage, schedules, done', () => {
       assert.ok(!noRev.ok && /--revision/.test(noRev.error));
       const bad = await s.run(['plan', 'set'], JSON.stringify({ goal: 'x', steps: [{ title: 'a' }] }));
       assert.ok(!bad.ok && /check/.test(bad.error));
-      const flags = await s.run(['plan', 'set', '--goal', 'By flags.', '--steps', JSON.stringify([{ title: 'Check', command: CHECK_COMMAND }])]);
+      const flags = await s.run(['plan', 'set', '--goal', 'By flags.', '--steps', JSON.stringify([{ title: 'Check', command: 'npm test' }])]);
       assert.ok(flags.ok && /Goal: By flags\./.test(flags.text), JSON.stringify(flags));
       const none = await s.run(['plan', 'none', '--reason', 'a quick question']);
       assert.ok(none.ok);
