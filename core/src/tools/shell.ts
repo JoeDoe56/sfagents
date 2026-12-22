@@ -384,7 +384,7 @@ class ShellToolInvocation extends BaseToolInvocation<ShellToolParams, ToolResult
       const release = manager.beginCommand(this.ctx.agentId, { cmds: this.ctx.commands ?? {}, callId, signal: jobControl.signal, ...(this.ctx.keepNothing ? {} : { command: this.params.command }) });
       let job: BackgroundJob;
       try {
-        job = startJob(this.params.command!, this.jobOwner(), { cwd, env, container, ...stdin }, () => {
+        job = startJob(this.params.command!, this.jobOwner(), { cwd, env, container, ...stdin, ...(this.ctx.keepNothing ? { keepNothing: true } : {}) }, () => {
           jobControl.abort();
           release();
         });

@@ -122,6 +122,7 @@ function openDatabase(file: string): Database {
     CREATE TABLE IF NOT EXISTS reactions (thread TEXT NOT NULL REFERENCES threads(id), target TEXT NOT NULL, message TEXT NOT NULL REFERENCES messages(id), emoji TEXT NOT NULL, PRIMARY KEY (thread, target));
     CREATE TABLE IF NOT EXISTS read_state (thread TEXT PRIMARY KEY REFERENCES threads(id), message TEXT NOT NULL, time TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, pid INTEGER NOT NULL, json TEXT NOT NULL, output TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS git_repos (name TEXT PRIMARY KEY, url TEXT NOT NULL, default_branch TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS git_tasks (repo TEXT NOT NULL REFERENCES git_repos(name), task TEXT NOT NULL, agent TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (repo, task));
     CREATE TABLE IF NOT EXISTS trash_log (trash_path TEXT PRIMARY KEY, original TEXT NOT NULL, at INTEGER NOT NULL);
@@ -520,6 +521,27 @@ export class ConversationDatabase {
 
   deleteGitTask(repo: string, task: string): void {
     this.db.prepare('DELETE FROM git_tasks WHERE repo = ? AND task = ?').run(repo, task);
+  }
+
+  /** Background jobs with the end of their output; `pid` is the SF Agents process that ran each. */
+  jobs(): Array<{ id: string; pid: number; job: unknown; output: string }> {
+    return this.db
+      .prepare('SELECT id, pid, json, output FROM jobs ORDER BY rowid')
+      .all()
+      .map((r) => ({ id: String(r['id']), pid: Number(r['pid']), job: JSON.parse(String(r['json'])) as unknown, output: String(r['output']) }));
+  }
+
+  putJob(id: string, owner: string, pid: number, job: unknown, output: string): void {
+    this.db.prepare('INSERT INTO jobs (id, owner, pid, json, output) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET pid = excluded.pid, json = excluded.json, output = excluded.output').run(id, owner, pid, JSON.stringify(job), output);
+  }
+
+  deleteJob(id: string): void {
+    this.db.prepare('DELETE FROM jobs WHERE id = ?').run(id);
+  }
+
+  /** The highest job number stored ("job-12" is 12), 0 without any. */
+  lastJobNumber(): number {
+    return Number(this.db.prepare('SELECT MAX(CAST(SUBSTR(id, 5) AS INTEGER)) AS n FROM jobs').get()?.['n'] ?? 0);
   }
 
   /** Messages and events waiting for an agent, oldest first. They stay until the agent's conversation has them. */

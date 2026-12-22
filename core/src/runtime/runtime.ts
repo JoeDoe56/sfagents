@@ -1,3 +1,4 @@
+import { useJobDatabase } from '../tools/background-jobs.js';
 import { containerManager, CONTAINER_WORKSPACES } from '../container/containers.js';
 import type { MsgExtras } from '../agents/sfa-msg.js';
 import { UiService, ContainerUiAdapter, WindowsUiAdapter } from '../ui/ui.js';
@@ -363,6 +364,7 @@ export class AgentRuntime implements AgentMessenger {
     this.transcribe = options.transcribe;
     this.conversation = options.conversation;
     this.threads = new ThreadService(options.conversation?.dir, undefined, options.conversation?.database);
+    if (options.conversation?.database) useJobDatabase(options.conversation.database);
     this.web = options.web ?? new BrightDataWeb(() => new ProviderRegistry().webKey());
     if (options.git) this.git = options.git;
     if (options.scheduler) this.scheduler = options.scheduler;

@@ -5,6 +5,7 @@
  * and it runs until it exits, the agent stops it, or SF Agents quits.
  */
 
+import type { ConversationDatabase } from '../conversation/sqlite-store.js';
 import type { ChildProcess } from 'node:child_process';
 import { killProcessTree, spawnShell, type ShellSpawnOptions } from './shell.js';
 import { stripAnsiAndControl } from '../utils/text-utils.js';
@@ -32,7 +33,8 @@ export interface BackgroundJob {
 }
 
 interface JobState extends BackgroundJob {
-  child: ChildProcess;
+  /** Absent for a job from an earlier start of SF Agents. */
+  child?: ChildProcess;
   kill?: () => void;
   output: string;
   /** Characters dropped from the front of `output` so far. */
@@ -45,6 +47,71 @@ interface JobState extends BackgroundJob {
 
 const jobs = new Map<string, JobState>();
 let nextId = 1;
+
+/** Output stored with a job (the most recent part). */
+const MAX_STORED_OUTPUT_CHARS = 64 * 1024;
+const SAVE_EVERY_MS = 5000;
+let database: ConversationDatabase | undefined;
+/** Incognito jobs: never stored. */
+const unstored = new WeakSet<JobState>();
+const saveTimers = new WeakMap<JobState, NodeJS.Timeout>();
+
+/** Keeps jobs in the database from now on, and brings back the ones from earlier starts. */
+export function useJobDatabase(db: ConversationDatabase): void {
+  database = db;
+  for (const { id, pid, job, output } of db.jobs()) {
+    if (jobs.has(id)) continue;
+    const old = job as BackgroundJob;
+    const interrupted = old.endedAt === undefined;
+    // Another SF Agents process still runs it.
+    if (interrupted && pid !== process.pid && processAlive(pid)) continue;
+    const state: JobState = {
+      ...old,
+      ...(interrupted ? { endedAt: Date.now(), error: 'SF Agents stopped while it was running' } : {}),
+      output,
+      dropped: 0,
+      read: 0,
+      ended: Promise.resolve(),
+      started: Promise.resolve(),
+    };
+    jobs.set(id, state);
+    if (interrupted) save(state);
+  }
+  pruneFinished();
+}
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** Runs a database step; a job never fails because its record could not be kept. */
+function stored<T>(fn: (db: ConversationDatabase) => T): T | undefined {
+  try {
+    return database ? fn(database) : undefined;
+  } catch {
+    return undefined; // closed (SF Agents is quitting) or not writable
+  }
+}
+
+function save(j: JobState): void {
+  clearTimeout(saveTimers.get(j));
+  saveTimers.delete(j);
+  if (unstored.has(j)) return;
+  stored((db) => db.putJob(j.id, j.owner, process.pid, publicJob(j), j.output.slice(-MAX_STORED_OUTPUT_CHARS)));
+}
+
+/** New output is stored at most every few seconds. */
+function saveSoon(j: JobState): void {
+  if (!database || unstored.has(j) || saveTimers.has(j)) return;
+  const timer = setTimeout(() => save(j), SAVE_EVERY_MS);
+  timer.unref();
+  saveTimers.set(j, timer);
+}
 
 export function listJobs(owner: string): BackgroundJob[] {
   return [...jobs.values()].filter((j) => j.owner === owner).map(publicJob);
@@ -69,11 +136,12 @@ export function getJob(owner: string, id: string): BackgroundJob | undefined {
  * Starts @p command in the background. @p onEnd runs once it has exited (and
  * for resources tied to the job, such as its use of SF Agents' commands.
  */
-export function startJob(command: string, owner: string, options: ShellSpawnOptions, onEnd?: () => void | Promise<void>): BackgroundJob {
+export function startJob(command: string, owner: string, options: ShellSpawnOptions & { /** Incognito: the job is not stored. */ keepNothing?: boolean }, onEnd?: () => void | Promise<void>): BackgroundJob {
   const running = [...jobs.values()].filter((j) => j.owner === owner && j.endedAt === undefined);
   if (running.length >= MAX_RUNNING_JOBS) {
     throw new Error(`${running.length} background commands are already running (${running.map((j) => j.id).join(', ')}); stop one first.`);
   }
+  nextId = Math.max(nextId, (stored((db) => db.lastJobNumber()) ?? 0) + 1);
   const id = `job-${nextId++}`;
   let markStarted!: () => void;
   const started = new Promise<void>((resolve) => (markStarted = resolve));
@@ -81,6 +149,7 @@ export function startJob(command: string, owner: string, options: ShellSpawnOpti
   const ended = new Promise<void>((resolve) => (markEnded = resolve));
   const append = (text: string) => {
     state.output += text;
+    saveSoon(state);
     if (state.output.length > MAX_JOB_OUTPUT_CHARS) {
       const cut = state.output.length - MAX_JOB_OUTPUT_CHARS;
       state.output = state.output.slice(cut);
@@ -93,6 +162,8 @@ export function startJob(command: string, owner: string, options: ShellSpawnOpti
   });
   const state: JobState = { id, command, cwd: options.cwd, owner, startedAt: Date.now(), child: proc.child, kill: proc.kill, output: '', dropped: 0, read: 0, ended, started };
   jobs.set(id, state);
+  if (options.keepNothing) unstored.add(state);
+  save(state);
   let finished = false;
   const finish = async (result: { exitCode?: number | null; signal?: NodeJS.Signals | null; error?: string }) => {
     if (finished) return;
@@ -103,6 +174,7 @@ export function startJob(command: string, owner: string, options: ShellSpawnOpti
       // the job is over either way
     }
     Object.assign(state, result, { endedAt: Date.now() });
+    save(state);
     markStarted();
     markEnded();
     pruneFinished();
@@ -114,7 +186,10 @@ export function startJob(command: string, owner: string, options: ShellSpawnOpti
 
 function pruneFinished() {
   const finished = [...jobs.values()].filter((j) => j.endedAt !== undefined).sort((a, b) => a.endedAt! - b.endedAt!);
-  for (const j of finished.slice(0, Math.max(0, finished.length - MAX_FINISHED_JOBS))) jobs.delete(j.id);
+  for (const j of finished.slice(0, Math.max(0, finished.length - MAX_FINISHED_JOBS))) {
+    jobs.delete(j.id);
+    if (!unstored.has(j)) stored((db) => db.deleteJob(j.id));
+  }
 }
 
 /**
@@ -154,7 +229,7 @@ export async function stopJob(owner: string, id: string): Promise<boolean> {
   if (j.endedAt === undefined) {
     j.stopped = true;
     if (j.kill) j.kill();
-    else killProcessTree(j.child);
+    else if (j.child) killProcessTree(j.child);
     await Promise.race([j.ended, new Promise((resolve) => setTimeout(resolve, 15_000))]);
   }
   return true;
