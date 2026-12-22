@@ -11715,6 +11715,7 @@ export class StreamView {
      * live stream. pointer-events:none, so it never blocks the Stop button.
      */
     _playStreamReveal() {
+        return;
         if (this._revealPlayed || !this._revealEl) return;
         this._revealPlayed = true;
         const el = this._revealEl;
@@ -11892,7 +11893,7 @@ export class StreamView {
                 el.classList.add('is-closing');
             } catch (e) {}
             this._playPowerOff(() => this.quit({ takenOver: true }));
-        }, 1200);
+        }, 0);
     }
 
     /**
@@ -12008,7 +12009,7 @@ export class StreamView {
                         (opts.quitApp === true || this._quitAppOnStop),
                 }),
             );
-        }, 1200);
+        }, 0);
     }
 
     /** How long the exit screen may stay up before the way out is forced. */
@@ -12363,6 +12364,7 @@ export class StreamView {
      * ~600ms animation completes (guarded so it fires exactly once).
      */
     _playPowerOff(done) {
+        return done();
         let fired = false;
         const finish = () => {
             if (fired) return;

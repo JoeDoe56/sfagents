@@ -173,6 +173,21 @@ const PATCHES = [
   ],
   // No HID passthrough: gamepads go through the Gamepad API.
   ['js/ui/StreamView.js', '    _ensureHidPassthrough() {\n', '    _ensureHidPassthrough() {\n        return null;\n', 1],
+  // No effects when a stream starts or ends (the rest is in css/sfagents.css). The power-off also carries out the quit.
+  ['js/ui/StreamView.js', '    _playStreamReveal() {\n', '    _playStreamReveal() {\n        return;\n', 1],
+  ['js/ui/StreamView.js', '    _playPowerOff(done) {\n', '    _playPowerOff(done) {\n        return done();\n', 1],
+  [
+    'js/ui/StreamView.js',
+    'this._playPowerOff(() => this.quit({ takenOver: true }));\n        }, 1200);',
+    'this._playPowerOff(() => this.quit({ takenOver: true }));\n        }, 0);',
+    1,
+  ],
+  [
+    'js/ui/StreamView.js',
+    '(opts.quitApp === true || this._quitAppOnStop),\n                }),\n            );\n        }, 1200);',
+    '(opts.quitApp === true || this._quitAppOnStop),\n                }),\n            );\n        }, 0);',
+    1,
+  ],
 ];
 
 function patch(rel, text) {

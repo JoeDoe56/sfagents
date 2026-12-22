@@ -36,6 +36,26 @@
       "file": "js/ui/StreamView.js",
       "from": "    _ensureHidPassthrough() {\n",
       "to": "    _ensureHidPassthrough() {\n        return null;\n"
+    },
+    {
+      "file": "js/ui/StreamView.js",
+      "from": "    _playStreamReveal() {\n",
+      "to": "    _playStreamReveal() {\n        return;\n"
+    },
+    {
+      "file": "js/ui/StreamView.js",
+      "from": "    _playPowerOff(done) {\n",
+      "to": "    _playPowerOff(done) {\n        return done();\n"
+    },
+    {
+      "file": "js/ui/StreamView.js",
+      "from": "this._playPowerOff(() => this.quit({ takenOver: true }));\n        }, 1200);",
+      "to": "this._playPowerOff(() => this.quit({ takenOver: true }));\n        }, 0);"
+    },
+    {
+      "file": "js/ui/StreamView.js",
+      "from": "(opts.quitApp === true || this._quitAppOnStop),\n                }),\n            );\n        }, 1200);",
+      "to": "(opts.quitApp === true || this._quitAppOnStop),\n                }),\n            );\n        }, 0);"
     }
   ],
   "replaced": [

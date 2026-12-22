@@ -80,3 +80,45 @@ h2,
     text-transform: none;
     letter-spacing: normal;
 }
+
+/*
+ * No effects when a stream starts or ends: the Screen sheet says what is
+ * happening. The reveal and the power-off are switched off in
+ * scripts/vendor-screen-page.mjs.
+ */
+.stream-startup-overlay,
+.stream-reveal,
+.stream-takeover-overlay.is-quit,
+.takeover-scanlines,
+.takeover-bar {
+    display: none !important;
+}
+/* Another device took over: the reason stays, as plain text. */
+.stream-takeover-overlay,
+.stream-takeover-overlay *,
+.stream-takeover-overlay *::before,
+.stream-takeover-overlay *::after {
+    animation: none !important;
+    transition: none !important;
+}
+.takeover-title::before,
+.takeover-title::after {
+    content: none !important;
+}
+.stream-takeover-overlay.is-active {
+    background: rgba(0, 0, 0, 0.86);
+}
+.takeover-box {
+    box-shadow: none;
+    border-radius: var(--radius-lg);
+}
+.takeover-title {
+    color: var(--text-1);
+    text-shadow: none;
+    text-transform: none;
+    letter-spacing: normal;
+}
+.takeover-sub {
+    font-family: var(--font-ui);
+    letter-spacing: normal;
+}
