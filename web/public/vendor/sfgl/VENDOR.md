@@ -1,6 +1,6 @@
 # Vendored sfgl
 
-Copied by `scripts/vendor-sfgl.mjs` from sfgl commit `34ec0ccc20541ede485f05a39ba9fa5a33e7f372`.
+Copied by `scripts/vendor-sfgl.mjs` from sfgl commit `1ede6fa42b2122874ddb34590907e7b7268880ef`.
 Do not edit these files here; change sfgl and run the script again.
 
 - `src/`, `fonts/host-grotesk/`, `LICENSE`, `NOTICE.md`, `licenses/`: as in sfgl (MIT; the font is SIL OFL 1.1).

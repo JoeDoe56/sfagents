@@ -76,7 +76,7 @@ export function openSearch(hooks) {
       input.autocomplete = 'off';
       const box = field.el;
       results = el('div', 'sr-results');
-      const filters = el('div');
+      const filters = el('div', 'sr-filters');
       sheet.body.append(box, filters, results);
       const choice = (title, key, choices) => createRow({ title, choices, selected: pick[key], onChange: (v) => { pick[key] = v; run(); } });
       getJson('/api/agents').then(({ agents }) => agents, () => []).then((agents) => {

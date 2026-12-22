@@ -122,11 +122,12 @@ export function standardHeader(o = {}) {
   }
   // The title is centred on the sheet, not on the space between the buttons:
   // a close button with nothing on the right pushed it 26 px off centre.
-  // Empty slots balance the side with fewer buttons.
+  // Empty slots balance the side with fewer buttons, next to the title, so the
+  // buttons themselves stay at the sheet's edges.
   const trailCount = items.length - leadCount - 1;
   const spacer = (id) => ({id, node: el('div', 'sf-sheet-spacer'), size: 44, height: 48, glass: false});
-  for (let i = trailCount; i < leadCount; i++) items.push(spacer(`spaceR${i}`));
-  for (let i = leadCount; i < trailCount; i++) items.unshift(spacer(`spaceL${i}`));
+  for (let i = trailCount; i < leadCount; i++) items.splice(leadCount + 1, 0, spacer(`spaceR${i}`));
+  for (let i = leadCount; i < trailCount; i++) items.splice(leadCount, 0, spacer(`spaceL${i}`));
   return {layouts: {main: [items]}, layout: 'main', buttons, title};
 }
 

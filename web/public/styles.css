@@ -905,7 +905,7 @@ body:has(#gitRail:not([hidden])) .thread > .msg.in > .typing { margin-left: 12px
 .tm-key:active { background: rgba(235, 235, 245, 0.35); }
 
 /* ---- search ---- */
-.sr-results { margin-top: 12px; }
+.sr-filters, .sr-results { margin-top: 12px; }
 .sr-results mark { background: rgba(255, 214, 10, 0.35); color: inherit; border-radius: 3px; padding: 0 1px; }
 .sr-results mark { background: rgba(255, 214, 10, 0.35); color: inherit; border-radius: 3px; padding: 0 1px; }
 

@@ -458,6 +458,8 @@ button.sf-row, .sf-row.tappable { cursor: pointer; }
 .sf-sheet:not(.has-glass) { backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6); }
 .sf-sheet[data-opaque="true"] { backdrop-filter: none; -webkit-backdrop-filter: none; }
 .sf-sheet-inner { position: absolute; overflow: hidden; }
+/* Without transparency the sheet is solid at every height. The panel's own background follows its motion, so the fill is on the inner box. */
+.sf-sheet[data-sf-tier="static"] > .sf-sheet-inner { background: var(--sf-sheet); }
 .sf-sheet-body {
   position: absolute; inset: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
   padding: var(--sf-sheet-top, 0px) 0 var(--sf-sheet-bottom, 0px); box-sizing: border-box; touch-action: pan-y;
