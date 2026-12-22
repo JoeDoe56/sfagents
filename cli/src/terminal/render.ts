@@ -87,22 +87,12 @@ export class EventRenderer {
         }
         if (event.name === 'message' && event.args['to'] === 'user' && depth === 0) {
           this.quietCalls.add(event.callId);
-          // A message to the person mid-turn: printed like the reply, with any questions numbered.
-          if (this.midLine) this.breakLine();
-          if (typeof event.args['text'] === 'string') this.options.out.write(`${stripAnsiAndControl(event.args['text'])}\n`);
-          const questions = Array.isArray(event.args['questions']) ? (event.args['questions'] as Array<{ question?: unknown; options?: unknown }>) : [];
-          for (const [i, q] of questions.entries()) {
-            this.options.out.write(`${s.bold(`${questions.length > 1 ? `${i + 1}. ` : ''}${stripAnsiAndControl(String(q.question ?? ''))}`)}\n`);
-            const options = Array.isArray(q.options) ? q.options : [];
-            options.forEach((o, j) => this.options.out.write(`   ${String.fromCharCode(97 + j)}) ${stripAnsiAndControl(String(o))}\n`));
-          }
-          if (questions.length) this.options.out.write(s.dim('Answer in your next message (or type something else).\n'));
-          return;
+          return; // printed when it went through (sent)
         }
         this.activityLine(depth, `${who}${s.cyan('⚙')} ${s.bold(event.name)} ${s.dim(oneLine(event.description))}`);
         return;
       case 'tool_result':
-        if (this.quietCalls.delete(event.callId)) return; // shown by agent_end, or printed
+        if (this.quietCalls.delete(event.callId) && event.ok) return; // shown by agent_end, or printed
         this.activityLine(
           depth,
           `${who}${event.ok ? s.green('  ✓') : s.red('  ✗')} ${s.dim(oneLine(event.display || (event.ok ? 'done' : 'failed')))}`,
@@ -118,6 +108,20 @@ export class EventRenderer {
         const ok = r.status === AgentTerminateMode.GOAL;
         const summary = `${r.status === AgentTerminateMode.GOAL ? 'completed' : r.status.toLowerCase()} in ${(r.durationMs / 1000).toFixed(1)}s, ${r.turns} turn${r.turns === 1 ? '' : 's'}, ${r.toolCalls.length} tool call${r.toolCalls.length === 1 ? '' : 's'}`;
         this.activityLine(depth - 1, `${s.magenta('↳')} ${s.bold(event.agentPath[depth]!)} ${ok ? s.green(summary) : s.red(summary)}${r.error ? s.dim(` (${oneLine(r.error, 120)})`) : ''}`);
+        return;
+      }
+      case 'sent': {
+        // A message to the person: printed like the reply, with any questions numbered.
+        const said = event.message;
+        if (depth > 0 || said.to !== 'user' || said.op !== 'send') return;
+        this.breakLine();
+        if (said.text) this.options.out.write(`${stripAnsiAndControl(said.text)}\n`);
+        const questions = said.questions ?? [];
+        for (const [i, q] of questions.entries()) {
+          this.options.out.write(`${s.bold(`${questions.length > 1 ? `${i + 1}. ` : ''}${stripAnsiAndControl(q.question)}`)}\n`);
+          (q.options ?? []).forEach((o, j) => this.options.out.write(`   ${String.fromCharCode(97 + j)}) ${stripAnsiAndControl(o)}\n`));
+        }
+        if (questions.length) this.options.out.write(s.dim('Answer in your next message (or type something else).\n'));
         return;
       }
       case 'agent_message':

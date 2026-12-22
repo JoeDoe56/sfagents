@@ -422,11 +422,6 @@ export class Tui {
         if (!this.live || this.live.id !== data.run) return;
         this.live.segments.push(data.segment as Segment);
         break;
-      case 'segment_hidden': {
-        const seg = this.live && this.live.id === data.run ? this.live.segments.find((s) => s.id === data.id) : undefined;
-        if (seg) seg.hidden = true;
-        break;
-      }
       case 'activity_end': {
         const seg = this.live && this.live.id === data.run ? this.live.segments.find((s) => s.id === data.id) : undefined;
         if (seg) seg.status = String(data.status);

@@ -69,7 +69,6 @@ import {
   parseOrigin,
   chatEffects,
   chatMessage,
-  chatEffectOf,
   readJsonFile,
   writeFileAtomic,
   AgentFormError,
@@ -116,7 +115,7 @@ import { runningVersion } from './version.js';
 import { ModelCatalog } from './model-catalog.js';
 import { Scheduler, ScheduleError, nextCronRun, parseCron, type ScheduleRow, WaitWatcher, describeWait, getJob, containerToHostPath, type WaitRow } from '@sfagents/core';
 import { AgentSettingsStore, EFFORT_LEVELS, ModelWindows, parseEffort } from './agent-settings.js';
-import { describeApproval, describeCall, displayArtifact, displayAttachment, displayItems, displaySections, messageToUser, replyRoots, type DisplayApproval, type DisplayQuestion, type DisplayItem } from './display.js';
+import { describeApproval, describeCall, displayArtifact, displayAttachment, displayItems, displaySections, replyRoots, type DisplayApproval, type DisplayQuestion, type DisplayItem } from './display.js';
 import { switchNote, type SwitchSide } from './agent-switch.js';
 import { isEmoji, ReactionStore } from './reactions.js';
 import { LogBook } from './logs.js';
@@ -248,9 +247,7 @@ interface LiveSegment {
   hidden?: boolean;
   /** Text the model wrote outside message: not shown while the run works. */
   plain?: boolean;
-  /** Text of a message to the person: the call that sent it. */
-  call?: string;
-  /** Text of a message to the person: its id in the history (`<message id>:<call id>`), so menus and reactions work while the run goes on. */
+  /** Text of a message to the person: its id in the history (its sent record), so menus and reactions work while the run goes on. */
   msgId?: string;
   /** Questions for the person (a card); answered once they write. */
   questions?: DisplayQuestion[];
@@ -3257,9 +3254,9 @@ export class WebServer {
   private reactionInput(id: string, emoji: string | null): void {
     const state = this.conversation.state;
     const inline = chatEffects(state).replies.get(id);
-    const message = inline ? undefined : state.messages.find((m) => m.id === id);
-    if (!inline && (!message || message.role !== 'assistant')) return;
-    const text = (inline?.text ?? message?.content ?? '').replace(/\s+/g, ' ').trim();
+    const message = inline || state.messageById.get(id)?.role === 'user' ? undefined : chatMessage(state, id);
+    if (!inline && !message) return;
+    const text = (inline?.text ?? message?.text ?? '').replace(/\s+/g, ' ').trim();
     const quote = text.length > 120 ? `${text.slice(0, 119)}…` : text;
     const shown = inline ? `your inline reply to ${inline.messageId}` : `your message ${id}`;
     const content = emoji ? `[SF Agents] The person reacted ${emoji} to ${shown}: "${quote}"` : `[SF Agents] The person removed their reaction from ${shown}: "${quote}"`;
@@ -3286,14 +3283,17 @@ export class WebServer {
   /** The agent's latest message to the person (a reply, or an inline reply). */
   private lastAgentMessage(chat: AgentChat): { id: string; time: string } | undefined {
     const state = chat.conversation.state;
+    const sent = [...state.sentById.values()].filter((s) => s.op === 'send' && s.to === 'user' && !state.runs.get(s.run)?.start?.parentRun).pop();
     const inline = [...chatEffects(state).replies.keys()].pop();
     for (let i = state.messages.length - 1; i >= 0; i--) {
       const m = state.messages[i]!;
-      if (m.role !== 'assistant' || state.runs.get(m.run)?.start?.parentRun) continue;
+      if (sent && m.seq < sent.seq) break;
+      // The plain text of a run that messaged the person is not shown to them.
+      if (m.role !== 'assistant' || m.run === sent?.run || state.runs.get(m.run)?.start?.parentRun) continue;
       if (inline && inline.startsWith(`${m.id}:`)) return { id: inline, time: m.time };
       if (m.content.trim()) return { id: m.id, time: m.time };
     }
-    return undefined;
+    return sent ? { id: sent.id, time: sent.time } : undefined;
   }
 
   private switchSide(): SwitchSide {
@@ -3489,20 +3489,6 @@ export class WebServer {
     return { id, tool, ...(command !== undefined ? { command } : {}), args, output, status };
   }
 
-  /**
-   * The history id of a root agent's tool call (`<message id>:<call id>`): the
-   * agent's message is stored before its calls run. The latest match wins,
-   * since call ids can repeat across runs.
-   */
-  private storedCallId(chat: AgentChat, callId: string): string | undefined {
-    const messages = chat.conversation.state.messages;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i]!;
-      if (m.role === 'assistant' && m.toolCalls?.some((c) => c.id === callId)) return `${m.id}:${callId}`;
-    }
-    return undefined;
-  }
-
   private onEvent(chat: AgentChat, live: LiveRun, event: RuntimeEvent): void {
     const root = event.agentPath.length === 1;
     if ((event.type === 'text' || event.type === 'tool_request') && !live.read) {
@@ -3523,35 +3509,9 @@ export class WebServer {
       case 'tool_request': {
         // keep_section only confirms the topic, and a reaction shows as its badge: neither is worth a line in the chat.
         if (event.name === 'keep_section' || (event.name === 'message' && event.args['action'] === 'react' && event.args['message_id'] !== undefined)) return;
-        // An inline reply mid-turn: a finished bubble in its message's reply thread, not a "Sent a message" step.
-        const effect = root && event.name === 'message' ? chatEffectOf(event.name, JSON.stringify(event.args)) : undefined;
-        if (effect && 'reply' in effect && effect.reply.text.trim()) {
-          const id = `${event.agentPath.join('/')}:${event.callId}`;
-          const replyTo = replyRoots(chat.conversation.state).messages.get(effect.reply.target) ?? effect.reply.target;
-          const before: LiveSegment = { kind: 'activity', id: `${id}:before`, text: '', status: 'ok', hidden: true };
-          const msgId = this.storedCallId(chat, event.callId);
-          const text: LiveSegment = { kind: 'text', id: `${id}:reply`, text: effect.reply.text, replyTo, ...(msgId ? { msgId } : {}) };
-          const step: LiveSegment = { kind: 'activity', id, text: 'Replied inline', status: 'running', hidden: true };
-          for (const segment of [before, text, step]) {
-            live.segments.push(segment);
-            this.broadcastFor(chat, 'activity', { run: live.id, segment });
-          }
-          return;
-        }
-        // A message to the person mid-turn: a finished bubble now (the hidden step after it ends the text, so later text starts a new one).
-        const said = root ? messageToUser(event.name, JSON.stringify(event.args)) : undefined;
-        if (said) {
-          // Hidden steps on both sides keep it apart from text streamed before or after.
-          const id = `${event.agentPath.join('/')}:${event.callId}`;
-          const before: LiveSegment = { kind: 'activity', id: `${id}:before`, text: '', status: 'ok', hidden: true };
-          live.segments.push(before);
-          this.broadcastFor(chat, 'activity', { run: live.id, segment: before });
-          if (said.text) {
-            const msgId = this.storedCallId(chat, event.callId);
-            live.segments.push({ kind: 'text', id: `t${live.segments.length}`, text: said.text, call: id, ...(msgId ? { msgId } : {}) });
-            this.broadcastFor(chat, 'delta', { run: live.id, text: said.text, ...(msgId ? { msgId } : {}) });
-          }
-          const step: LiveSegment = { kind: 'activity', id, text: 'Sent a message', status: 'running', hidden: true, ...(said.questions ? { questions: said.questions } : {}) };
+        // A message to the person shows when it went through (the 'sent' event), not when it is asked for.
+        if (root && event.name === 'message' && event.args['to'] === 'user' && (event.args['action'] ?? 'send') === 'send') {
+          const step: LiveSegment = { kind: 'activity', id: `${event.agentPath.join('/')}:${event.callId}`, text: 'Sent a message', status: 'running', hidden: true };
           live.segments.push(step);
           this.broadcastFor(chat, 'activity', { run: live.id, segment: step });
           return;
@@ -3579,14 +3539,6 @@ export class WebServer {
         const seg = live.segments.find((s) => s.id === id);
         const status = event.ok ? 'ok' : event.errorType === 'execution_denied' ? 'denied' : 'error';
         if (seg) seg.status = status;
-        // A message to the person that failed never reached them: its bubble goes away.
-        if (!event.ok) {
-          const said = live.segments.find((s) => s.kind === 'text' && s.call === id);
-          if (said) {
-            said.hidden = true;
-            this.broadcastFor(chat, 'segment_hidden', { run: live.id, id: said.id });
-          }
-        }
         const call = this.calls.get(id);
         if (call) Object.assign(call, { display: event.display, status });
         // A new or changed artifact shows in the chat where it was made.
@@ -3611,8 +3563,38 @@ export class WebServer {
         this.publishArtifacts();
         this.publishSections();
         if (event.name === 'message') this.publishThreads();
-        // The agent's 👍 shows on the message at once (the result is recorded just after this event).
-        if (event.name === 'react_to_message' || event.name === 'message') setTimeout(() => this.broadcastFor(chat, 'agent_reactions', { reactions: chatEffects(chat.conversation.state).reactions }), 20);
+        return;
+      }
+      case 'sent': {
+        // Something the agent said went through; its record is already written.
+        const said = event.message;
+        if (said.to !== 'user') {
+          this.publishThreads();
+          // A message tool call is its own step; one sent from the shell gets a step that opens the thread.
+          const call = said.callId ? this.calls.get(`${event.agentPath.join('/')}:${said.callId}`) : undefined;
+          if (!root || said.op !== 'send' || call?.name === 'message') return;
+          const seg: LiveSegment = { kind: 'activity', id: `sent:${event.id ?? live.segments.length}`, text: `To ${said.to}: ${(said.text ?? '').replace(/\s+/g, ' ').slice(0, 80)}`, status: 'ok', agent: said.to, ...(said.thread ? { thread: said.thread } : {}) };
+          live.segments.push(seg);
+          this.broadcastFor(chat, 'activity', { run: live.id, segment: seg });
+          return;
+        }
+        if (!root) return;
+        const state = chat.conversation.state;
+        if (said.op === 'react') {
+          this.broadcastFor(chat, 'agent_reactions', { reactions: chatEffects(state).reactions });
+          return;
+        }
+        const id = `sent:${event.id ?? live.segments.length}`;
+        const replyTo = said.target ? (replyRoots(state).messages.get(said.target) ?? said.target) : undefined;
+        const questions = said.questions?.map((q) => ({ question: q.question, options: (q.options ?? []).slice(0, 6), ...(q.multiple ? { multiple: true } : {}) }));
+        // Hidden steps on both sides keep it apart from text streamed before or after; the last one carries the question card.
+        const segments: LiveSegment[] = [{ kind: 'activity', id: `${id}:before`, text: '', status: 'ok', hidden: true }];
+        if (said.text?.trim()) segments.push({ kind: 'text', id, text: said.text, ...(event.id ? { msgId: event.id } : {}), ...(replyTo ? { replyTo } : {}) });
+        segments.push({ kind: 'activity', id: `${id}:after`, text: '', status: 'ok', hidden: true, ...(questions?.length ? { questions } : {}) });
+        for (const segment of segments) {
+          live.segments.push(segment);
+          this.broadcastFor(chat, 'activity', { run: live.id, segment });
+        }
         return;
       }
       case 'agent_message': {

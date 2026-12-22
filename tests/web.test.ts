@@ -695,7 +695,8 @@ describe('web server', () => {
       await ev.wait((e) => e.event === 'state');
       await postJson(s.base, '/api/messages', { text: 'report please' });
       const end = await ev.wait((e) => e.event === 'run_end');
-      assert.ok(ev.received.some((e) => e.event === 'segment_hidden'), 'the failed send\'s live bubble is hidden');
+      const bubbles = ev.received.filter((e) => e.event === 'activity' && (e.data['segment'] as { kind?: string }).kind === 'text').map((e) => (e.data['segment'] as { text?: string }).text);
+      assert.deepEqual(bubbles, ['Real reply.'], 'a failed send never shows a live bubble');
       const plain = ev.received.filter((e) => e.event === 'delta' && e.data['plain'] === true).map((e) => e.data['text']).join('');
       assert.match(plain, /Draft of the report\./);
       type Item = { kind: string; text?: string };

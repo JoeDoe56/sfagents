@@ -1623,12 +1623,12 @@ function listen() {
     updateComposer();
   });
   stream.addEventListener('delta', (e) => {
-    const { run, text, plain, msgId } = JSON.parse(e.data);
+    const { run, text, plain } = JSON.parse(e.data);
     if (!state.live || state.live.id !== run) return;
     const segs = state.live.segments;
     const last = segs[segs.length - 1];
-    if (last && last.kind === 'text' && !!last.plain === !!plain && !msgId) last.text += text;
-    else segs.push({ kind: 'text', id: `t${segs.length}`, text, ...(plain ? { plain: true } : {}), ...(msgId ? { msgId } : {}) });
+    if (last && last.kind === 'text' && !!last.plain === !!plain) last.text += text;
+    else segs.push({ kind: 'text', id: `t${segs.length}`, text, ...(plain ? { plain: true } : {}) });
     // Nothing to draw: a reply is shown once it is finished, not as it streams.
     markRead();
   });
@@ -1637,12 +1637,6 @@ function listen() {
     if (!state.live || state.live.id !== run) return;
     state.live.segments.push(segment);
     markRead();
-    render();
-  });
-  stream.addEventListener('segment_hidden', (e) => {
-    const { run, id } = JSON.parse(e.data);
-    const seg = state.live?.id === run ? state.live.segments.find((s) => s.id === id) : null;
-    if (seg) seg.hidden = true;
     render();
   });
   stream.addEventListener('activity_end', (e) => {
