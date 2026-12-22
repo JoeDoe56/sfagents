@@ -26,6 +26,7 @@
     "typecheck": "tsc -b web cli tests",
     "test": "npm run build && node scripts/run-tests.mjs",
     "test:live": "npm run build && node scripts/run-tests.mjs --live",
+    "test:mcp": "npm run build && node scripts/mcp-conformance.mjs",
     "audit:imports": "node scripts/audit-imports.mjs",
     "sfagents": "node cli/dist/index.js",
     "vendor:sfgl": "node scripts/vendor-sfgl.mjs"
