@@ -8,13 +8,18 @@
  * Keeps: normalization of text,
  * image/audio, embedded resource, resource link and structuredContent
  * blocks, and isError handling. Output is text because OpenAI-compatible
- * tool messages are text; binary blocks are summarized. Removed: MCP apps,
+ * tool messages are text; binary blocks are shown as images, saved as files
+ * or, when neither is possible, summarized. Removed: MCP apps,
  * classifier projection, progress streaming, persisted output files, and
  * MCP tools as model tools (agents reach MCP through `sfa-mcp`, ./sfa-mcp.ts).
  */
 
 import { createHash } from 'node:crypto';
 import { MCP_TOOL_PREFIX } from '../tools/tool-names.js';
+import { MAX_SHOWN_SIDE, MAX_VIEW_IMAGE_BYTES } from '../tools/sfa-view.js';
+import type { ToolImage } from '../tools/tools.js';
+import { getErrorMessage } from '../utils/errors.js';
+import { imageInfo } from '../utils/image-info.js';
 import type { McpCallResult } from './manager.js';
 
 const MAX_FUNCTION_NAME = 64;
@@ -36,8 +41,34 @@ export function mcpApprovalKey(server: string, tool: string): string {
 
 type Block = Record<string, unknown>;
 
+/** Where binary data of a result can go; without either it is only described. */
+export interface McpMedia {
+  /** Shows the model an image with the shell call's result; false when it cannot (any more). */
+  showImage?: (image: ToolImage) => boolean;
+  /** Saves data where the agent can open it; returns the path in its container. */
+  saveFile?: (mime: string, data: Buffer) => string;
+}
+
+/** Shows or saves binary data, and says in text what became of it. */
+export function placeMcpData(what: string, mime: string, base64: string, media: McpMedia = {}): string {
+  const data = Buffer.from(base64, 'base64');
+  // The bytes decide, not the label: a model refuses a request with a mislabelled or oversized image.
+  const image = imageInfo(data);
+  if (image && data.length <= MAX_VIEW_IMAGE_BYTES && Math.max(image.width, image.height) <= MAX_SHOWN_SIDE && media.showImage?.({ mime: image.mime, data, label: what })) {
+    return `[${what}: ${image.mime}, ${image.width}x${image.height}, shown to you as an image]`;
+  }
+  const about = `${what}: ${image?.mime ?? mime}, ${data.length} bytes`;
+  if (!media.saveFile) return `[${about}; binary content is not shown]`;
+  try {
+    const file = media.saveFile(image?.mime ?? mime, data);
+    return `[${about}, saved as ${file}${image ? `; look at it with sfa-view image ${file}` : ''}]`;
+  } catch (error) {
+    return `[${about}; it could not be saved: ${getErrorMessage(error)}]`;
+  }
+}
+
 /** Converts an MCP CallToolResult into model-facing text. */
-export function transformMcpResult(toolName: string, result: McpCallResult): string {
+export function transformMcpResult(toolName: string, result: McpCallResult, media?: McpMedia): string {
   const parts: string[] = [];
   const structured = result.structuredContent;
   const structuredText = structured !== undefined ? JSON.stringify(structured) : undefined;
@@ -53,9 +84,7 @@ export function transformMcpResult(toolName: string, result: McpCallResult): str
       case 'image':
       case 'audio': {
         const data = typeof block['data'] === 'string' ? block['data'] : '';
-        parts.push(
-          `[Tool '${toolName}' provided ${block['type']} data with mime-type ${String(block['mimeType'] ?? 'unknown')} (${Math.floor((data.length * 3) / 4)} bytes); binary content is not shown]`,
-        );
+        parts.push(placeMcpData(`${block['type']} from ${toolName}`, String(block['mimeType'] ?? 'unknown'), data, media));
         break;
       }
       case 'resource': {
@@ -63,9 +92,7 @@ export function transformMcpResult(toolName: string, result: McpCallResult): str
         if (typeof resource?.['text'] === 'string') {
           parts.push(resource['text']);
         } else if (typeof resource?.['blob'] === 'string') {
-          parts.push(
-            `[Tool '${toolName}' provided an embedded resource ${String(resource['uri'] ?? '')} with mime-type ${String(resource['mimeType'] ?? 'application/octet-stream')}; binary content is not shown]`,
-          );
+          parts.push(placeMcpData(`resource ${String(resource['uri'] ?? '')} from ${toolName}`, String(resource['mimeType'] ?? 'application/octet-stream'), resource['blob'], media));
         }
         break;
       }

@@ -1,4 +1,5 @@
 import { networkAtLeast } from '../container/network.js';
+import { saveMcpFile } from '../mcp/media.js';
 import type { McpAnswer, McpQuestion } from '../mcp/manager.js';
 import type { McpReply } from '../mcp/sfa-mcp.js';
 import { inCurrentSection } from '../agents/threads.js';
@@ -832,6 +833,8 @@ export class AgentRuntime implements AgentMessenger {
       servers,
       approve: mcpApprover(servers, context),
       needsApproval: (server, tool) => mcpNeedsApproval(servers, context, server, tool),
+      // Incognito leaves nothing on disk.
+      ...(isPrivate ? {} : { saveFile: saveMcpFile }),
     };
     if (link && canWake(link)) {
       // The card outlives the shell call and the turn; stopping the turn or ending incognito withdraws it.

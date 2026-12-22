@@ -142,7 +142,7 @@ describe('sfa-mcp', () => {
   test('transformMcpResult summarizes binary blocks', () => {
     assert.equal(
       transformMcpResult('t', { content: [{ type: 'image', mimeType: 'image/png', data: 'AAAA' }, { type: 'resource_link', uri: 'file:///x', name: 'x' }] }),
-      "[Tool 't' provided image data with mime-type image/png (3 bytes); binary content is not shown]\nResource Link: x at file:///x",
+      "[image from t: image/png, 3 bytes; binary content is not shown]\nResource Link: x at file:///x",
     );
   });
 });

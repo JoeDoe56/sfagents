@@ -91,7 +91,7 @@ export async function runHostCommand(
       return await runViewCommand(cmds.view, args, { ...(o.stdin !== undefined ? { stdin: o.stdin } : {}), ...(o.images ? { images: o.images } : {}), signal: o.signal });
     }
     if (name === GIT_COMMAND) return await runGitCommand(cmds.git, args, { ...(o.containerCwd ? { cwd: o.containerCwd } : {}), signal: o.signal });
-    if (name === MCP_COMMAND) return await runMcpCommand(cmds.mcp, args, { ...(o.stdin !== undefined ? { stdin: o.stdin } : {}), ...(o.callId ? { callId: o.callId } : {}), signal: o.signal });
+    if (name === MCP_COMMAND) return await runMcpCommand(cmds.mcp, args, { ...(o.stdin !== undefined ? { stdin: o.stdin } : {}), ...(o.callId ? { callId: o.callId } : {}), ...(o.images && cmds.view ? { images: { list: o.images, max: cmds.view.maxImages } } : {}), signal: o.signal });
     return { ok: false, error: `Unknown command ${name}.` };
   } catch (error) {
     return { ok: false, error: error instanceof ArtifactError ? error.message : getErrorMessage(error) };

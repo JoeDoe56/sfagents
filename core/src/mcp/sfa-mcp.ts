@@ -8,7 +8,8 @@
 
 import type { ConfirmationHandler } from '../runtime/events.js';
 import type { McpAsk, McpCallResult, McpManager, McpProgress } from './manager.js';
-import { mcpApprovalKey, transformMcpResult } from './mcp-tool.js';
+import { mcpApprovalKey, placeMcpData, transformMcpResult, type McpMedia } from './mcp-tool.js';
+import type { ToolImage } from '../tools/tools.js';
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 
 export const MCP_COMMAND = 'sfa-mcp';
@@ -70,7 +71,7 @@ export interface McpServerGrant {
 }
 
 /** An agent's MCP access for one run. */
-export interface McpGrant {
+export interface McpGrant extends McpMedia {
   manager: McpManager;
   servers: ReadonlyMap<string, McpServerGrant>;
   /**
@@ -233,6 +234,8 @@ async function call(grant: McpGrant, args: readonly string[], stdin: string | un
       noteTask?.(taskId);
     },
   };
+  // Once the shell call has returned, nothing carries an image any more: it is saved instead.
+  if (grant.showImage) own.showImage = (image) => !noteTask && grant.showImage!(image);
   if (ask) {
     own.ask = (q, s) => {
       detach(`${server} asked the person something and waits for their answer.`);
@@ -254,18 +257,18 @@ export async function runApprovedCall(grant: McpGrant, server: string, tool: str
     return { ok: false, error: `${server} ${tool} needs approval, and no approval is possible in this non-interactive run. Do not retry; continue without it. (The person can add it to tools.autoApprove or pass --yes.)` };
   }
   onAllowed?.();
-  return replyOf(server, tool, signal, () => grant.manager.callTool(server, tool, params, signal, grant.ask, grant.onProgress, grant.onTask));
+  return replyOf(grant, server, tool, signal, () => grant.manager.callTool(server, tool, params, signal, grant.ask, grant.onProgress, grant.onTask));
 }
 
 /** Follows a task from before a restart to its result. */
 export function resumeTask(grant: McpGrant, server: string, tool: string, taskId: string, signal: AbortSignal): Promise<McpReply> {
-  return replyOf(server, tool, signal, () => grant.manager.followTask(server, taskId, signal, grant.ask));
+  return replyOf(grant, server, tool, signal, () => grant.manager.followTask(server, taskId, signal, grant.ask));
 }
 
-async function replyOf(server: string, tool: string, signal: AbortSignal, run: () => Promise<McpCallResult>): Promise<McpReply> {
+async function replyOf(media: McpMedia, server: string, tool: string, signal: AbortSignal, run: () => Promise<McpCallResult>): Promise<McpReply> {
   try {
     const result = await run();
-    const text = transformMcpResult(tool, result);
+    const text = transformMcpResult(tool, result, media);
     if (result.isError) return { ok: false, error: `${tool} reported an error: ${text}` };
     return { ok: true, text: text || '(empty result)' };
   } catch (error) {
@@ -306,7 +309,7 @@ async function offer(grant: McpGrant, op: string, args: readonly string[], signa
       const over = countCall(grant, server);
       if (over) return over;
       const contents = await grant.manager.readResource(server, name!, signal);
-      const out = contents.map((c) => ('text' in c ? c.text : `[${c.uri}: binary, ${c.mimeType ?? 'unknown type'}, about ${Math.floor((c.blob.length * 3) / 4)} bytes]`));
+      const out = contents.map((c) => ('text' in c ? c.text : placeMcpData(c.uri, c.mimeType ?? 'application/octet-stream', c.blob, grant)));
       return { ok: true, text: out.join('\n\n') || '(empty resource)' };
     }
     const prompt = (await grant.manager.listPrompts(server, signal)).find((p) => p.name === name);
@@ -320,7 +323,7 @@ async function offer(grant: McpGrant, op: string, args: readonly string[], signa
     const over = countCall(grant, server);
     if (over) return over;
     const { messages } = await grant.manager.getPrompt(server, name!, built.params as Record<string, string>, signal);
-    return { ok: true, text: messages.map((m) => `${m.role}: ${transformMcpResult(name!, { content: [m.content as Record<string, unknown>] })}`).join('\n\n') || '(empty prompt)' };
+    return { ok: true, text: messages.map((m) => `${m.role}: ${transformMcpResult(name!, { content: [m.content as Record<string, unknown>] }, grant)}`).join('\n\n') || '(empty prompt)' };
   } catch (error) {
     if (isAbortError(error) || signal.aborted) return { ok: false, error: 'Cancelled.' };
     return { ok: false, error: `sfa-mcp ${op} on ${server} failed: ${getErrorMessage(error)}` };
@@ -350,10 +353,12 @@ function withProgress(grant: McpGrant, callId: string | undefined): McpGrant {
 }
 
 /** Runs `sfa-mcp <args>` for one agent. */
-export async function runMcpCommand(grant: McpGrant | undefined, args: readonly string[], o: { stdin?: string; callId?: string; signal: AbortSignal }): Promise<McpReply> {
+export async function runMcpCommand(grant: McpGrant | undefined, args: readonly string[], o: { stdin?: string; callId?: string; signal: AbortSignal; images?: { list: ToolImage[]; max: number } }): Promise<McpReply> {
   const [op, ...rest] = args;
   if (!op || op === '-h' || op === '--help' || op === 'help') return { ok: true, text: MCP_USAGE };
   if (!grant) return { ok: false, error: 'This agent has no MCP servers (tools.mcpServers in its agent file).' };
+  const { images } = o;
+  if (images) grant = { ...grant, showImage: (image) => images.list.length < images.max && images.list.push(image) > 0 };
   if (op === 'list') return list(grant, rest[0]);
   if (op === 'call') return call(withProgress(grant, o.callId), rest, o.stdin, o.signal);
   if (['resources', 'read', 'prompts', 'prompt'].includes(op)) return offer(grant, op, rest, o.signal);

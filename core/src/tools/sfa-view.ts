@@ -16,6 +16,8 @@ export const DEFAULT_VIEW_IMAGES = 8;
 export const MAX_VIEW_IMAGES = 20;
 /** Largest image SF Agents accepts from the container. */
 export const MAX_VIEW_IMAGE_BYTES = 5 * 1024 * 1024;
+/** Longest side of an image shown as it is; sfa-view makes larger ones smaller. */
+export const MAX_SHOWN_SIDE = 2000;
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
 export const VIEW_USAGE = [
