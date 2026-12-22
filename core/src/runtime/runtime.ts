@@ -845,7 +845,7 @@ export class AgentRuntime implements AgentMessenger {
         detach: (server, tool, params, result) => {
           const call: PendingMcpCall = { ...own(server, tool, params), running: true };
           if (how.keep) this.conversation?.database?.putPendingCall(call.id, call);
-          this.tellLater(call, how, result, `${server} ${tool} finished. Its result:`);
+          this.tellLater(grant.manager, call, how, result, `${server} ${tool} finished. Its result:`);
           return (task) => {
             if (how.keep) this.conversation?.database?.putPendingCall(call.id, { ...call, task });
           };
@@ -873,11 +873,12 @@ export class AgentRuntime implements AgentMessenger {
     db?.putPendingCall(call.id, call);
     const onTask = (task: string) => db?.putPendingCall(call.id, { ...call, running: true, task });
     const result = runApprovedCall({ ...grant, onTask }, call.server, call.tool, call.params, o.signal, () => db?.putPendingCall(call.id, { ...call, running: true }));
-    this.tellLater(call, o, result, `The person allowed ${call.server} ${call.tool}. Its result:`);
+    this.tellLater(grant.manager, call, o, result, `The person allowed ${call.server} ${call.tool}. Its result:`);
   }
 
   /** Tells the agent the result of a call that outlived its shell command, then forgets the stored call. */
-  private tellLater(call: PendingMcpCall, o: { signal: AbortSignal; keep: boolean; tell(text: string): void }, result: Promise<McpReply>, intro: string): void {
+  private tellLater(manager: McpManager, call: PendingMcpCall, o: { signal: AbortSignal; keep: boolean; tell(text: string): void }, result: Promise<McpReply>, intro: string): void {
+    this.holdManager(manager, result);
     result
       .then((r) => {
         if (this.stopping) return;
@@ -932,7 +933,7 @@ export class AgentRuntime implements AgentMessenger {
         continue;
       }
       const how = { signal: new AbortController().signal, keep: true, tell: (text: string) => tell(call, this.shortenEvent(node, text)) };
-      if (call.task) this.tellLater(call, how, resumeTask(grant, call.server, call.tool, call.task, how.signal), `${what} finished. Its result:`);
+      if (call.task) this.tellLater(grant.manager, call, how, resumeTask(grant, call.server, call.tool, call.task, how.signal), `${what} finished. Its result:`);
       else this.deferCall(grant, call, how);
     }
   }
@@ -1008,10 +1009,24 @@ export class AgentRuntime implements AgentMessenger {
     return { mcpChanged };
   }
 
+  /** Calls that outlive their turn, per manager: a replaced manager stays open for them. */
+  private readonly heldManagers = new Map<McpManager, number>();
+
+  private holdManager(manager: McpManager, until: Promise<unknown>): void {
+    this.heldManagers.set(manager, (this.heldManagers.get(manager) ?? 0) + 1);
+    const release = () => {
+      const left = this.heldManagers.get(manager)! - 1;
+      if (left) this.heldManagers.set(manager, left);
+      else this.heldManagers.delete(manager);
+      this.closeRetired();
+    };
+    until.then(release, release);
+  }
+
   private closeRetired(): void {
     if (this.activeRuns > 0 || !this.retired.length) return;
-    const old = this.retired;
-    this.retired = [];
+    const old = this.retired.filter((m) => !this.heldManagers.has(m));
+    this.retired = this.retired.filter((m) => this.heldManagers.has(m));
     for (const m of old) void m.dispose();
   }
 
