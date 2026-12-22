@@ -1485,10 +1485,12 @@ export class WebServer {
       }
       case 'GET threads': {
         this.checkFetchSite(req);
-        if (!parts[1]) return sendJson(res, 200, { threads: this.runtime.threads.list(), messaged: this.messagedAgents() });
-        const state = this.runtime.threads.read(parts[1]);
+        // In incognito: its own threads, never the saved ones.
+        const threads = this.runtime.threadsOf(this.conversation);
+        if (!parts[1]) return sendJson(res, 200, { threads: threads.list(), messaged: this.messagedAgents() });
+        const state = threads.read(parts[1]);
         if (!state) throw new HttpError(404, 'No such thread.');
-        const info = this.runtime.threads.list().find((t) => t.key === parts[1]);
+        const info = threads.list().find((t) => t.key === parts[1]);
         return sendJson(res, 200, { thread: info, ...displayItems(state, { thread: true, limit: 2000 }) });
       }
       case 'GET agent':
@@ -1548,7 +1550,7 @@ export class WebServer {
         // POST /api/threads/<key>/stop: stops the agent working in that thread (from the agent tree).
         if (!parts[1] || parts[2] !== 'stop') throw new HttpError(404, 'Not found.');
         await readJson(req);
-        if (!this.runtime.stopThread(parts[1])) throw new HttpError(409, 'Nothing is running in that thread.');
+        if (!this.runtime.stopThread(parts[1], this.conversation)) throw new HttpError(409, 'Nothing is running in that thread.');
         return sendJson(res, 200, { ok: true });
       }
       case 'POST cancel':
@@ -2845,6 +2847,7 @@ export class WebServer {
   private endIncognito(): void {
     const inc = this.incognito;
     if (!inc) return;
+    inc.chat.session.onWake = undefined;
     inc.chat.live?.controller.abort(new Error('incognito ended'));
     this.runtime.releaseAgentSession(inc.chat.conversation);
     forgetPrivateOutput();

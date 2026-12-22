@@ -209,7 +209,7 @@ export interface AgentMessenger {
     link?: RunLink;
   }): Promise<MessageOutcome>;
   /** A thread's records, by key (see threadKey). */
-  readThread?(key: string): ConversationState | undefined;
+  readThread?(key: string, conversation?: ConversationService): ConversationState | undefined;
 }
 
 /** What the writing agent gets back. */
@@ -512,7 +512,7 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
         const label = n > 1 ? `${agent}#${n}` : agent;
         if (scope && scope !== label && !(n === 1 && scope === `${agent}#1`)) continue;
         const key = threadKey(me, agent, n);
-        const state = this.tool.messenger.readThread?.(key);
+        const state = this.tool.messenger.readThread?.(key, this.tool.conversation);
         if (state) threads.push({ id: key, label, state });
       }
     }
@@ -536,7 +536,7 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
     const partner = this.tool.link?.partner?.id;
     if (!p.agent) return invalid('"agent" is required: the agent the thread is with.');
     if (p.agent !== partner && !this.tool.from.grants.has(p.agent)) return invalid(`You have no thread with "${p.agent}". Yours: ${this.tool.targets().filter((t) => t !== USER).join(', ') || 'none'}.`);
-    const state = this.tool.messenger.readThread?.(threadKey(this.tool.from.id, p.agent, p.thread ?? 1));
+    const state = this.tool.messenger.readThread?.(threadKey(this.tool.from.id, p.agent, p.thread ?? 1), this.tool.conversation);
     const list = state ? threadLog(state) : [];
     if (!list.length) return { llmContent: `Nothing in your thread with ${p.agent} yet.`, returnDisplay: 'Empty thread' };
     const limit = Math.max(1, Math.min(p.limit ?? 20, 100));

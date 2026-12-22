@@ -405,6 +405,36 @@ export class AgentRuntime implements AgentMessenger {
   /** Stops treating a conversation as one with the person (its session was closed). */
   releaseAgentSession(conversation: ConversationService): void {
     this.personConversations.delete(conversation);
+    const threads = this.privateThreads.get(conversation);
+    if (!threads) return;
+    // Incognito ended: agents still working for it stop, and its threads are dropped.
+    this.privateThreads.delete(conversation);
+    for (const stopper of this.privateStops.get(conversation)?.values() ?? []) stopper.abort(new Error('incognito ended'));
+    threads.close();
+  }
+
+  /** Threads with other agents started from an incognito conversation: in memory only, one set per conversation. */
+  private readonly privateThreads = new Map<ConversationService, ThreadService>();
+  private readonly privateStops = new WeakMap<ConversationService, Map<string, AbortController>>();
+
+  private isPrivate(conversation: ConversationService | undefined): conversation is ConversationService {
+    return !!conversation && !conversation.file && conversation !== this.conversation;
+  }
+
+  /** The agent threads a conversation uses: the stored ones, or incognito's own. */
+  threadsOf(conversation: ConversationService | undefined): ThreadService {
+    if (!this.isPrivate(conversation)) return this.threads;
+    let threads = this.privateThreads.get(conversation);
+    if (!threads) this.privateThreads.set(conversation, (threads = new ThreadService(undefined)));
+    return threads;
+  }
+
+  /** What stops the agents working in those threads, by thread key. */
+  private stopsOf(conversation: ConversationService | undefined): Map<string, AbortController> {
+    if (!this.isPrivate(conversation)) return this.threadStops;
+    let stops = this.privateStops.get(conversation);
+    if (!stops) this.privateStops.set(conversation, (stops = new Map()));
+    return stops;
   }
 
   /** True for a conversation the person reads: the main one or an agent's own. */
@@ -818,7 +848,7 @@ export class AgentRuntime implements AgentMessenger {
       // (link.wake, a sleeping session); a cancelled run, or one nothing can wake, stops them.
       if (link.children.size && (!link.wake || status === AgentTerminateMode.CANCELLED)) {
         children.abort(new Error('The agent that started this one stopped.'));
-        for (const c of [...link.children.values()]) this.stopThread(c.thread);
+        for (const c of [...link.children.values()]) this.stopThread(c.thread, params.conversation);
       }
       link.ended = true;
       // Mail that arrived after the last step wakes the agent rather than being lost.
@@ -1142,8 +1172,8 @@ export class AgentRuntime implements AgentMessenger {
   private readonly threadStops = new Map<string, AbortController>();
 
   /** Stops the run working in thread `key`; false when nothing runs there. */
-  stopThread(key: string): boolean {
-    const stopper = this.threadStops.get(key);
+  stopThread(key: string, conversation?: ConversationService): boolean {
+    const stopper = this.stopsOf(conversation).get(key);
     if (!stopper) return false;
     stopper.abort(new Error('stopped from the agent tree'));
     return true;
@@ -1175,8 +1205,8 @@ export class AgentRuntime implements AgentMessenger {
   }
 
   /** A thread's records (the message tool's "thread" action). */
-  readThread(key: string): ConversationState | undefined {
-    return this.threads.read(key);
+  readThread(key: string, conversation?: ConversationService): ConversationState | undefined {
+    return this.threadsOf(conversation).read(key);
   }
 
   async messageAgent(params: {
@@ -1221,7 +1251,7 @@ export class AgentRuntime implements AgentMessenger {
       return this.awaitChild(c, writer, signal);
     }
 
-    const lease = await this.threads.acquire(from.id, to.id, params.max, signal, params.thread);
+    const lease = await this.threadsOf(params.conversation).acquire(from.id, to.id, params.max, signal, params.thread);
     let started: ChildRun | undefined;
     try {
       const run = newRunId();
@@ -1251,7 +1281,8 @@ export class AgentRuntime implements AgentMessenger {
       };
       // The run stops with its writer, or on its own from the agent tree (stopThread).
       const stopper = new AbortController();
-      this.threadStops.set(lease.key, stopper);
+      const stops = this.stopsOf(params.conversation);
+      stops.set(lease.key, stopper);
       const runSignal = AbortSignal.any([writer ? writer.signal : signal, stopper.signal]);
       const done = this.run({
         node: to,
@@ -1293,7 +1324,7 @@ export class AgentRuntime implements AgentMessenger {
           () => undefined,
         )
         .finally(() => {
-          if (this.threadStops.get(c.thread) === stopper) this.threadStops.delete(c.thread);
+          if (stops.get(c.thread) === stopper) stops.delete(c.thread);
           writer?.children.delete(c.thread);
           lease.release();
         });
@@ -1337,6 +1368,7 @@ export class AgentRuntime implements AgentMessenger {
     if (this.disposed) return;
     this.disposed = true;
     this.threads.close();
+    for (const t of this.privateThreads.values()) t.close();
     await Promise.all([this.mcp.dispose(), ...this.retired.map((m) => m.dispose()), this.web.close()]);
   }
 }
