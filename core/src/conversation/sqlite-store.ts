@@ -122,6 +122,7 @@ function openDatabase(file: string): Database {
     CREATE TABLE IF NOT EXISTS reactions (thread TEXT NOT NULL REFERENCES threads(id), target TEXT NOT NULL, message TEXT NOT NULL REFERENCES messages(id), emoji TEXT NOT NULL, PRIMARY KEY (thread, target));
     CREATE TABLE IF NOT EXISTS read_state (thread TEXT PRIMARY KEY REFERENCES threads(id), message TEXT NOT NULL, time TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS pending_calls (id TEXT PRIMARY KEY, json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS logs (n INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, time TEXT NOT NULL, agent TEXT, json TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS logs_time ON logs(kind, time);
     CREATE TABLE IF NOT EXISTS rollback_journals (id TEXT PRIMARY KEY, agent TEXT NOT NULL, started TEXT NOT NULL, json TEXT NOT NULL);
@@ -636,6 +637,22 @@ export class ConversationDatabase {
 
   putRollbackJournal(j: { id: string; agent: string; started: string }): void {
     this.db.prepare('INSERT INTO rollback_journals (id, agent, started, json) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json').run(j.id, j.agent, j.started, JSON.stringify(j));
+  }
+
+  /** Requests that wait for the person's approval (see PendingCall in runtime.ts), oldest first. */
+  pendingCalls(): unknown[] {
+    return this.db
+      .prepare('SELECT json FROM pending_calls ORDER BY rowid')
+      .all()
+      .map((r) => JSON.parse(String(r['json'])) as unknown);
+  }
+
+  putPendingCall(id: string, call: unknown): void {
+    this.db.prepare('INSERT INTO pending_calls (id, json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json').run(id, JSON.stringify(call));
+  }
+
+  deletePendingCall(id: string): void {
+    this.db.prepare('DELETE FROM pending_calls WHERE id = ?').run(id);
   }
 
   /** Messages and events waiting for an agent, oldest first. They stay until the agent's conversation has them. */

@@ -296,12 +296,16 @@ class MessageInvocation extends BaseToolInvocation<MessageParams, ToolResult> {
         }
         // The card outlives this shell call and the turn; stopping this turn withdraws it.
         const asked = link.signal;
+        let settled: (() => void) | undefined;
         const tell = (text: string) => {
+          settled?.();
           if (asked.aborted) return;
           const content = `[${SYSTEM_SENDER}] ${text}`;
           deliverTo(link, { from: SYSTEM_SENDER, content, record: () => link.recorder?.note?.(SYSTEM_SENDER, content) });
         };
-        grant.manager.begin(grant.owner, this.tool.fromPath, true, p as FullControlPlan, asked).answer.then(tell, (error) => tell(`Full control could not start: ${getErrorMessage(error)}`));
+        const { answer } = grant.manager.begin(grant.owner, this.tool.fromPath, true, p as FullControlPlan, asked);
+        settled = grant.keep?.();
+        answer.then(tell, (error) => tell(`Full control could not start: ${getErrorMessage(error)}`));
         return { llmContent: 'Asked. The person sees an approval card; their decision arrives as a message. Do what does not depend on it, then end your turn: it wakes you.', returnDisplay: 'Asked for full control' };
       }
       case 'wait':
@@ -591,7 +595,7 @@ export class MessageTool extends BaseDeclarativeTool<MessageParams, ToolResult> 
     /** The agent replying to the person: "to": "user", questions, reactions and inline replies. */
     readonly canMessageUser = false,
     access: ConversationAccess = 'none',
-    readonly fullControl?: { manager: FullControlManager; owner: object },
+    readonly fullControl?: { manager: FullControlManager; owner: object; keep?: () => (() => void) | undefined },
   ) {
     const conv = canMessageUser || access !== 'none' ? conversationActions(conversation, access) : undefined;
     const partner = link?.partner?.id;

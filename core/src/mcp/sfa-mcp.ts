@@ -81,7 +81,7 @@ export interface McpGrant {
    * Set when the agent can be woken: a call that needs approval returns at
    * once, runs when the person allows it, and its result is told to the agent.
    */
-  later?: { signal: AbortSignal; tell(text: string): void };
+  later?: { defer(server: string, tool: string, params: Record<string, unknown>): void };
 }
 
 export type McpReply = { ok: true; text: string } | { ok: false; error: string };
@@ -190,23 +190,21 @@ async function call(grant: McpGrant, args: readonly string[], stdin: string | un
     limited.used.calls++;
   }
   if (grant.later && grant.needsApproval?.(server, tool)) {
-    const { signal: until, tell } = grant.later;
-    void approveAndRun(grant, server, tool, params, until).then((r) => {
-      if (!until.aborted) tell(r.ok ? `The person allowed ${server} ${tool}. Its result:\n${r.text}` : r.error);
-    });
+    grant.later.defer(server, tool, params);
     // Not a success: a script must not take this text for the tool's result.
     return { ok: false, error: `Not run yet: ${server} ${tool} waits for the person's approval. Do not call it again; it runs when they allow it, and its result (or their refusal) arrives as a message. Do what does not depend on it, then end your turn: it wakes you.` };
   }
-  return approveAndRun(grant, server, tool, params, signal);
+  return runApprovedCall(grant, server, tool, params, signal);
 }
 
-/** Asks when the call needs approval, then runs it. Never throws. */
-async function approveAndRun(grant: McpGrant, server: string, tool: string, params: Record<string, unknown>, signal: AbortSignal): Promise<McpReply> {
+/** Asks when the call needs approval, then runs it (`onAllowed` is called in between). */
+export async function runApprovedCall(grant: McpGrant, server: string, tool: string, params: Record<string, unknown>, signal: AbortSignal, onAllowed?: () => void): Promise<McpReply> {
   const approval = await grant.approve(server, tool, params, signal);
   if (approval === 'deny') return { ok: false, error: `The person did not allow ${server} ${tool}. Do not retry the same call; continue without it or ask them how to proceed.` };
   if (approval === 'no-prompt') {
     return { ok: false, error: `${server} ${tool} needs approval, and no approval is possible in this non-interactive run. Do not retry; continue without it. (The person can add it to tools.autoApprove or pass --yes.)` };
   }
+  onAllowed?.();
   try {
     const result = await grant.manager.callTool(server, tool, params, signal);
     const text = transformMcpResult(tool, result);

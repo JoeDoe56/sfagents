@@ -792,6 +792,13 @@ export class WebServer {
   async start(): Promise<string> {
     this.up2k.init();
     this.deliverQueued();
+    void this.runtime
+      .resumePendingCalls((call, text) => {
+        const content = `[SF Agents] ${text}`;
+        if (call.thread) return this.wakeInThread(call.agent, call.thread.partner, call.thread.key, content);
+        this.deliver(this.chatFor(call.agent), { id: `q${randomBytes(6).toString('hex')}`, time: new Date().toISOString(), text: content, attachments: [], event: 'agent' });
+      })
+      .catch((error: unknown) => this.log(`approvals from before the restart: ${getErrorMessage(error)}`));
     this.scheduler?.start();
     this.waits?.start();
     await new Promise<void>((resolve, reject) => {
@@ -879,6 +886,11 @@ export class WebServer {
   }
 
   /** A wait fired: the agent wakes in its conversation with what happened and its note. */
+  private wakeInThread(agent: string, partner: string, key: string, text: string): void {
+    const partnerChat = this.runtime.tree.byId.has(partner) ? this.chatFor(partner) : undefined;
+    this.runtime.wakeThreadAgent(agent, partner, key, text, partnerChat?.agent === partner ? partnerChat.session.runLink : undefined);
+  }
+
   private wakeForWait(w: WaitRow, why: string): void {
     this.log(`wait ${w.id} for ${w.agent} fired: ${why}`);
     if (!this.runtime.tree.byId.has(w.agent)) return;
@@ -886,9 +898,7 @@ export class WebServer {
     const inThread = /^thread:([^:]+):(.+)$/.exec(w.thread);
     if (inThread) {
       // A wait in a thread with another agent: the agent works in that thread again; its reply goes to the partner.
-      const partner = inThread[2]!;
-      const partnerChat = this.runtime.tree.byId.has(partner) ? this.chatFor(partner) : undefined;
-      this.runtime.wakeThreadAgent(w.agent, partner, inThread[1]!, text, partnerChat?.agent === partner ? partnerChat.session.runLink : undefined);
+      this.wakeInThread(w.agent, inThread[2]!, inThread[1]!, text);
       return;
     }
     const chat = this.chatFor(w.agent);
@@ -939,6 +949,7 @@ export class WebServer {
   async close(): Promise<void> {
     this.folderDialog?.abort();
     this.closing = true;
+    this.runtime.beginShutdown();
     this.pending = [];
     if (this.heartbeat) clearInterval(this.heartbeat);
     if (this.fileWatch) clearInterval(this.fileWatch);

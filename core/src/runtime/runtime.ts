@@ -70,7 +70,7 @@ import { ProviderRegistry } from '../providers/registry.js';
 import { patchFormatFor, type PatchFormat } from '../tools/sfa-patch.js';
 import { McpManager, type McpToolInfo } from '../mcp/manager.js';
 import { KeyringSecretStore } from '../providers/secrets.js';
-import { mcpApprover, mcpNeedsApproval, type McpGrant, type McpServerGrant } from '../mcp/sfa-mcp.js';
+import { mcpApprover, mcpNeedsApproval, runApprovedCall, type McpGrant, type McpServerGrant } from '../mcp/sfa-mcp.js';
 import type { ChatMessage, ModelProvider, ModelStreamEvent, ParsedToolCall, ReasoningEffort, TokenUsage } from '../providers/types.js';
 import { ProviderError, addTokenUsage, usageText } from '../providers/types.js';
 import { createDefaultProviderFactory, credentialEnvNames, providerChoices, type ProviderFactory } from '../providers/factory.js';
@@ -302,6 +302,26 @@ function threadNote(node: AgentNode, other: string, omitted: number): string {
 You are "${node.id}", answering "${other}" in your persistent thread with it. Its messages arrive as user messages; answer with sfa-msg reply in the shell (the text on stdin). Answer what it asked, terse and structured for an agent to use. If you need something from it while you work, message it (it keeps working too, and its answer arrives as a message); it may also send you follow-ups while you work.${omitted ? ` ${omitted} earlier exchange(s) of this thread are not shown.` : ''}
 </thread>`;
 }
+
+interface PendingBase {
+  id: string;
+  agent: string;
+  agentPath: readonly string[];
+  /** The agent works in a thread with this partner (absent: in its conversation with the person). */
+  thread?: { partner: string; key: string };
+}
+
+interface PendingMcpCall extends PendingBase {
+  kind: 'mcp';
+  server: string;
+  tool: string;
+  params: Record<string, unknown>;
+  /** Allowed, and running when this was stored. */
+  running?: boolean;
+}
+
+/** A request that waits for the person's approval, kept in the database until it is settled. */
+export type PendingCall = PendingMcpCall | (PendingBase & { kind: 'full_control' });
 
 /** Whether something can reach the agent after its run ended: it can be woken itself, or the agent it works for can. */
 function canWake(link: RunLink): boolean {
@@ -575,7 +595,7 @@ export class AgentRuntime implements AgentMessenger {
     // The agent replying to the person can talk with them mid-turn (and ask them questions).
     const toUser = role === 'main' && this.isPersonConversation(conversation);
     // The handler behind sfa-msg: talking with the person and agents, and (in the persistent conversation) searching and filing it. Not a model tool.
-    const messageTool = new MessageTool(this, node, this.tree.byId, agentPath, emit, conversation, link, toUser, conversation?.file ? conversationAccess(d, depth) : 'none', role === 'main' && agentPath.length === 1 ? { manager: this.fullControl, owner: link } : undefined);
+    const messageTool = new MessageTool(this, node, this.tree.byId, agentPath, emit, conversation, link, toUser, conversation?.file ? conversationAccess(d, depth) : 'none', role === 'main' && agentPath.length === 1 ? { manager: this.fullControl, owner: link, keep: () => this.keepFullControl(node.id, agentPath, conversation) } : undefined);
     const partner = link?.partner;
     commands.msg = {
       run: (params, signal, callId, answer) => messageTool.validateBuildAndExecute(params as never, signal, callId || answer ? { callId: callId ?? '', ...(answer ? { answer } : {}) } : undefined),
@@ -793,22 +813,98 @@ export class AgentRuntime implements AgentMessenger {
     const sessionApprovals = this.approvalsFor(node.id, conversation);
     const context = { agentPath, autoApprove: d.tools?.autoApprove ?? [], sessionApprovals, approveAll: this.approveAll, ...(this.confirm ? { confirm: this.confirm } : {}) };
     const isPrivate = this.isPrivate(conversation);
-    return {
+    const grant: McpGrant = {
       manager: this.mcp,
       servers,
       approve: mcpApprover(servers, context),
       needsApproval: (server, tool) => mcpNeedsApproval(servers, context, server, tool),
-      ...(link && canWake(link)
-        ? {
-            later: {
-              // The card outlives the shell call and the turn; stopping the turn or ending incognito withdraws it.
-              signal: isPrivate ? AbortSignal.any([link.signal, this.privateEnd(conversation).signal]) : link.signal,
-              tell: (text: string) =>
-                this.tellAgent(node.id, link, shortenToolOutput(`mcp_${newRunId()}`, text, d.limits?.maxToolOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS, isPrivate), conversation),
-            },
-          }
-        : {}),
     };
+    if (link && canWake(link)) {
+      // The card outlives the shell call and the turn; stopping the turn or ending incognito withdraws it.
+      const signal = isPrivate ? AbortSignal.any([link.signal, this.privateEnd(conversation).signal]) : link.signal;
+      const thread = link.partner ? { partner: link.partner.id, key: link.partner.thread } : undefined;
+      grant.later = {
+        defer: (server, tool, params) =>
+          this.deferCall(grant, { id: `c_${newRunId()}`, kind: 'mcp', agent: node.id, agentPath, server, tool, params, ...(thread ? { thread } : {}) }, {
+            signal,
+            keep: !isPrivate,
+            tell: (text) => this.tellAgent(node.id, link, this.shortenEvent(node, text, isPrivate), conversation),
+          }),
+      };
+    }
+    return grant;
+  }
+
+  private stopping = false;
+
+  /** SF Agents is quitting: open approvals are neither answered nor forgotten, they come back at the next start. */
+  beginShutdown(): void {
+    this.stopping = true;
+  }
+
+  private shortenEvent(node: AgentNode, text: string, inMemory = false): string {
+    return shortenToolOutput(`mcp_${newRunId()}`, text, node.definition.limits?.maxToolOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS, inMemory);
+  }
+
+  /** Asks for a call's approval, runs it when allowed, and tells the agent. `keep`: stored until then, so it survives a restart. */
+  private deferCall(grant: McpGrant, call: PendingMcpCall, o: { signal: AbortSignal; keep: boolean; tell(text: string): void }): void {
+    const db = o.keep ? this.conversation?.database : undefined;
+    db?.putPendingCall(call.id, call);
+    runApprovedCall(grant, call.server, call.tool, call.params, o.signal, () => db?.putPendingCall(call.id, { ...call, running: true }))
+      .then((r) => {
+        if (this.stopping) return;
+        if (!o.signal.aborted) o.tell(r.ok ? `The person allowed ${call.server} ${call.tool}. Its result:\n${r.text}` : r.error);
+        db?.deletePendingCall(call.id);
+      })
+      .catch((error) => this.log(`approval: ${call.server} ${call.tool} for ${call.agent}: ${getErrorMessage(error)}`));
+  }
+
+  /** Remembers that a full-control request is open; call the result once it is answered or withdrawn. */
+  private keepFullControl(agent: string, agentPath: readonly string[], conversation: ConversationService | undefined): (() => void) | undefined {
+    const db = this.isPrivate(conversation) ? undefined : this.conversation?.database;
+    if (!db) return undefined;
+    const call: PendingCall = { id: `c_${newRunId()}`, kind: 'full_control', agent, agentPath };
+    db.putPendingCall(call.id, call);
+    return () => {
+      if (!this.stopping) db.deletePendingCall(call.id);
+    };
+  }
+
+  /**
+   * What waited for approval when SF Agents stopped: MCP calls are asked for
+   * again. A call that was already running is never repeated, and full
+   * control has to be requested anew; the agent is told so.
+   */
+  async resumePendingCalls(tell: (call: PendingCall, text: string) => void): Promise<void> {
+    const db = this.conversation?.database;
+    for (const call of (db?.pendingCalls() ?? []) as PendingCall[]) {
+      const drop = (text: string) => {
+        tell(call, text);
+        db!.deletePendingCall(call.id);
+      };
+      const node = this.tree.byId.get(call.agent);
+      if (!node) {
+        this.log(`approval: ${call.agent} is not in the agents folder; its open request was dropped`);
+        db!.deletePendingCall(call.id);
+        continue;
+      }
+      if (call.kind === 'full_control') {
+        drop('SF Agents restarted before the person answered your full-control request, so it was withdrawn. Request it again if you still need it.');
+        continue;
+      }
+      const what = `${call.server} ${call.tool}`;
+      if (call.running) {
+        drop(`SF Agents stopped while ${what} was running (the person had allowed it), so its result is unknown: it may or may not have taken effect. Check before you call it again.`);
+        continue;
+      }
+      const grant = await this.mcpGrant(node, call.agentPath, () => undefined);
+      const allowed = grant?.servers.get(call.server);
+      if (!grant || !allowed || (allowed.tools && !allowed.tools.has(call.tool))) {
+        drop(`${what} was not run: you no longer have that tool.`);
+        continue;
+      }
+      this.deferCall(grant, call, { signal: new AbortController().signal, keep: true, tell: (text) => tell(call, this.shortenEvent(node, text)) });
+    }
   }
 
   /** One agent's mounted folders; without an id, the union for the person's file/review UI. */
@@ -1591,7 +1687,8 @@ export class AgentSession {
     readonly conversation: ConversationService,
   ) {
     this.agentId = node.id;
-    this.link = { agent: node.id, mailbox: new Mailbox(), signal: new AbortController().signal, children: new Map() };
+    // Asleep until its first run: mail that comes before it (after a restart, say) wakes the agent.
+    this.link = { agent: node.id, mailbox: new Mailbox(), signal: new AbortController().signal, children: new Map(), ended: true };
     Object.defineProperty(this.link, 'wake', { get: () => (this.onWake ? (item: MailItem) => this.onWake!(item) : undefined), enumerable: true });
   }
 
