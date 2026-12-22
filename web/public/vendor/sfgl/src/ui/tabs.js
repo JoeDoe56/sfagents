@@ -97,7 +97,8 @@ export function createTabs(o) {
       const on = t.item.id === selected;
       t.node.classList.toggle('selected', on);
       t.node.setAttribute('aria-selected', String(on));
-      t.node.tabIndex = on ? 0 : -1;
+      // With nothing selected, the first item takes the keyboard's focus.
+      t.node.tabIndex = on || (indexOf(selected) < 0 && t === tabs[0]) ? 0 : -1;
       if (t.iconNode && t.item.selectedSymbol) {
         const next = icon(on ? t.item.selectedSymbol : t.item.symbol, variant === 'bar' ? 25 : 18);
         next.classList.add('sf-tab-icon');
@@ -291,7 +292,9 @@ export function createTabs(o) {
     const rect = root.getBoundingClientRect();
     const sc = rect.width / (root.offsetWidth || 1);
     const x = (e.clientX - rect.left) / sc;
-    down = {id: e.pointerId, x0: e.clientX, x, moved: false, onThumb: Math.abs(x - state.cx.x) < state.w.x / 2, samples: [{x, t: performance.now()}], item: e.target.closest('.sf-tab')};
+    // With nothing selected there is no pill to press, though it rests at the first item.
+    const onThumb = indexOf(selected) >= 0 && Math.abs(x - state.cx.x) < state.w.x / 2;
+    down = {id: e.pointerId, x0: e.clientX, x, moved: false, onThumb, samples: [{x, t: performance.now()}], item: e.target.closest('.sf-tab')};
     try {
       root.setPointerCapture(e.pointerId);
     } catch {
