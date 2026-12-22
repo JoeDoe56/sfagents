@@ -434,3 +434,8 @@
 .ae-slider-head { display: flex; justify-content: space-between; gap: 12px; }
 .ae-slider-value { color: var(--label-2); font-variant-numeric: tabular-nums; }
 .ae-slider input[type='range'] { width: 100%; accent-color: var(--blue); }
+
+/* The plan box and its editor: a state mark before each step, indented by depth. */
+.plan-mark { display: inline-block; width: 18px; text-align: center; color: var(--label-2); }
+.plan-mark.doing, .plan-mark.done { color: var(--blue); }
+.plan-step .sf-row-subtitle { white-space: pre-line; overflow-wrap: anywhere; }

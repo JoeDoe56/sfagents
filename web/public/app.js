@@ -41,6 +41,8 @@ import { springAnimate, springyScroll } from './springs.js';
 import { createChatDock } from './chatdock.js';
 import { createGitEdge } from './gitedge.js';
 import { createModes } from './modes.js';
+import { planBox } from './planbox.js';
+import { planProgress } from './plansteps.js';
 import { openGitWindow } from './gitwindow.js';
 import { configure as configureUi, createSheet, createButton, installPress, lensFor } from './vendor/sfgl/src/ui/index.js';
 
@@ -327,43 +329,26 @@ function applyMode(d) {
 }
 
 
-/** A run's status sheet: the run's steps as they are shown (the plan box comes with the plan data). */
+/** Redraws the plan box of the open status sheet. */
+let planChanged = null;
+
+/** A run's status sheet: the plan box, then the run's steps as they are shown. */
 function openRunStatus(segments, from) {
   openSheet({
     title: 'Status',
     from,
     detents: ['medium', 'large'],
+    onClose: () => (planChanged = null),
     build: (ctx) => {
-      // The plan box: the goal, then the steps with their states; the check is the last step.
-      const plan = state.plan?.plan;
-      if (plan) {
-        const box = document.createElement('div');
-        box.className = 'plan-box';
-        const goal = document.createElement('p');
-        goal.className = 'plan-goal';
-        goal.textContent = plan.goal;
-        box.append(goal);
-        const mark = { todo: '○', doing: '◐', done: '●', skipped: '–' };
-        const walk = (steps, depth) => {
-          for (const s of steps) {
-            const row = document.createElement('div');
-            row.className = `plan-step ${s.state}`;
-            row.style.paddingLeft = `${depth * 14}px`;
-            row.textContent = `${mark[s.state] ?? '○'} ${s.title}${s.state === 'skipped' && s.reason ? ` (${s.reason})` : ''}`;
-            box.append(row);
-            if (s.notes) {
-              const n = document.createElement('div');
-              n.className = 'plan-notes';
-              n.style.paddingLeft = `${depth * 14 + 14}px`;
-              n.textContent = s.notes;
-              box.append(n);
-            }
-            if (s.steps) walk(s.steps, depth + 1);
-          }
-        };
-        walk(plan.steps, 0);
-        ctx.body.append(box);
-      }
+      // The plan box follows the plan while the sheet is open.
+      const plan = document.createElement('div');
+      const drawPlan = () => plan.replaceChildren(...[planBox(state.plan)].filter(Boolean));
+      drawPlan();
+      ctx.body.append(plan);
+      planChanged = () => {
+        drawPlan();
+        ctx.refresh();
+      };
       for (const seg of segments) {
         const line = document.createElement('div');
         line.className = `activity ${seg.status || ''}`;
@@ -530,7 +515,7 @@ function entries() {
   if (state.live) {
     const root = state.live.replyTo;
     // The run's steps live in the status sheet; the thread shows one status line.
-    push({ key: `run:${state.live.id}`, type: 'runstatus', run: state.live.id, since: state.live.since, segments: state.live.segments.filter((seg) => seg.kind !== 'user' && seg.kind !== 'text') });
+    push({ key: `run:${state.live.id}`, type: 'runstatus', run: state.live.id, since: state.live.since, step: planProgress(state.plan?.plan), segments: state.live.segments.filter((seg) => seg.kind !== 'user' && seg.kind !== 'text') });
     const shown = new Set(liveTexts());
     for (const seg of state.live.segments) {
       if (seg.kind === 'user') pushUser(push, msgEntry(seg.item, 'out'));
@@ -793,7 +778,7 @@ function buildEntry(e) {
         return `${s >= 60 ? `${Math.floor(s / 60)}m ` : ''}${s % 60}s`;
       };
       const tick = () => {
-        label.textContent = e.end ? `Worked for ${span(e.end - e.since)}` : `Working for ${span(Date.now() - e.since)}`;
+        label.textContent = e.end ? `Worked for ${span(e.end - e.since)}` : `Working for ${span(Date.now() - e.since)}${e.step ? ` · ${e.step}` : ''}`;
       };
       tick();
       const timer = e.end ? null : setInterval(() => {
@@ -942,7 +927,7 @@ function baseSignature(e) {
     case 'viewquote':
       return `vq|${e.view}|${e.text}`;
     case 'runstatus':
-      return `run|${e.run}|${e.segments.length}|${e.end || ''}`;
+      return `run|${e.run}|${e.segments.length}|${e.end || ''}|${e.step || ''}`;
     case 'sleeping':
       return `sleeping|${e.text}`;
     case 'typing':
@@ -1682,6 +1667,11 @@ function listen() {
   });
   stream.addEventListener('files', () => fileManager.filesChanged());
   stream.addEventListener('view', (e) => fileManager.applyView(JSON.parse(e.data).files));
+  stream.addEventListener('plan', (e) => {
+    state.plan = JSON.parse(e.data).plan ?? null;
+    planChanged?.();
+    render();
+  });
   stream.addEventListener('waits', (e) => {
     state.waits = JSON.parse(e.data).waits ?? [];
     render();
