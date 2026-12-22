@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hostWorkspacesDir } from '@sfagents/core';
-import { NO_CONTAINER_TESTS, baseAgent, catFile, makeTempDir, runCli, startMockOpenAI, stdioServerConfig, writeJson, type MockChatHandler, writeAgent } from './helpers.js';
+import { NO_CONTAINER_TESTS, baseAgent, catFile, makeTempDir, runCli, startMockOpenAI, stdioServerConfig, writeJson, type MockChatHandler, writeAgent, msgCall } from './helpers.js';
 
 // The CLI runs in its own process; its commands go to the same fake Docker (see helpers.ts).
 
@@ -147,9 +147,10 @@ describe('sfagents CLI', () => {
     handler = (body) => {
       const system = String(body.messages[0]!['content']);
       if (system.startsWith('You are worker')) return { text: 'worker result 99' };
-      return lastTool(body) === undefined
-        ? { toolCalls: [{ name: 'message', args: { to: 'worker', text: 'compute', wait: true } }] }
-        : { text: `Final: ${JSON.parse(lastTool(body)!).reply}` };
+      // The plain terminal cannot wake an agent: its turn waits for the worker, whose answer arrives as a message.
+      const answer = /^\[from worker, replied\] ([\s\S]*)$/.exec(String(body.messages[body.messages.length - 1]!['content']));
+      if (answer) return { text: `Final: ${answer[1]}` };
+      return lastTool(body) === undefined ? { toolCalls: [msgCall({ to: 'worker', text: 'compute' })] } : { text: 'Waiting for the worker.' };
     };
     const dir = project({ agents: ['1-worker.json'] }, (d) =>
       writeJson(path.join(d, 'agents', 'worker.json'), {

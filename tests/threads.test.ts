@@ -9,11 +9,10 @@ import {
   loadAgentTree,
   readConversation,
   threadKey,
-  type AgentReplyPayload,
   type ModelRequest,
 } from '@sfagents/core';
-import { baseAgent, catFile, collectEvents, lastToolContent, makeTempDir, scriptedFactory, stdioServerConfig, writeJson, type Script, mcpCall, shellStdout, msgCall } from './helpers.js';
-import { NO_CONTAINER_TESTS as _NCT } from './helpers.js';
+import { baseAgent, catFile, collectEvents, lastToolContent, makeTempDir, scriptedFactory, stdioServerConfig, writeJson, type Script, mcpCall, shellStdout, msgCall, mailOf } from './helpers.js';
+import { NO_CONTAINER_TESTS as _NCT, parseMail } from './helpers.js';
 
 
 const runtimes: AgentRuntime[] = [];
@@ -58,9 +57,10 @@ describe('agents messaging each other in threads', () => {
     });
     const script: Script = (req, _n, agent) => {
       if (agent === 'main') {
-        if (!hasToolResult(req)) return { toolCalls: [{ name: 'message', args: { to: 'worker', text: 'Read data.txt; echo the number.', wait: true } }] };
-        const payload = JSON.parse(lastToolContent(req)!) as AgentReplyPayload;
-        return { text: `Worker (${payload.status}): ${payload.reply}` };
+        const mail = mailOf(req);
+        if (mail) return { text: `Worker (${mail.status}): ${mail.text}` };
+        if (!hasToolResult(req)) return { toolCalls: [msgCall({ to: 'worker', text: 'Read data.txt; echo the number.' })] };
+        return { text: 'Waiting for the worker.' };
       }
       const toolCount = req.messages.filter((m) => m.role === 'tool').length;
       if (toolCount === 0) return { toolCalls: [{ name: 'shell', args: { command: catFile('data.txt') } }] };
@@ -72,9 +72,7 @@ describe('agents messaging each other in threads', () => {
     const result = await runtime.createSession().run('Ask the worker.', { onEvent });
     assert.equal(result.status, AgentTerminateMode.GOAL);
     assert.equal(result.text, 'Worker (replied): number is echo:7');
-    const second = providers.get('main')!.requests[1]!;
-    const payload = JSON.parse(lastToolContent({ ...second.request, messages: second.messages } as ModelRequest)!) as AgentReplyPayload;
-    assert.deepEqual({ agent: payload.agent, thread: payload.thread, turns: payload.turns }, { agent: 'worker', thread: 1, turns: 3 });
+    assert.equal(providers.get('worker')!.requests.length, 3);
     // The worker answers in its thread: its own prompt and tools (wider than main's: it has the shell).
     const first = providers.get('worker')!.requests[0]!;
     const req = { ...first.request, messages: first.messages } as ModelRequest;
@@ -82,7 +80,8 @@ describe('agents messaging each other in threads', () => {
     assert.equal(lastUser(req), 'Read data.txt; echo the number.');
     assert.doesNotMatch(JSON.stringify(req.messages), /Ask the worker/);
     // It can talk back to main while it works.
-    assert.deepEqual(req.tools!.map((t) => t.name).sort(), ['message', 'shell']);
+    assert.match(systemOf(req), /<talking_back>[\s\S]*sfa-msg reply/);
+    assert.deepEqual(req.tools!.map((t) => t.name), ['shell'], 'the shell is the only model tool');
     // The writer's prompt says how to talk to agents.
     assert.match(systemOf(providers.get('main')!.requests[0]!.request), /<agent_messaging>[\s\S]*terse, structured/);
     assert.deepEqual(events.filter((e) => e.type === 'agent_start').map((e) => e.agentPath.join('/')), ['main', 'main/worker']);
@@ -100,12 +99,14 @@ describe('agents messaging each other in threads', () => {
     let mainTurn = 0;
     const script: Script = (req, _n, agent) => {
       if (agent === 'main' && !inThread(req)) {
-        if (!hasToolResult(req)) return { toolCalls: [{ name: 'message', args: { to: 'worker', text: mainTurn++ === 0 ? 'Remember 42.' : 'What number?', wait: true } }] };
-        return { text: JSON.parse(lastToolContent(req)!).reply };
+        if (mailOf(req)) return { text: mailOf(req)!.text };
+        if (!hasToolResult(req)) return { toolCalls: [msgCall({ to: 'worker', text: mainTurn++ === 0 ? 'Remember 42.' : 'What number?' })] };
+        return { text: 'Waiting.' };
       }
       if (agent === 'worker' && !inThread(req)) {
-        if (!hasToolResult(req)) return { toolCalls: [{ name: 'message', args: { to: 'main', text: 'Which number did you give me?', wait: true } }] };
-        return { text: JSON.parse(lastToolContent(req)!).reply };
+        if (mailOf(req)) return { text: mailOf(req)!.text };
+        if (!hasToolResult(req)) return { toolCalls: [msgCall({ to: 'main', text: 'Which number did you give me?' })] };
+        return { text: 'Waiting.' };
       }
       // Replies in the thread use what the thread holds.
       const seen = JSON.stringify(req.messages);
@@ -129,8 +130,8 @@ describe('agents messaging each other in threads', () => {
   test('a thread records who started it and the thread that agent was working in', async () => {
     const { tree, conversation } = project({ main: { agents: ['1-worker.json'] }, worker: { agents: ['1-other.json'] }, other: {} });
     const script: Script = (req, _n, agent) => {
-      if (agent === 'main') return hasToolResult(req) ? { text: 'done' } : { toolCalls: [{ name: 'message', args: { to: 'worker', text: 'go', wait: true } }] };
-      if (agent === 'worker') return hasToolResult(req) ? { text: 'worker done' } : { toolCalls: [{ name: 'message', args: { to: 'other', text: 'sub', wait: true } }] };
+      if (agent === 'main') return mailOf(req) || hasToolResult(req) ? { text: 'done' } : { toolCalls: [msgCall({ to: 'worker', text: 'go' })] };
+      if (agent === 'worker') return mailOf(req) || hasToolResult(req) ? { text: 'worker done' } : { toolCalls: [msgCall({ to: 'other', text: 'sub' })] };
       return { text: 'other done' };
     };
     const { runtime } = start(tree, script, conversation);
@@ -145,7 +146,7 @@ describe('agents messaging each other in threads', () => {
   test('stopThread stops the agent working in that thread', async () => {
     const { tree, conversation } = project({ main: { agents: ['1-worker.json'] }, worker: {} });
     const script: Script = (req, _n, agent) => {
-      if (agent === 'main') return hasToolResult(req) ? { text: 'main done' } : { toolCalls: [{ name: 'message', args: { to: 'worker', text: 'slow', wait: true } }] };
+      if (agent === 'main') return mailOf(req) || hasToolResult(req) ? { text: 'main done' } : { toolCalls: [msgCall({ to: 'worker', text: 'slow' })] };
       return { text: 'too late', delayMs: 10_000 };
     };
     const { runtime } = start(tree, script, conversation);
@@ -164,35 +165,28 @@ describe('agents messaging each other in threads', () => {
     assert.equal(runtime.stopThread('main--worker'), false, 'nothing runs there afterwards');
   });
 
-  test('several messages in one turn run in parallel, across agents and threads', async () => {
+  test('several messages from one shell call run in parallel, across agents and threads', async () => {
     const { tree, conversation } = project({ main: { agents: ['2-worker.json', '1-other.json'] }, worker: {}, other: {} });
     let running = 0;
     let peak = 0;
     const script: Script = (req, _n, agent) => {
       if (agent === 'main') {
-        if (!hasToolResult(req)) {
-          return {
-            toolCalls: [
-              { name: 'message', args: { to: 'worker', text: 'a', wait: true } },
-              { name: 'message', args: { to: 'worker', text: 'b', wait: true } },
-              { name: 'message', args: { to: 'other', text: 'c', wait: true } },
-            ],
-          };
-        }
-        const replies = req.messages.filter((m) => m.role === 'tool').map((m) => JSON.parse((m as { content: string }).content) as AgentReplyPayload);
-        return { text: replies.map((r) => `${r.agent}#${r.thread}:${r.reply}`).join(' ') };
+        const replies = req.messages.map((m) => (m.role === 'user' ? parseMail(String((m as { content: unknown }).content)) : undefined)).filter((m) => m !== undefined);
+        if (replies.length) return { text: replies.map((r) => `${r.from}#${r.thread}:${r.text}`).sort().join(' ') };
+        if (hasToolResult(req)) return { text: 'Waiting.' };
+        const sends = [{ to: 'worker', text: 'a' }, { to: 'worker', text: 'b' }, { to: 'other', text: 'c' }].map((p) => String(msgCall(p).args['command']));
+        return { toolCalls: [{ name: 'shell', args: { command: sends.join('\n') } }] };
       }
+      // Long enough that the first is still working when the last command has run.
       running++;
       peak = Math.max(peak, running);
-      setTimeout(() => running--, 120);
-      return { text: lastUser(req).toUpperCase(), delayMs: 150 };
+      setTimeout(() => running--, 1900);
+      return { text: lastUser(req).toUpperCase(), delayMs: 2000 };
     };
     const { runtime } = start(tree, script, conversation);
-    const t0 = Date.now();
     const result = await runtime.createSession().run('fan out');
-    assert.equal(result.text, 'worker#1:A worker#2:B other#1:C');
-    assert.equal(peak, 3, 'all three replied at the same time');
-    assert.ok(Date.now() - t0 < 1000);
+    assert.equal(result.text, 'other#1:C worker#1:A worker#2:B');
+    assert.equal(peak, 3, 'all three worked at the same time');
     assert.deepEqual(runtime.threads.list().map((t) => t.key).sort(), ['main--other', 'main--worker', 'main--worker--2']);
   });
 
@@ -204,15 +198,14 @@ describe('agents messaging each other in threads', () => {
       if (agent === 'main') {
         if (last.role === 'user' && /^\[from worker, replied\]/.test(content(last))) return { text: `final: ${content(last)}` };
         if (last.role === 'user' && /^\[from worker\] which number/.test(content(last))) return { toolCalls: [msgCall({ to: 'worker', text: 'use 5' })] };
-        if (last.role === 'tool') {
-          if (/"status":"delivered"/.test(content(last))) return { text: 'answered the worker' };
-          return { toolCalls: [{ name: 'message', args: { wait: true, timeout_seconds: 5 } }] };
-        }
+        if (last.role === 'tool') return { text: 'nothing else to do' };
         return { toolCalls: [msgCall({ to: 'worker', text: 'compute' }), msgCall({ to: 'other', text: 'x' })] };
       }
-      // The worker asks the agent it works for and waits for the answer, mid-run.
-      if (last.role !== 'tool') return { toolCalls: [{ name: 'message', args: { to: 'main', text: 'which number?', wait: true } }] };
-      return { text: `doubled: ${/use (\d+)/.exec(content(last))?.[1] ?? '?'}0` };
+      // The worker asks the agent it works for and keeps working until the answer joins its run.
+      const answer = mailOf(req);
+      if (answer) return { text: `doubled: ${/use (\d+)/.exec(answer.text)?.[1] ?? '?'}0` };
+      if (last.role !== 'tool') return { toolCalls: [msgCall({ to: 'main', text: 'which number?' })] };
+      return { toolCalls: [{ name: 'shell', args: { command: 'sleep 0.2' } }] };
     };
     const { runtime, providers } = start(tree, script, conversation);
     const { events, onEvent } = collectEvents();
@@ -222,7 +215,6 @@ describe('agents messaging each other in threads', () => {
     // The worker could message main without a grant (it works for main), and main was told how to talk back.
     const workerReq = providers.get('worker')!.requests[0]!.request;
     assert.match(systemOf(workerReq), /<talking_back>/);
-    assert.ok(workerReq.tools!.some((t) => t.name === 'message'));
     // Ungranted agents still cannot be messaged.
     const mainTools = providers.get('main')!.requests.flatMap((r) => r.messages.filter((m: unknown) => (m as { role: string }).role === 'tool').map(content));
     assert.ok(mainTools.some((t) => /params\/to must be equal to one of the allowed values/.test(t)), mainTools.join(' | '));
@@ -232,63 +224,43 @@ describe('agents messaging each other in threads', () => {
     assert.deepEqual(notes.map((m) => m.agent), ['worker', 'worker']);
     // Main's answer joined the worker's run and is in the thread, as main's message.
     const thread = readConversation(path.join(dir, '.sfagents', 'threads', `${threadKey('main', 'worker')}.md`)).state;
-    assert.deepEqual(thread.messages.filter((m) => m.role === 'user').map((m) => `${m.agent}:${m.content}`), ['main:compute']);
-    assert.match(JSON.stringify(thread.messages.filter((m) => m.role === 'tool').map((m) => m.content)), /use 5/);
+    assert.deepEqual(thread.messages.filter((m) => m.role === 'user').map((m) => `${m.agent}:${m.content}`), ['main:compute', 'main:use 5']);
   });
 
-  test('message to the user tells the person something mid-turn; questions wait for their answer', async () => {
+  test('questions for the person return at once; the answer is their next message', async () => {
     const { tree, conversation } = project({ main: {} });
-    const pending: string[] = [];
-    let wake: (() => void) | undefined;
     const script: Script = (req) => {
       const last = req.messages[req.messages.length - 1]!;
       if (last.role === 'user' && /blue/.test(String((last as { content: string }).content))) return { text: 'Painting it blue.' };
-      if (last.role === 'tool') return { text: 'no answer' };
-      return { toolCalls: [{ name: 'message', args: { to: 'user', questions: [{ question: 'Which color?', options: ['red', 'blue'] }], timeout_seconds: 5, section: 'keep' } }] };
+      if (last.role === 'tool') return { text: 'asked' };
+      return { toolCalls: [msgCall({ to: 'user', questions: [{ question: 'Which color?', options: ['red', 'blue'] }], section: 'keep' })] };
     };
     const { runtime } = start(tree, script, conversation);
     const session = runtime.createSession();
-    const it = session.send('paint the fence', {
-      inbox: () => pending.splice(0).map((content) => ({ content })),
-      waitForInput: () => new Promise<void>((resolve) => (pending.length ? resolve() : (wake = resolve))),
-    });
-    let result;
-    for (;;) {
-      const next = await it.next();
-      if (next.done) {
-        result = next.value;
-        break;
-      }
-      if (next.value.type === 'tool_request' && next.value.name === 'message') {
-        setTimeout(() => {
-          pending.push('blue');
-          wake?.();
-        }, 20);
-      }
-    }
-    assert.equal(result.text, 'Painting it blue.');
+    assert.equal((await session.run('paint the fence')).text, 'asked');
+    assert.equal((await session.run('blue')).text, 'Painting it blue.');
     const users = conversation.state.messages.filter((m) => m.role === 'user').map((m) => m.content);
     assert.deepEqual(users, ['paint the fence', 'blue']);
-    assert.ok(conversation.state.messages.some((m) => m.toolCalls?.some((c) => c.name === 'message')));
+    assert.deepEqual([...conversation.state.sentById.values()].map((s) => [s.op, s.to, s.questions?.[0]?.question]), [['send', 'user', 'Which color?']]);
   });
 
-  test('message checks who it is for and what questions offer', async () => {
+  test('sfa-msg checks who a message is for and what questions offer', async () => {
     const { tree, conversation } = project({ main: {} });
     const calls = [
-      { to: 'user', questions: [{ question: 'Pick', options: ['1', '2', '3', '4', '5', '6', '7'] }] },
-      { text: 'hi' },
-      { to: 'nobody', text: 'hi' },
-      { to: 'user', text: 'Starting now.' },
-      {},
+      msgCall({ to: 'user', questions: [{ question: 'Pick', options: ['1', '2', '3', '4', '5', '6', '7'] }] }),
+      { name: 'shell', args: { command: 'echo hi | sfa-msg send' } },
+      msgCall({ to: 'nobody', text: 'hi' }),
+      msgCall({ to: 'user', text: 'Starting now.' }),
+      { name: 'shell', args: { command: 'sfa-msg' } },
     ];
-    const script: Script = (req, n) => (n === 0 ? { toolCalls: calls.map((args) => (msgCall(args))) } : { text: JSON.stringify(req.messages.filter((m) => m.role === 'tool').map((m) => (m as { content: string }).content)) });
+    const script: Script = (req, n) => (n === 0 ? { toolCalls: calls } : { text: JSON.stringify(req.messages.filter((m) => m.role === 'tool').map((m) => (m as { content: string }).content)) });
     const { runtime } = start(tree, script, conversation);
     const out = JSON.parse((await runtime.createSession().run('go')).text) as string[];
     assert.match(out[0]!, /must NOT have more than 6 items/);
-    assert.match(out[1]!, /Say who it is for/);
+    assert.match(out[1]!, /one recipient/);
     assert.match(out[2]!, /params\/to must be equal to one of the allowed values/);
-    assert.match(out[3]!, /"section" is required/);
-    assert.match(out[4]!, /Say who it is for/);
+    assert.match(out[3]!, /--section is required/);
+    assert.match(out[4]!, /Usage/);
   });
 });
 

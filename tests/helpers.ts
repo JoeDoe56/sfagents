@@ -196,6 +196,17 @@ export function msgCall(p: Record<string, unknown>): { name: string; args: Recor
   return { name: 'shell', args: { command: commands.join('\n') } };
 }
 
+/** The request's last message, when it came from another agent ("[from worker, thread 2, replied] text"). */
+export function mailOf(request: ModelRequest): { from: string; thread: number; status?: string; text: string } | undefined {
+  const last = request.messages[request.messages.length - 1] as { role: string; content?: unknown } | undefined;
+  return last?.role === 'user' ? parseMail(String(last.content ?? '')) : undefined;
+}
+
+export function parseMail(content: string): { from: string; thread: number; status?: string; text: string } | undefined {
+  const m = /^\[from ([^,\]]+)(?:, thread (\d+))?(?:, ([^\]]+))?\] ([\s\S]*)$/.exec(content);
+  return m ? { from: m[1]!, thread: Number(m[2] ?? 1), ...(m[3] ? { status: m[3] } : {}), text: m[4]! } : undefined;
+}
+
 /** The stdout part of a shell result ("" when there is none). */
 export function shellStdout(content: string | undefined): string {
   return /Stdout: ([\s\S]*?)\n(?:Stderr:|Exit Code:)/.exec(content ?? '')?.[1]?.trim() ?? '';

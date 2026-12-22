@@ -16,7 +16,7 @@ import {
   ToolErrorType,
   type ChatMessage,
 } from '@sfagents/core';
-import { NO_CONTAINER_TESTS, baseAgent, CLI_ENTRY, lastToolContent, makeTempDir, runCli, scriptedFactory, startMockOpenAI, writeJson, type MockChatHandler, type Script, writeAgent, catFile, stdioServerConfig, writeFileCommand } from './helpers.js';
+import { NO_CONTAINER_TESTS, baseAgent, CLI_ENTRY, lastToolContent, makeTempDir, runCli, scriptedFactory, startMockOpenAI, writeJson, type MockChatHandler, type Script, writeAgent, catFile, stdioServerConfig, writeFileCommand, msgCall, mailOf } from './helpers.js';
 
 
 const isWin = process.platform === 'win32';
@@ -163,8 +163,8 @@ describe('persistent conversation (runtime)', () => {
     const first = openRuntime(dir, (req, n, agent) =>
       agent === 'main'
         ? n === 0
-          ? { toolCalls: [{ name: 'message', args: { to: 'helper', text: 'Say the password.', wait: true } }] }
-          : { text: `Helper said: ${JSON.parse(lastToolContent(req)!).reply}` }
+          ? { toolCalls: [msgCall({ to: 'helper', text: 'Say the password.' })] }
+          : { text: mailOf(req) ? `Helper said: ${mailOf(req)!.text}` : 'Waiting.' }
         : { text: 'swordfish' },
     );
     const r = await first.runtime.createSession().run('ask the helper');
