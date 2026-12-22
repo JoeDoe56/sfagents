@@ -122,6 +122,7 @@ function openDatabase(file: string): Database {
     CREATE TABLE IF NOT EXISTS reactions (thread TEXT NOT NULL REFERENCES threads(id), target TEXT NOT NULL, message TEXT NOT NULL REFERENCES messages(id), emoji TEXT NOT NULL, PRIMARY KEY (thread, target));
     CREATE TABLE IF NOT EXISTS read_state (thread TEXT PRIMARY KEY REFERENCES threads(id), message TEXT NOT NULL, time TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS web_auth (kind TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (kind, id));
     CREATE TABLE IF NOT EXISTS event_queue (n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, agent TEXT NOT NULL, json TEXT NOT NULL);
   `);
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get();
@@ -438,6 +439,27 @@ export class ConversationDatabase {
 
   putAppState(key: string, value: unknown): void {
     this.db.prepare('INSERT INTO app_state (key, json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET json = excluded.json').run(key, JSON.stringify(value));
+  }
+
+  /** Web sign-in rows (devices with their session, passkeys, the user handle), oldest first. */
+  authRows(kind: string): unknown[] {
+    return this.db
+      .prepare('SELECT json FROM web_auth WHERE kind = ? ORDER BY rowid')
+      .all(kind)
+      .map((r) => JSON.parse(String(r['json'])) as unknown);
+  }
+
+  putAuthRow(kind: string, id: string, value: unknown): void {
+    this.db.prepare('INSERT INTO web_auth (kind, id, json) VALUES (?, ?, ?) ON CONFLICT(kind, id) DO UPDATE SET json = excluded.json').run(kind, id, JSON.stringify(value));
+  }
+
+  deleteAuthRow(kind: string, id: string): void {
+    this.db.prepare('DELETE FROM web_auth WHERE kind = ? AND id = ?').run(kind, id);
+  }
+
+  /** Signs every device out and removes every passkey (the access token was replaced). */
+  clearAuth(): void {
+    this.db.prepare("DELETE FROM web_auth WHERE kind IN ('device', 'passkey')").run();
   }
 
   /** Messages and events waiting for an agent, oldest first. They stay until the agent's conversation has them. */

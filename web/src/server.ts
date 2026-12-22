@@ -557,7 +557,7 @@ export class WebServer {
     // Pages get each line as a "log" event (GET /api/logs has the earlier ones).
     this.logs.onLine((line) => this.broadcastRaw(`event: log\ndata: ${JSON.stringify(line)}\n\n`));
     this.registry = options.registry ?? new ProviderRegistry();
-    this.auth = options.auth === false ? null : (options.auth ?? new WebAuth());
+    this.auth = options.auth === false ? null : (options.auth ?? new WebAuth({ ...(options.conversation.database ? { database: options.conversation.database } : {}) }));
     this.mcpFile = options.tree.mcp.file ?? path.join(options.tree.dataDir, 'mcp.json');
     this.dictation =
       options.dictation ??

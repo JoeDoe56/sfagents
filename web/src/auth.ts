@@ -16,6 +16,8 @@
  * in the per-user folder; the token hash is in the keyring.
  */
 
+import fs from 'node:fs';
+import type { ConversationDatabase } from '@sfagents/core';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -92,11 +94,14 @@ export interface AuthOptions {
   secrets?: SecretStore;
   /** Folder for web-auth.json (default: the per-user folder). */
   dir?: string;
+  /** Keeps the sign-ins, one row each; web-auth.json from before it is imported once. Without it they stay in that file. */
+  database?: ConversationDatabase;
 }
 
 export class WebAuth {
   readonly secrets: SecretStore;
   private readonly file: string;
+  private readonly db: ConversationDatabase | undefined;
   private data: AuthFile;
   private readonly challenges = new Map<string, { challenge: string; expires: number; rpId: string; origin: string; device?: string }>();
   private failures: number[] = [];
@@ -104,16 +109,45 @@ export class WebAuth {
   constructor(options: AuthOptions = {}) {
     this.secrets = options.secrets ?? new KeyringSecretStore();
     this.file = path.join(options.dir ?? sfagentsHome(), 'web-auth.json');
-    this.data = readJsonFile<AuthFile>(this.file, { devices: [], passkeys: [] });
-    this.data.devices ??= [];
-    this.data.passkeys ??= [];
+    this.db = options.database;
+    this.data = this.db ? this.fromDatabase(this.db) : this.fromFile();
     // Sessions that ran out (a device that never came back) are dropped.
     const now = Date.now();
+    for (const d of this.data.devices) if (!(Date.parse(d.expires) > now)) this.db?.deleteAuthRow('device', d.id);
     this.data.devices = this.data.devices.filter((d) => Date.parse(d.expires) > now);
   }
 
-  private save(): void {
-    writeFileAtomic(this.file, `${JSON.stringify(this.data, null, 2)}\n`);
+  private fromFile(): AuthFile {
+    const data = readJsonFile<AuthFile>(this.file, { devices: [], passkeys: [] });
+    data.devices ??= [];
+    data.passkeys ??= [];
+    return data;
+  }
+
+  private fromDatabase(db: ConversationDatabase): AuthFile {
+    db.importOnce('web-auth', () => {
+      const old = this.fromFile();
+      for (const d of old.devices) db.putAuthRow('device', d.id, d);
+      for (const p of old.passkeys) db.putAuthRow('passkey', p.id, p);
+      if (old.userId) db.putAuthRow('user', 'id', old.userId);
+    });
+    const userId = db.authRows('user')[0];
+    return { devices: db.authRows('device') as DeviceRecord[], passkeys: db.authRows('passkey') as PasskeyRecord[], ...(typeof userId === 'string' ? { userId } : {}) };
+  }
+
+  /** Saves one change: only its own row in the database, or the whole file without one. */
+  private save(change: (db: ConversationDatabase) => void): void {
+    if (this.db) change(this.db);
+    else writeFileAtomic(this.file, `${JSON.stringify(this.data, null, 2)}\n`);
+  }
+
+  /**
+   * Saves a removal. The file from before the database goes too: another
+   * database importing it later would bring what was removed back.
+   */
+  private revoke(change: (db: ConversationDatabase) => void): void {
+    this.save(change);
+    if (this.db) fs.rmSync(this.file, { force: true });
   }
 
   // ---------------------------------------------------------------- the token
@@ -133,7 +167,7 @@ export class WebAuth {
     const hash = await scryptHash(token, salt);
     await this.secrets.set(TOKEN_KEY, `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt.toString('base64url')}$${hash.toString('base64url')}`);
     this.data = { devices: [], passkeys: [], userId: this.data.userId };
-    this.save();
+    this.revoke((db) => db.clearAuth());
     return token;
   }
 
@@ -171,7 +205,7 @@ export class WebAuth {
       expires: new Date(now.getTime() + SESSION_DAYS * 86_400_000).toISOString(),
     };
     this.data.devices.push(device);
-    this.save();
+    this.save((db) => db.putAuthRow('device', device.id, device));
     this.setCookie(res, secret, secure);
     return device;
   }
@@ -195,7 +229,7 @@ export class WebAuth {
     if (now - Date.parse(d.lastSeen) > 3_600_000) {
       d.lastSeen = new Date(now).toISOString();
       d.expires = new Date(now + SESSION_DAYS * 86_400_000).toISOString();
-      this.save();
+      this.save((db) => db.putAuthRow('device', d.id, d));
     }
     return d;
   }
@@ -204,7 +238,7 @@ export class WebAuth {
     const d = this.device(req);
     if (d) {
       this.data.devices = this.data.devices.filter((x) => x !== d);
-      this.save();
+      this.revoke((db) => db.deleteAuthRow('device', d.id));
     }
     this.setCookie(res, '', secure, 0);
   }
@@ -214,7 +248,7 @@ export class WebAuth {
   private userId(): Uint8Array {
     if (!this.data.userId) {
       this.data.userId = crypto.randomBytes(16).toString('base64url');
-      this.save();
+      this.save((db) => db.putAuthRow('user', 'id', this.data.userId));
     }
     return new Uint8Array(Buffer.from(this.data.userId, 'base64url'));
   }
@@ -307,7 +341,7 @@ export class WebAuth {
           created: new Date().toISOString(),
           device: d.id,
         });
-        this.save();
+        this.save((db) => db.putAuthRow('passkey', cred.id, this.data.passkeys.at(-1)));
         return { ok: true };
       }
       case 'passkey-options': {
@@ -345,19 +379,19 @@ export class WebAuth {
         // is shared by several devices, and each must stay signed in. Per-device
         // settings follow the session, not the passkey.
         const d = this.newSession(res, req, ctx.secure, key.name);
-        this.save();
+        this.save((db) => db.putAuthRow('passkey', key.id, key));
         return { ok: true, device: { id: d.id, name: d.name } };
       }
       case 'remove-passkey': {
         if (!this.device(req)) throw new AuthError(401, 'Sign in first.');
         this.data.passkeys = this.data.passkeys.filter((p) => p.id !== body['id']);
-        this.save();
+        this.revoke((db) => db.deleteAuthRow('passkey', String(body['id'])));
         return this.list(ctx.rpId);
       }
       case 'remove-device': {
         if (!this.device(req)) throw new AuthError(401, 'Sign in first.');
         this.data.devices = this.data.devices.filter((d) => d.id !== body['id']);
-        this.save();
+        this.revoke((db) => db.deleteAuthRow('device', String(body['id'])));
         return this.list(ctx.rpId);
       }
       default:

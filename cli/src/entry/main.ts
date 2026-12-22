@@ -485,7 +485,7 @@ async function serveWeb(
   if (process.env['SFAGENTS_WEB_NO_LOGIN'] === '1') {
     streams.stderr.write(`${style.yellow('warning:')} SFAGENTS_WEB_NO_LOGIN=1: the web interface has no login (for automated tests only).\n`);
   } else {
-    auth = new WebAuth();
+    auth = new WebAuth({ ...(conversation.database ? { database: conversation.database } : {}) });
     try {
       if (opts.newToken || !(await auth.hasToken())) {
         const replacing = opts.newToken && (await auth.hasToken());
