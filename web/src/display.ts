@@ -21,7 +21,7 @@ export interface DisplayAttachment {
 export type DisplayItem =
   | { kind: 'user'; id: string; seq: number; time: string; text: string; attachments: DisplayAttachment[]; /** In a thread: the agent that wrote it. */ agent?: string; /** An inline reply: the first message of its reply thread. */ replyTo?: string; /** Sent from this GenUI view (an artifact id). */ view?: string; /** Reply works on it: false where the server refuses a reply. */ replyable?: boolean }
   | { kind: 'assistant'; id: string; seq: number; time: string; text: string; agent: string; /** The answer to an inline reply: the first message of its reply thread. */ replyTo?: string; /** Reply works on it: false where the server refuses a reply. */ replyable?: boolean }
-  | { kind: 'activity'; id: string; seq: number; time: string; text: string; status?: string; /** A message to another agent: the thread it went to. */ thread?: string; agent?: string; /** The artifact a call created or updated. */ artifact?: string; /** The run that made the call, and when it started and ended (the status line). */ run?: string; runStart?: string; runEnd?: string; /** The model's plain text, a note among the run's steps. */ note?: boolean }
+  | { kind: 'activity'; id: string; seq: number; time: string; text: string; status?: string; /** A message to another agent: the thread it went to. */ thread?: string; agent?: string; /** The artifact a call created or updated. */ artifact?: string; /** The run that made the call, and when it started and ended (the status line). */ run?: string; runStart?: string; runEnd?: string; /** The model's plain text, or a message from SF Agents: a note among the run's steps that opens to its full text. */ note?: boolean; full?: string }
   | { kind: 'notice'; id: string; seq: number; time: string; text: string; /** The run stopped at a usage limit (the auto-resume checkbox goes by it). */ limit?: boolean }
   /** A temporary mode started or ended (a divider); messages written in between carry `mode` (its id) and `modeKind`. */
   | { kind: 'mode'; id: string; seq: number; time: string; op: 'start' | 'end'; modeId: string; modeKind: string; resolution?: string }
@@ -336,7 +336,13 @@ export function displayItems(
       if (m.role === 'user' && m.event === 'agent') {
         // Another agent's message that reached the agent while it worked.
         const { from, system, text } = eventSender(m.content, m.agent);
-        items.push({ kind: 'activity', id: m.id, seq: m.seq, time: m.time, text: `${from}: ${clip(text, 80)}`, status: 'ok', ...(system ? {} : { agent: from, ...agentThread(m.content, from, m.run, state) }) });
+        // From SF Agents (an approval's result, a wait or schedule firing, a job's exit): a note among the steps of
+        // the run it started or joined, at its top when it started it, opening to the whole text. From another agent:
+        // a link to their thread, or a note when there is none.
+        const thread = system ? {} : agentThread(m.content, from, m.run, state);
+        const run = state.runs.get(m.run);
+        const note = !thread.thread ? { note: true, full: text, ...(run?.start ? { run: m.run, runStart: run.start.time, runEnd: run.end?.time } : {}) } : {};
+        items.push({ kind: 'activity', id: m.id, seq: m.seq, time: m.time, text: `${from}: ${clip(text, 80)}`, status: 'ok', ...(system ? {} : { agent: from }), ...thread, ...note });
       } else if (m.role === 'user' && m.event) {
         // A note SF Agents wrote for the person (a reaction): the badge shows it.
       } else if (m.role === 'user' && m.run === options.hideRun && liveRunUser) {
@@ -352,7 +358,7 @@ export function displayItems(
           // model's plain text, written without sfa-msg: it is for SF Agents, so it shows only among the run's
           // steps in the status sheet, never as a bubble.
           if (options.thread && !spoke.has(m.run)) items.push({ kind: 'assistant', id: m.id, seq: m.seq, time: m.time, text: m.content, agent: m.agent, ...(replyTo ? { replyTo } : {}), replyable: chatMessage(state, m.id) !== undefined });
-          else if (!options.thread) items.push({ kind: 'activity', id: `${m.id}:text`, seq: m.seq, time: m.time, run: m.run, runStart: state.runs.get(m.run)?.start?.time, runEnd: state.runs.get(m.run)?.end?.time, text: m.content, status: 'ok', note: true });
+          else if (!options.thread) items.push({ kind: 'activity', id: `${m.id}:text`, seq: m.seq, time: m.time, run: m.run, runStart: state.runs.get(m.run)?.start?.time, runEnd: state.runs.get(m.run)?.end?.time, text: m.content, status: 'ok', note: true, full: m.content });
         }
         for (const c of m.toolCalls ?? []) {
           const effect = chatEffectOf(c.name, c.arguments);
@@ -394,7 +400,7 @@ export function displayItems(
         }
       } else if (state.runs.get(record.run)?.requested.get(record.callId ?? '')?.name !== 'message') {
         // To another agent, from the shell: a step that opens their thread (a message tool call is that step itself).
-        items.push({ kind: 'activity', id: record.id, seq: record.seq, time: record.time, text: `To ${record.to}: ${clip(record.text ?? '', 80)}`, status: 'ok', agent: record.to, ...(record.thread ? { thread: record.thread } : {}) });
+        items.push({ kind: 'activity', id: record.id, seq: record.seq, time: record.time, text: `To ${record.to}: ${clip(record.text ?? '', 80)}`, status: 'ok', agent: record.to, ...(record.thread ? { thread: record.thread } : { note: true, full: record.text ?? '' }) });
       }
     } else if (record.kind === 'mode') {
       items.push({ kind: 'mode', id: `x${record.seq}`, seq: record.seq, time: record.time, op: record.op, modeId: record.id, modeKind: state.modes.get(record.id)?.mode ?? 'aside', ...(state.modes.get(record.id)?.resolution ? { resolution: state.modes.get(record.id)!.resolution as string } : {}) });

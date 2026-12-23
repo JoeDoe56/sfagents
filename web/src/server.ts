@@ -268,6 +268,9 @@ interface LiveSegment {
   hidden?: boolean;
   /** Text the model wrote outside message: not shown while the run works. */
   plain?: boolean;
+  /** A note among the steps (a message from SF Agents): opens to its full text. */
+  note?: boolean;
+  full?: string;
   /** Text of a message to the person: its id in the history (its sent record), so menus and reactions work while the run goes on. */
   msgId?: string;
   /** Questions for the person (a card); answered once they write. */
@@ -3652,6 +3655,12 @@ export class WebServer {
         if (!record.event) {
           this.broadcastUser(chat, live.id, record, from?.id, live);
           this.markRead(chat, record.id);
+        } else if (record.event === 'agent') {
+          const step = this.eventStep(record);
+          if (step) {
+            live.segments.push(step);
+            this.broadcastFor(chat, 'activity', { run: live.id, segment: step });
+          }
         }
       },
       note: () => [this.takeSwitchNote(), this.receiptNote(chat)].filter(Boolean).join('\n') || undefined,
@@ -3661,6 +3670,9 @@ export class WebServer {
     const first = it.next();
     chat.conversation.database?.dequeue(p.id);
     const stored = [...chat.conversation.state.messages].reverse().find((m) => m.role === 'user');
+    // A message from SF Agents that starts the run (an approval's result, a wait or schedule, a job's exit) is its first step.
+    const opening = stored?.event === 'agent' ? this.eventStep(stored) : undefined;
+    if (opening) live.segments.push(opening);
     if (stored && !stored.event) {
       live.userId = stored.id;
       const root = p.replyTo ? replyRoots(chat.conversation.state).messages.get(stored.id) : undefined;
@@ -3668,6 +3680,7 @@ export class WebServer {
       this.broadcastUser(chat, id, stored, p.id);
     } else live.read = true;
     this.broadcastFor(chat, 'run_start', { run: id, ...(live.replyTo ? { replyTo: live.replyTo } : {}) });
+    if (opening) this.broadcastFor(chat, 'activity', { run: id, segment: opening });
     chat.runPromise = (async () => {
       let result: AgentRunResult | undefined;
       let failure: unknown;
@@ -3713,6 +3726,13 @@ export class WebServer {
       }
     })();
     return id;
+  }
+
+  /** A message from SF Agents as a step of the run it reached; a message from another agent is shown by its thread. */
+  private eventStep(record: MessageRecord): LiveSegment | undefined {
+    const { from, system, text } = eventSender(record.content, record.agent);
+    if (!system) return undefined;
+    return { kind: 'activity', id: record.id, text: `${from}: ${text.length > 80 ? `${text.slice(0, 79)}…` : text}`, status: 'ok', note: true, full: text };
   }
 
   private broadcastUser(chat: AgentChat, run: string, stored: MessageRecord, pendingId?: string, live?: LiveRun): void {

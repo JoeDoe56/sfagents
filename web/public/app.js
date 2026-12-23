@@ -366,13 +366,34 @@ function openRunStatus(segments, from, run) {
         // After the run ends, its last steps stay.
         if (state.live && state.live.id === run) shown = statusSegments(state.live.segments);
         // The model's plain text is a note among the steps, with nothing more to open.
-        steps.replaceChildren(...shown.map((seg) => stepLine(seg, seg.id && !seg.hidden && !seg.note && seg.kind !== 'text' ? (line) => openStep(seg.id, line) : null)));
+        // Every line opens: a step to its command and output, a note (plain text, a message from SF Agents) to its text.
+        steps.replaceChildren(...shown.map((seg) => stepLine(seg, seg.note || seg.kind === 'text' ? (line) => openNote(seg.full ?? seg.text, line) : seg.id && !seg.hidden ? (line) => openStep(seg.id, line) : null)));
       };
       drawSteps();
       stepsChanged = () => {
         drawSteps();
         ctx.refresh();
       };
+      ctx.refresh();
+    },
+  });
+}
+
+/** A note among a run's steps (the model's plain text, a message from SF Agents), in full. */
+function openNote(text, from) {
+  openSheet({
+    title: 'Note',
+    from,
+    className: 'step-sheet',
+    detents: ['medium', 'large'],
+    build: (ctx) => {
+      const body = document.createElement('div');
+      body.className = 'step-detail';
+      const pre = document.createElement('pre');
+      pre.className = 'step-note-text';
+      pre.textContent = text;
+      body.append(pre);
+      ctx.body.append(body);
       ctx.refresh();
     },
   });
@@ -681,7 +702,7 @@ function pushActivity(push, key, it) {
   if (it.questions) push({ key: `${key}:q`, type: 'questions', questions: it.questions, answered: it.answered });
   if (it.hidden) return; // a step that shows as something else (a message to the person)
   if (it.thread) push({ key, type: 'threadlink', text: it.text, status: it.status, thread: it.thread, agent: it.agent });
-  else push({ key, type: 'activity', text: it.text, status: it.status, call: it.id });
+  else push({ key, type: 'activity', text: it.text, status: it.status, ...(it.note ? { note: it.full ?? it.text } : { call: it.id }) });
   if (it.artifact && it.status !== 'error' && it.status !== 'denied') {
     const a = state.artifacts.find((x) => x.id === it.artifact);
     if (a) push({ key: `${key}:art`, type: 'artifact', artifact: a });
@@ -820,10 +841,14 @@ function buildEntry(e) {
     }
     case 'activity':
       // A step opens a window with the whole command and what it gave back.
-      el = document.createElement(e.call ? 'button' : 'div');
-      el.className = `activity ${e.status || ''}${e.call ? ' step' : ''}`;
+      el = document.createElement(e.call || e.note ? 'button' : 'div');
+      el.className = `activity ${e.status || ''}${e.call || e.note ? ' step' : ''}`;
       el.textContent = e.text;
-      if (e.call) {
+      if (e.note) {
+        el.type = 'button';
+        const note = e.note;
+        el.addEventListener('click', () => openNote(note, el));
+      } else if (e.call) {
         el.type = 'button';
         el.setAttribute('aria-label', `${e.text}. Show the whole command and its output`);
         const call = e.call;
