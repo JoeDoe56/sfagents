@@ -1,8 +1,10 @@
 /**
  * Anthropic through a Claude plan: the Claude Agent SDK and its bundled
- * native executable, authorized with a long-lived token from
- * `claude setup-token` (kept in the OS keyring and passed to the SDK process
- * only in its environment).
+ * native executable, authorized with a full Claude Code sign-in
+ * (`claude auth login`, kept in the OS keyring and written for Claude Code
+ * only while it runs: see claude-credentials.ts). Providers signed in before
+ * that use a long-lived token from `claude setup-token`, passed to the SDK
+ * process in its environment; that token cannot read the plan usage.
  *
  * Adapted from the project owner's LLM-Proxy (claude-backend.mjs): each
  * request is stateless and carries the whole conversation (laid out so the
@@ -31,6 +33,7 @@ import {
 } from './types.js';
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 import { ensureDir } from '../settings/home.js';
+import { acquireClaudeCredentials, CLAUDE_CREDENTIALS_FILE, isClaudeCredentials, type ClaudeCredentialStore } from './claude-credentials.js';
 import { toEpochMs, toPercent, type PlanUsage, type PlanUsageStore, type UsageWindow } from './usage.js';
 
 const require = createRequire(import.meta.url);
@@ -95,15 +98,18 @@ interface Pty {
 }
 
 /**
- * `claude setup-token` in a pseudo-terminal. Claude opens its sign-in page in
- * this computer's browser by itself, and the page returns to a listener
- * Claude runs here; Claude then prints the long-lived token, which `done`
- * captures (it is never shown). Signing in from another device is not
- * supported: that page ends with a code instead.
+ * `claude auth login` in a pseudo-terminal, with a throwaway config folder.
+ * Claude opens its sign-in page in this computer's browser by itself, and the
+ * page returns to a listener Claude runs here; Claude then writes its
+ * credentials file into the folder. `done` resolves with that file's
+ * contents (kept in the keyring from then on) and the folder is deleted.
+ * Signing in from another device is not supported: that page ends with a
+ * code instead.
  */
 export class ClaudeSignIn {
   /** The sign-in address Claude printed (for display only: it ends with a code to paste, which SF Agents does not take). */
   readonly url: string;
+  /** The credentials file Claude wrote (JSON text). */
   readonly done: Promise<string>;
   private screen: ClaudeScreen | null;
   private exitedAt = 0;
@@ -116,14 +122,14 @@ export class ClaudeSignIn {
     this.screen = new ClaudeScreen();
     this.screen.write(output);
     this.done = new Promise<string>((resolve, reject) => {
-      const finish = (error: Error | null, token?: string) => {
+      const finish = (error: Error | null, credentials?: string) => {
         if (this.finished) return;
         this.finished = true;
         clearTimeout(timer);
         clearInterval(poll);
-        // Settle first: cleaning up must never lose a token that arrived.
+        // Settle first: cleaning up must never lose a sign-in that arrived.
         if (error) reject(error);
-        else resolve(token!);
+        else resolve(credentials!);
         this.cleanUp();
       };
       const timer = setTimeout(() => finish(new ProviderError('Sign-in timed out after 10 minutes. Start again.', 408)), timeoutMs);
@@ -133,15 +139,18 @@ export class ClaudeSignIn {
         if (checking || !this.screen) return;
         checking = true;
         const exitedAt = this.exitedAt;
+        const credentials = readCredentialsFile(this.dir);
+        if (credentials) {
+          finish(null, credentials);
+          checking = false;
+          return;
+        }
         void this.screen
           .text()
           .then((text) => {
-            const token = findSetupToken(text, exitedAt > 0);
-            if (token) finish(null, token);
-            else if (/OAuth error|invalid_grant|code (?:has )?expired|Login failed/i.test(text)) finish(new ProviderError(`Claude did not complete the sign-in. Start again.${lastWords(text)}`, 400));
-            // A terminal can deliver its last output after the exit (Windows
-            // ConPTY does): give it a moment before giving up.
-            else if (exitedAt && Date.now() - exitedAt > EXIT_GRACE_MS) finish(new ProviderError(`Claude sign-in ended without a token.${lastWords(text)}`, 400));
+            if (/OAuth error|invalid_grant|code (?:has )?expired|Login failed/i.test(text)) finish(new ProviderError(`Claude did not complete the sign-in. Start again.${lastWords(text)}`, 400));
+            // Claude may write the file just before it exits: give it a moment before giving up.
+            else if (exitedAt && Date.now() - exitedAt > EXIT_GRACE_MS) finish(new ProviderError(`Claude sign-in ended without signing in.${lastWords(text)}`, 400));
           })
           .catch(() => {})
           .finally(() => {
@@ -161,7 +170,7 @@ export class ClaudeSignIn {
 
   private abort: (e: Error) => void = () => {};
 
-  static async start(options: { executable?: string; timeoutMs?: number; signInTimeoutMs?: number } = {}): Promise<ClaudeSignIn> {
+  static async start(options: { executable?: string; executableArgs?: string[]; timeoutMs?: number; signInTimeoutMs?: number } = {}): Promise<ClaudeSignIn> {
     let pty: typeof import('node-pty');
     try {
       pty = await import('node-pty');
@@ -169,9 +178,10 @@ export class ClaudeSignIn {
       throw new ProviderError(`Claude sign-in needs the terminal module (node-pty), which did not load: ${getErrorMessage(error)}`, 503);
     }
     const executable = options.executable ?? claudeExecutable();
-    // A throwaway profile: setup-token prints the token and must not keep one.
+    // A throwaway profile: Claude writes the sign-in there, SF Agents moves it to the keyring and deletes the folder.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sfagents-claude-signin-'));
-    const child = pty.spawn(executable, ['setup-token'], { name: 'xterm-256color', cols: SIGN_IN_COLS, rows: SIGN_IN_ROWS, cwd: dir, env: claudeEnv(dir) as Record<string, string> });
+    const args = [...(options.executableArgs ?? []), 'auth', 'login', '--claudeai'];
+    const child = pty.spawn(executable, args, { name: 'xterm-256color', cols: SIGN_IN_COLS, rows: SIGN_IN_ROWS, cwd: dir, env: claudeEnv(dir) as Record<string, string> });
     let output = '';
     const sub = child.onData((d) => {
       output = (output + d).slice(-65536);
@@ -230,7 +240,7 @@ export class ClaudeSignIn {
 }
 
 const EXIT_GRACE_MS = 1500;
-const TOKEN = /sk-ant-oat\d*-[A-Za-z0-9_-]{20,}/;
+const TOKEN = /sk-ant-o[a-z]t\d*-[A-Za-z0-9_-]{20,}/;
 
 /**
  * Claude's screen as a terminal would show it. Claude Code draws with cursor
@@ -268,22 +278,14 @@ class ClaudeScreen {
   }
 }
 
-/**
- * The setup token on Claude's screen. While Claude runs, a token counts only
- * once the screen shows more after it (the line below it), so a token still
- * arriving in pieces is never taken short; after Claude exits, any token.
- */
-export function findSetupToken(screen: string, exited: boolean): string | null {
-  const rows = screen.split('\n');
-  for (let i = 0; i < rows.length; i++) {
-    const m = TOKEN.exec(rows[i]!);
-    if (!m) continue;
-    const after = rows[i]!.slice(m.index + m[0].length);
-    // Something else glued to the token on its row: not a token we trust.
-    if (after && !/^\s/.test(after)) continue;
-    if (exited || after.trim() || rows.slice(i + 1).some((r) => r.trim())) return m[0];
+/** The credentials file Claude wrote into a sign-in folder, once it holds a sign-in. */
+function readCredentialsFile(dir: string): string | null {
+  try {
+    const text = fs.readFileSync(path.join(dir, CLAUDE_CREDENTIALS_FILE), 'utf8');
+    return isClaudeCredentials(text) ? text : null;
+  } catch {
+    return null;
   }
-  return null;
 }
 
 /** The end of what Claude showed, for an error (any token hidden). */
@@ -302,7 +304,8 @@ export function findAuthUrl(raw: string): string | null {
   for (const m of raw.matchAll(/https:\/\/[^\s\x07\x1b"']+/g)) {
     try {
       const u = new URL(m[0]);
-      if (AUTH_ORIGINS.includes(u.origin) && u.searchParams.has('state') && !u.username) return u.href;
+      // `claude auth login` prints a short form (/oauth/authorize?<id>) without the usual parameters.
+      if (AUTH_ORIGINS.includes(u.origin) && (u.searchParams.has('state') || /\/oauth\/authorize$/.test(u.pathname)) && u.search.length > 8 && !u.username) return u.href;
     } catch {
       // incomplete
     }
@@ -430,17 +433,30 @@ function imageBlock(url: string): Record<string, unknown> {
 const LIMIT_TEXT = /usage limit|rate limit|limit reached|overloaded|out of extra usage|weekly limit|5-hour limit|session limit|opus limit|hit your (?:\w+ )?limit/i;
 const AUTH_TEXT = /invalid api key|oauth token|authenticat|unauthorized|not logged in|please run \/login|401/i;
 
+/** How a provider signs in: a `setup-token` token (older providers), or the keyring's full sign-in. */
+export type ClaudeAuth = string | { credentials: ClaudeCredentialStore };
+
 export class ClaudeSubscriptionProvider implements ModelProvider {
   private readonly configDir: string;
 
   constructor(
     readonly id: string,
-    private readonly token: () => Promise<string>,
+    private readonly token: () => Promise<ClaudeAuth>,
     stateDir: string,
     private readonly options: { executable?: string; timeoutMs?: number; sdk?: unknown; usage?: PlanUsageStore; usageKey?: string } = {},
   ) {
-    // The SDK keeps settings and caches here; never a credential (the token comes in the environment).
+    // The SDK keeps settings and caches here; the full sign-in's file only while Claude Code runs.
     this.configDir = ensureDir(stateDir);
+  }
+
+  /** The SDK process's environment, with the sign-in made available until `release`. */
+  private async authorize(): Promise<{ env: NodeJS.ProcessEnv; release: () => Promise<void> }> {
+    const auth = await this.token();
+    if (typeof auth === 'string') return { env: claudeEnv(this.configDir, auth), release: async () => {} };
+    const release = await acquireClaudeCredentials(this.configDir, auth.credentials).catch((error: unknown) => {
+      throw new ProviderError(getErrorMessage(error), 401);
+    });
+    return { env: claudeEnv(this.configDir), release };
   }
 
   /** The query of the request in progress, if any: plan usage is read from it. */
@@ -464,7 +480,7 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
     } catch (error) {
       throw new ProviderError(`Claude support is not installed (${getErrorMessage(error)}). Reinstall SF Agents' dependencies.`, 503);
     }
-    const token = await this.token();
+    const auth = await this.authorize();
     const controller = new AbortController();
     let release: () => void = () => {};
     const idle = new Promise<void>((r) => (release = r));
@@ -478,7 +494,7 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
         prompt: prompt(),
         options: {
           cwd: this.configDir,
-          env: claudeEnv(this.configDir, token),
+          env: auth.env,
           pathToClaudeCodeExecutable: this.options.executable ?? claudeExecutable(),
           abortController: controller,
           settingSources: [],
@@ -500,6 +516,7 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
         // already closed
       }
       controller.abort();
+      await auth.release();
     }
   }
 
@@ -514,7 +531,7 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
     } catch (error) {
       throw new ProviderError(`Claude support is not installed (${getErrorMessage(error)}). Reinstall SF Agents' dependencies.`, 503);
     }
-    const token = await this.token();
+    const auth = await this.authorize();
     const controller = new AbortController();
     let release: () => void = () => {};
     const idle = new Promise<void>((r) => (release = r));
@@ -528,7 +545,7 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
         prompt: prompt(),
         options: {
           cwd: this.configDir,
-          env: claudeEnv(this.configDir, token),
+          env: auth.env,
           pathToClaudeCodeExecutable: this.options.executable ?? claudeExecutable(),
           abortController: controller,
           settingSources: [],
@@ -554,6 +571,7 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
         // already closed
       }
       controller.abort();
+      await auth.release();
     }
   }
 
@@ -577,7 +595,8 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
     } catch (error) {
       throw new ProviderError(`Claude support is not installed (${getErrorMessage(error)}). Reinstall SF Agents' dependencies.`, 503);
     }
-    const token = await this.token();
+    // Checked before the request starts (a missing sign-in fails here); held only inside the try below.
+    await this.token();
     const controller = new AbortController();
     const abort = () => controller.abort(request.signal.reason);
     if (request.signal.aborted) abort();
@@ -619,7 +638,6 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
       model: prepared.model,
       systemPrompt: prepared.systemPrompt,
       cwd: this.configDir,
-      env: claudeEnv(this.configDir, token),
       pathToClaudeCodeExecutable: this.options.executable ?? claudeExecutable(),
       abortController: controller,
       settingSources: [],
@@ -652,8 +670,10 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
     const seenCalls = new Set<string>();
     const started = Date.now();
     yield { type: 'log', text: `Claude request: model ${prepared.model}, ${blocks.length} content blocks, ${prepared.tools.length} tools, system prompt ${prepared.systemPrompt.length} chars, transcript ${prepared.prompt.length} chars${prepared.effort ? `, effort ${prepared.effort}` : ''}` };
+    let auth: { env: NodeJS.ProcessEnv; release: () => Promise<void> } | undefined;
     try {
-      query = sdk.query({ prompt: prompt(), options: sdkOptions });
+      auth = await this.authorize();
+      query = sdk.query({ prompt: prompt(), options: { ...sdkOptions, env: auth.env } });
       this.activeQuery = query;
       // Fresh plan numbers with every request, without waiting for them.
       void readClaudeUsage(query)
@@ -734,6 +754,7 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
       } catch {
         // already closed
       }
+      await auth?.release();
     }
     if (request.signal.aborted) throw request.signal.reason;
     if (!meter.seen && result) meter.fromResult(result);

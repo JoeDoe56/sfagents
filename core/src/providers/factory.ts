@@ -17,6 +17,7 @@ import { ProviderError, type ModelProvider, type ModelRequest, type ModelStreamE
 import type { AnthropicSecret, CustomSecret, OpenAISecret, OpenRouterSecret, ProviderKind, ProviderRecord, ProviderRegistry } from './registry.js';
 import { CodexProvider, isAccountLimitStatus } from './codex.js';
 import { ClaudeSubscriptionProvider } from './claude-subscription.js';
+import { recoverClaudeCredentials } from './claude-credentials.js';
 import type { PlanUsage, PlanUsageStore } from './usage.js';
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 
@@ -267,7 +268,27 @@ export function createDefaultProviderFactory(envOrOptions: NodeJS.ProcessEnv | F
       }
       case 'anthropic': {
         const secret = lazySecret<AnthropicSecret>(record);
-        provider = new ClaudeSubscriptionProvider(record.name, async () => (await secret()).token, options.registry!.stateDir(record), { usage: options.usage, usageKey: record.id });
+        const registry = options.registry!;
+        // The full sign-in lives in the keyring; Claude Code gets it as a file only while it runs.
+        const credentials = {
+          get: async () => {
+            const s = await registry.secret<AnthropicSecret>(record.id);
+            return s && 'credentials' in s ? s.credentials : null;
+          },
+          set: (text: string) => registry.setSecret(record.id, { credentials: text }),
+        };
+        const stateDir = registry.stateDir(record);
+        // A file a crashed run left behind goes back to the keyring now.
+        void recoverClaudeCredentials(stateDir, credentials).catch(() => undefined);
+        provider = new ClaudeSubscriptionProvider(
+          record.name,
+          async () => {
+            const s = await secret();
+            return 'credentials' in s ? { credentials } : s.token;
+          },
+          stateDir,
+          { usage: options.usage, usageKey: record.id },
+        );
         break;
       }
     }

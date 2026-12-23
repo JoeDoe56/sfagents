@@ -217,10 +217,23 @@ describe('provider sign-in', () => {
     assert.ok(events.some(([e, d]) => e === 'signin' && d.state === 'done' && d.provider.name === 'OpenAI 1'));
 
     const claude = (await api.handle('POST', ['providers', 'signin'], { kind: 'anthropic', name: 'Claude 1' })) as any;
-    finishers['anthropic']!.resolve('sk-ant-oat01-token');
+    const credentials = JSON.stringify({ claudeAiOauth: { accessToken: 'a', refreshToken: 'r', expiresAt: 1, subscriptionType: 'max' } });
+    finishers['anthropic']!.resolve(credentials);
     await new Promise((r) => setTimeout(r, 20));
-    assert.deepEqual(await registry.secret(registry.find('Claude 1')!.id), { token: 'sk-ant-oat01-token' });
+    const claudeRecord = registry.find('Claude 1')!;
+    assert.deepEqual(await registry.secret(claudeRecord.id), { credentials });
+    assert.equal(claudeRecord.account, 'Claude max');
     void claude;
+
+    // Signing in again under the same name replaces the sign-in of that provider (an older setup-token one, say).
+    await registry.setSecret(claudeRecord.id, { token: 'sk-ant-oat01-old' });
+    await api.handle('POST', ['providers', 'signin'], { kind: 'anthropic', name: 'Claude 1' });
+    const renewed = JSON.stringify({ claudeAiOauth: { accessToken: 'b', refreshToken: 'r2', expiresAt: 2 } });
+    finishers['anthropic']!.resolve(renewed);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(registry.list().filter((r) => r.kind === 'anthropic').length, 1);
+    assert.deepEqual(await registry.secret(claudeRecord.id), { credentials: renewed });
+    await assert.rejects(() => api.handle('POST', ['providers', 'signin'], { kind: 'anthropic', name: 'OpenAI 1' }), /already exists/);
 
     // A failed sign-in leaves no provider and no Codex folder.
     const failed = (await api.handle('POST', ['providers', 'signin'], { kind: 'openai', name: 'OpenAI 2' })) as any;

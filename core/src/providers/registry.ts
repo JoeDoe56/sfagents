@@ -59,9 +59,13 @@ export interface CustomSecret {
 export interface OpenAISecret {
   codex: true;
 }
-export interface AnthropicSecret {
-  token: string;
-}
+/**
+ * A Claude sign-in: Claude Code's credentials file (JSON text, from
+ * `claude auth login`), which Claude Code refreshes. Providers signed in
+ * before that keep a `claude setup-token` token instead, which cannot read
+ * the plan usage.
+ */
+export type AnthropicSecret = { credentials: string } | { token: string };
 export type ProviderSecret = OpenRouterSecret | CustomSecret | OpenAISecret | AnthropicSecret;
 
 export class ProviderRegistryError extends Error {

@@ -142,7 +142,7 @@ export function containerToHostPath(containerPath: string, mounts: readonly Root
 }
 
 /** Names of files that usually hold secrets. */
-const SECRET_NAME = /^(\.env(\..+)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.dockercfg|credentials(\.json)?|secrets?\.(json|ya?ml|toml)|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|pfx|p12|keystore|jks|kdbx))$/i;
+const SECRET_NAME = /^(\.env(\..+)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.dockercfg|\.?credentials(\.json)?|secrets?\.(json|ya?ml|toml)|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|pfx|p12|keystore|jks|kdbx))$/i;
 const NOT_SECRET = /^\.env\.(example|sample|template|defaults?)$|\.pub$/i;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'target', 'dist', 'build', '.venv', 'venv', '__pycache__', '.next', '.cache', '.gradle', 'bin', 'obj']);
 

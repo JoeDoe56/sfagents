@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto';
 import {
   AppSettings,
   ClaudeSignIn,
+  claudeCredentialsPlan,
   CodexSignIn,
   PROVIDER_KIND_LABELS,
   PROVIDER_KINDS,
@@ -98,7 +99,9 @@ export async function providersCommand(
         }
         await registry.secrets.check();
         const name = flags['name'] || (await prompt(`Name [${registry.suggestName(kind)}]: `, streams)) || registry.suggestName(kind);
-        if (registry.find(name)) throw new Error(`A provider named "${name}" already exists.`);
+        const taken = registry.find(name);
+        // A Claude provider's own name signs it in again (see below).
+        if (taken && !(kind === 'anthropic' && taken.kind === 'anthropic')) throw new Error(`A provider named "${name}" already exists.`);
         if (kind === 'openrouter' || kind === 'custom') {
           let baseUrl: string | undefined;
           if (kind === 'custom') {
@@ -136,8 +139,18 @@ export async function providersCommand(
         }
         const signIn = await ClaudeSignIn.start();
         streams.stderr.write(`A Claude sign-in page opened in your browser. Sign in there and close the tab; this finishes by itself. (It must be this computer's browser.)\n`);
-        const token = await signIn.done;
-        const record = await registry.add({ name, kind, account: 'Claude plan', secret: { token } });
+        const credentials = await signIn.done;
+        const plan = claudeCredentialsPlan(credentials);
+        const account = plan ? `Claude ${plan}` : 'Claude plan';
+        const existing = registry.find(name);
+        if (existing?.kind === 'anthropic') {
+          // Signing in again under the provider's own name: agent files keep using it.
+          await registry.setSecret(existing.id, { credentials });
+          registry.update(existing.id, { account });
+          streams.stdout.write(`${style.green('✓')} Signed in again to "${existing.name}".\n`);
+          return OK;
+        }
+        const record = await registry.add({ name, kind, account, secret: { credentials } });
         streams.stdout.write(`${style.green('✓')} Signed in. Added "${record.name}".\n`);
         return OK;
       }
