@@ -34,7 +34,7 @@ import {
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 import { ensureDir } from '../settings/home.js';
 import { acquireClaudeCredentials, CLAUDE_CREDENTIALS_FILE, isClaudeCredentials, type ClaudeCredentialStore } from './claude-credentials.js';
-import { toEpochMs, toPercent, type PlanUsage, type PlanUsageStore, type UsageWindow } from './usage.js';
+import { toPercent, type PlanUsage, type PlanUsageStore, type UsageWindow } from './usage.js';
 
 const require = createRequire(import.meta.url);
 const { Terminal } = xtermHeadless;
@@ -71,7 +71,9 @@ export function claudeExecutable(): string {
 
 /** The SDK process's environment: no inherited Anthropic keys or other billing, our token only. */
 export function claudeEnv(configDir: string, token?: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CONFIG_DIR: configDir, DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' };
+  // No telemetry, error reports or updates; not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, which also stops
+  // Claude Code from reading the plan usage (its usage call then answers without rate limits).
+  const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CONFIG_DIR: configDir, DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', DISABLE_BUG_COMMAND: '1', CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' };
   for (const key of Object.keys(env)) {
     if (
       key.startsWith('ANTHROPIC_') ||
@@ -80,7 +82,7 @@ export function claudeEnv(configDir: string, token?: string): NodeJS.ProcessEnv 
       key.startsWith('DISABLE_PROMPT_CACHING') ||
       // Our own cache marker lasts 1h, and a 5m marker may not come before it.
       key === 'FORCE_PROMPT_CACHING_5M' ||
-      ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ACCESS_TOKEN', 'OPENROUTER_API_KEY'].includes(key)
+      ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_OAUTH_REFRESH_TOKEN', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ACCESS_TOKEN', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'OPENROUTER_API_KEY'].includes(key)
     )
       delete env[key];
   }
@@ -450,9 +452,9 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
   }
 
   /** The SDK process's environment, with the sign-in made available until `release`. */
-  private async authorize(): Promise<{ env: NodeJS.ProcessEnv; release: () => Promise<void> }> {
+  private async authorize(): Promise<{ env: NodeJS.ProcessEnv; release: () => Promise<void>; token?: string }> {
     const auth = await this.token();
-    if (typeof auth === 'string') return { env: claudeEnv(this.configDir, auth), release: async () => {} };
+    if (typeof auth === 'string') return { env: claudeEnv(this.configDir, auth), release: async () => {}, token: auth };
     const release = await acquireClaudeCredentials(this.configDir, auth.credentials).catch((error: unknown) => {
       throw new ProviderError(getErrorMessage(error), 401);
     });
@@ -504,7 +506,7 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
         },
       });
       const u = await withTimeout(readClaudeUsage(query), 20_000);
-      if (!u) return this.options.usage?.get(key);
+      if (!u) throw new Error(typeof auth.token === 'string' ? 'this provider was signed in with an older sign-in that cannot read usage. Use Sign In Again on it in Settings → Providers.' : 'Claude did not report the plan usage.');
       return this.options.usage ? this.options.usage.update(key, u) : { ...u, updated: Date.now() };
     } catch (error) {
       throw new ProviderError(`Claude usage could not be read: ${getErrorMessage(error)}`, 502, true);
@@ -726,8 +728,7 @@ export class ClaudeSubscriptionProvider implements ModelProvider {
             yield { type: 'reasoning', text: delta.thinking };
           }
         } else if (message.type === 'rate_limit_event') {
-          const u = claudePlanUsage(message.rate_limit_info);
-          if (u && this.options.usage) this.options.usage.update(this.options.usageKey ?? this.id, u);
+          // Logged only: the usage bar reads the plan usage directly (readPlanUsage).
           yield { type: 'log', text: `Claude rate limit event: ${JSON.stringify(message.rate_limit_info ?? {})}` };
         } else if (message.type === 'assistant') {
           for (const block of message.message?.content ?? []) {
@@ -896,33 +897,6 @@ export function claudeUsageResponse(resp: any): Partial<PlanUsage> | null {
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout;
   return Promise.race([p, new Promise<T>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer in ${ms / 1000} s`)), ms)))]).finally(() => clearTimeout(timer));
-}
-
-function claudeWindow(utilization: unknown, resetsAt: unknown): UsageWindow | undefined {
-  if (typeof utilization !== 'number' || !Number.isFinite(utilization)) return undefined;
-  // Claude reports a fraction (0.42); the /usage data uses percentages.
-  return { usedPercent: toPercent(utilization, utilization <= 1), resetsAt: toEpochMs(typeof resetsAt === 'string' ? Date.parse(resetsAt) : (resetsAt as number)) };
-}
-
-/** The SDK's rate-limit event to plan usage: the overall 5-hour and weekly windows (not the per-model ones). */
-export function claudePlanUsage(info: any): Partial<PlanUsage> | null {
-  if (!info || typeof info !== 'object') return null;
-  const out: Partial<PlanUsage> = {};
-  const windows = info.unifiedWindows;
-  if (windows && typeof windows === 'object') {
-    out.fiveHour = claudeWindow(windows.five_hour?.utilization, windows.five_hour?.resets_at);
-    out.weekly = claudeWindow(windows.seven_day?.utilization, windows.seven_day?.resets_at);
-  }
-  if (info.rateLimitType === 'five_hour') out.fiveHour ??= claudeWindow(info.utilization, info.resetsAt);
-  if (info.rateLimitType === 'seven_day') out.weekly ??= claudeWindow(info.utilization, info.resetsAt);
-  const limited = info.status === 'rejected';
-  // A rejection names the window that ran out, even without a figure.
-  if (limited && info.rateLimitType === 'five_hour') out.fiveHour ??= { usedPercent: 100, resetsAt: toEpochMs(info.resetsAt) };
-  if (limited && info.rateLimitType === 'seven_day') out.weekly ??= { usedPercent: 100, resetsAt: toEpochMs(info.resetsAt) };
-  if (!out.fiveHour) delete out.fiveHour;
-  if (!out.weekly) delete out.weekly;
-  out.limitReached = limited;
-  return out.fiveHour || out.weekly || limited ? out : null;
 }
 
 function classify(detail: string, usage?: TokenUsage): ProviderError {

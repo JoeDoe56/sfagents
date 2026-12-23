@@ -63,7 +63,7 @@ export { UsageWarnings, type UsageWarning } from './providers/usage-warnings.js'
 export { usageReport, usageLine, type ContextFigures, type UsageReportInput } from './usage/usage-report.js';
 export type { PlanUsage, UsageWindow } from './providers/usage.js';
 export { acquireClaudeCredentials, recoverClaudeCredentials, claudeCredentialsPlan, isClaudeCredentials, newerClaudeCredentials, CLAUDE_CREDENTIALS_FILE, type ClaudeCredentialStore } from './providers/claude-credentials.js';
-export { ClaudeSignIn, ClaudeSubscriptionProvider, CLAUDE_MODELS, CLAUDE_MODEL_ALIASES, claudeExecutable, claudePlanUsage, claudeUsageResponse, readClaudeUsage, CLAUDE_USAGE_METHOD, findAuthUrl, prepareClaudeRequest } from './providers/claude-subscription.js';
+export { ClaudeSignIn, ClaudeSubscriptionProvider, CLAUDE_MODELS, CLAUDE_MODEL_ALIASES, claudeExecutable, claudeUsageResponse, readClaudeUsage, CLAUDE_USAGE_METHOD, findAuthUrl, prepareClaudeRequest } from './providers/claude-subscription.js';
 export { sfagentsHome, writeFileAtomic, readJsonFile } from './settings/home.js';
 export { AgentMemory, MemoryError, memoryBlock, MEMORY_CAP_BYTES, type MemorySnapshot } from './memory/memory.js';
 export { AppSettings, SETTINGS, SettingsError, parseOrigin, parseSetting, settingSpec } from './settings/settings.js';

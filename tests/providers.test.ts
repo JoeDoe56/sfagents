@@ -14,7 +14,6 @@ import {
   PlanUsageStore,
   ProviderError,
   ProviderRegistry,
-  claudePlanUsage,
   claudeUsageResponse,
   CLAUDE_USAGE_METHOD,
   codexDefaultAnswer,
@@ -303,18 +302,12 @@ describe('ChatGPT and Claude adapters', () => {
     assert.equal(u.plan, 'plus');
   });
 
-  test('plan usage from Codex snapshots and Claude rate-limit events; a past window shows as unused', () => {
+  test('plan usage from Codex snapshots; a past window shows as unused', () => {
     assert.deepEqual(codexPlanUsage({ primary: { usedPercent: 99.5, windowDurationMins: 300, resetsAt: null }, secondary: null, rateLimitReachedType: 'primary' }), {
       fiveHour: { usedPercent: 99.5, resetsAt: undefined, windowMinutes: 300 },
       limitReached: true,
     });
     assert.equal(codexPlanUsage({ primary: null, secondary: null }), null);
-    const claude = claudePlanUsage({ status: 'allowed_warning', rateLimitType: 'seven_day', utilization: 0.81, resetsAt: 2_000_000_000 });
-    assert.deepEqual(claude, { weekly: { usedPercent: 81, resetsAt: 2_000_000_000_000 }, limitReached: false });
-    const both = claudePlanUsage({ status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.25, resets_at: 2_000_000_000 }, seven_day: { utilization: 0.5, resets_at: 2_000_100_000 } } });
-    assert.equal(both?.fiveHour?.usedPercent, 25);
-    assert.equal(both?.weekly?.usedPercent, 50);
-    assert.equal(claudePlanUsage({ status: 'rejected', rateLimitType: 'five_hour', resetsAt: 2_000_000_000 })?.fiveHour?.usedPercent, 100);
     const store = new PlanUsageStore();
     store.update('a', { fiveHour: { usedPercent: 60, resetsAt: Date.now() - 1000 }, weekly: { usedPercent: 30 } });
     store.update('a', { limitReached: false });
@@ -488,10 +481,13 @@ describe('prompt caching and usage', () => {
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(prompted, 0, 'no prompt was sent');
 
-    // An SDK without the method: nothing read, the last known numbers stay (rate-limit events remain the source).
+    assert.equal(opts.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, undefined, 'that switch also stops the usage read');
+    assert.equal(opts.env.DISABLE_TELEMETRY, '1');
+
+    // No plan usage reported: an error that says why, never stale numbers.
     store.update('c2', { weekly: { usedPercent: 7 } });
     const old = new ClaudeSubscriptionProvider('Claude 2', async () => 't', makeTempDir(), { sdk: sdk(false), executable: '/bin/true', usage: store, usageKey: 'c2' });
-    assert.equal((await old.readPlanUsage())?.weekly?.usedPercent, 7);
+    await assert.rejects(old.readPlanUsage(), /older sign-in that cannot read usage.*Sign In Again/);
   });
 
   test('Claude: one API call per turn, usage from the stream including cache counters, usage kept on failure', async () => {

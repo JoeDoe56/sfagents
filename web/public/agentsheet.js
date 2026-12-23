@@ -312,9 +312,7 @@ export function planBar() {
           ? `Usage unavailable: ${info.error}`
           : u
             ? ''
-            : info.kind === 'anthropic'
-              ? 'Claude reports usage during a reply; it shows here after the next one.'
-              : 'Usage shows here once the account reports it.';
+            : 'Reading the usage…';
       caption.hidden = !caption.textContent;
     },
   };
