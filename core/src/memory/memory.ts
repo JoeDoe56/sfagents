@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { isAgentName } from '../agents/definition.js';
 import { writeFileAtomic } from '../settings/home.js';
 
 export const MEMORY_DIR_NAME = 'memory';
@@ -28,7 +29,7 @@ export interface MemorySnapshot {
 }
 
 function agentFile(dataDir: string, agent: string): string {
-  if (!/^[A-Za-z0-9_.-]+$/.test(agent)) throw new MemoryError(`Not an agent id: ${agent}`);
+  if (!isAgentName(agent)) throw new MemoryError(`Not an agent id: ${agent}`);
   return path.join(dataDir, MEMORY_DIR_NAME, `${agent}.txt`);
 }
 

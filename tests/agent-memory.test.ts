@@ -44,5 +44,7 @@ describe('agent memory', () => {
 
   test('agent ids that could escape the folder are refused', () => {
     assert.throws(() => new AgentMemory(makeTempDir(), '../x'), MemoryError);
+    assert.throws(() => new AgentMemory(makeTempDir(), '..'), MemoryError);
+    new AgentMemory(makeTempDir(), 'Main (Claude Opus)').add('note');
   });
 });

@@ -191,6 +191,7 @@ describe('a conversation per agent', () => {
     assert.throws(() => ConversationService.open(file, { configDir, database: db, agent: 'alice' }), /in use/, 'one writer per agent conversation');
     assert.throws(() => ConversationService.open(file, { configDir, agent: 'carol' }), /needs the conversation database/);
     assert.throws(() => ConversationService.open(file, { configDir, database: db, agent: '../x' }), /not a valid agent name/);
+    assert.throws(() => ConversationService.open(file, { configDir, database: db, agent: '..' }), /not a valid agent name/);
     a.close();
     const again = ConversationService.open(file, { configDir, database: db, agent: 'alice' });
     assert.deepEqual(again.state.messages.map((m) => m.content), ['to alice'], 'resumes from the database');
@@ -198,6 +199,10 @@ describe('a conversation per agent', () => {
     b.close();
     main.close();
     assert.deepEqual(db.threads().map((t) => t.id).sort(), ['agent/alice', 'agent/bob', 'main']);
+    // Agent names are file names, so spaces and brackets are ordinary.
+    const spaced = ConversationService.open(file, { configDir, database: db, agent: 'Main (Claude Opus)' });
+    assert.equal(spaced.dir, path.join(dir, 'agents', 'Main (Claude Opus)'));
+    spaced.close();
     db.close();
   });
 });

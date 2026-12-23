@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
+import { isAgentName } from '../agents/definition.js';
 import type { AgentNode } from '../agents/loader.js';
 import type { AssistantMessage, ChatMessage, ToolMessage } from '../providers/types.js';
 import type { AgentRunResult } from '../runtime/events.js';
@@ -270,7 +271,7 @@ export class ConversationService {
   /** An agent's own conversation in the database (see ServiceOptions.agent). */
   private static openAgent(file: string, options: ServiceOptions): ConversationService {
     const agent = options.agent!;
-    if (!/^[A-Za-z0-9_.-]+$/.test(agent)) throw new Error(`"${agent}" is not a valid agent name for a conversation`);
+    if (!isAgentName(agent)) throw new Error(`"${agent}" is not a valid agent name for a conversation`);
     const db = options.database;
     if (!db) throw new Error('A conversation per agent needs the conversation database');
     const dir = path.join(path.dirname(path.resolve(file)), AGENT_THREADS_DIR, agent);

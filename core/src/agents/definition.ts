@@ -178,6 +178,10 @@ export const CONTAINER_LIMITS = {
 export const AGENT_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 /** Agent names come from file names: anything printable without path separators. */
 export const AGENT_NAME_PATTERN = /^[^\\/:*?"<>|\x00-\x1f]{1,100}$/;
+/** Whether an agent's name can also name its own files and folders ("." and ".." would leave them). */
+export function isAgentName(name: string): boolean {
+  return AGENT_NAME_PATTERN.test(name) && name !== '.' && name !== '..';
+}
 /** "3-researcher.json" in agents: may run up to 3 instances of agents/researcher.json. */
 export const AGENT_GRANT_PATTERN = /^([1-9][0-9]{0,2})-(.+\.json)$/i;
 
