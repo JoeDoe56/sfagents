@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto';
 import {
   AppSettings,
   ClaudeSignIn,
+  claudeCredentialsPlan,
   CodexSignIn,
   KeyringUnavailableError,
   PROVIDER_KIND_LABELS,
@@ -36,6 +37,12 @@ import {
   type ProviderRecord,
 } from '@sfagents/core';
 import { runningVersion } from './version.js';
+
+/** The account line of a Claude sign-in: its plan ("Claude max"), as the credentials file names it. */
+function claudeAccount(credentials: string): string {
+  const plan = claudeCredentialsPlan(credentials);
+  return plan ? `Claude ${plan}` : 'Claude plan';
+}
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -146,10 +153,12 @@ export class ProvidersApi {
     return { openrouter: r.suggestName('openrouter'), openai: r.suggestName('openai'), anthropic: r.suggestName('anthropic'), custom: r.suggestName('custom') };
   }
 
-  private checkName(name: unknown): string {
+  private checkName(name: unknown, kind?: string): string {
     try {
       const n = validateProviderName(name);
-      if (this.options.registry.find(n)) throw new ApiError(409, `A provider named "${n}" already exists.`);
+      const existing = this.options.registry.find(n);
+      // Signing in again under a Claude provider's own name replaces its sign-in (agent files keep the name).
+      if (existing && !(kind === 'anthropic' && existing.kind === 'anthropic')) throw new ApiError(409, `A provider named "${n}" already exists.`);
       for (const s of this.signIns.values()) if (s.state === 'waiting' && s.name.toLowerCase() === n.toLowerCase()) throw new ApiError(409, `A sign-in for "${n}" is already in progress.`);
       return n;
     } catch (error) {
@@ -220,7 +229,7 @@ export class ProvidersApi {
   private async startSignIn(body: Record<string, unknown>) {
     const kind = body['kind'];
     if (kind !== 'openai' && kind !== 'anthropic') throw new ApiError(400, '"kind" must be "openai" or "anthropic".');
-    const name = this.checkName(body['name']);
+    const name = this.checkName(body['name'], kind);
     const keyring = await this.keyringStatus(true);
     if (!keyring.available) throw new ApiError(503, keyring.reason ?? 'No keyring.');
     for (const s of this.signIns.values()) if (s.state === 'waiting' && s.kind === kind) this.endSignIn(s.id, 'Another sign-in started.');
@@ -251,7 +260,7 @@ export class ProvidersApi {
         session = { id, kind, name, url: claude.url, state: 'waiting', claude, timer };
         this.signIns.set(id, session);
         claude.done.then(
-          (token) => this.finish(session, { account: 'Claude plan', secret: { token } }),
+          (credentials) => this.finish(session, { account: claudeAccount(credentials), secret: { credentials } }),
           (error) => this.endSignIn(id, getErrorMessage(error)),
         );
         opened = true;
@@ -264,10 +273,19 @@ export class ProvidersApi {
     return { id, kind, name, opened };
   }
 
-  private async finish(session: SignInSession, add: { id?: string; account?: string; secret: { codex: true } | { token: string } }): Promise<void> {
+  private async finish(session: SignInSession, add: { id?: string; account?: string; secret: { codex: true } | { credentials: string } }): Promise<void> {
     if (session.state !== 'waiting') return;
     try {
-      const provider = await this.options.registry.add({ name: session.name, kind: session.kind, id: add.id, account: add.account, secret: add.secret });
+      const registry = this.options.registry;
+      const existing = session.kind === 'anthropic' ? registry.find(session.name) : undefined;
+      if (existing && existing.kind === 'anthropic') {
+        await registry.setSecret(existing.id, add.secret as { credentials: string });
+        const provider = registry.update(existing.id, { account: add.account ?? existing.account ?? '' });
+        this.options.log(`web: signed in again to provider "${provider.name}"`);
+        this.endSignIn(session.id, undefined, provider);
+        return;
+      }
+      const provider = await registry.add({ name: session.name, kind: session.kind, id: add.id, account: add.account, secret: add.secret });
       this.options.log(`web: added provider "${provider.name}" (${provider.kind})`);
       this.endSignIn(session.id, undefined, provider);
     } catch (error) {
