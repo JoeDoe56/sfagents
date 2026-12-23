@@ -460,8 +460,12 @@ button.sf-row, .sf-row.tappable { cursor: pointer; }
 .sf-sheet-inner { position: absolute; overflow: hidden; }
 /* Without transparency the sheet is solid at every height. The panel's own background follows its motion, so the fill is on the inner box. */
 .sf-sheet[data-sf-tier="static"] > .sf-sheet-inner { background: var(--sf-sheet); }
+/* The body is a layer of its own (z-index 1): what it holds, its glass canvas and the
+   text drawn over that glass (z-index 5 inside it) included, stays under the progressive
+   blur, the fade and the header and its glass. Without it that text sat above them all and
+   passed through the header's field and buttons as it scrolled. */
 .sf-sheet-body {
-  position: absolute; inset: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
+  position: absolute; inset: 0; z-index: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
   padding: var(--sf-sheet-top, 0px) 0 var(--sf-sheet-bottom, 0px); box-sizing: border-box; touch-action: pan-y;
 }
 .sf-sheet-body::-webkit-scrollbar { display: none; }
