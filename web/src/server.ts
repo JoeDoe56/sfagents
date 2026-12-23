@@ -3590,11 +3590,12 @@ export class WebServer {
     const state = chat.conversation.state;
     const sent = [...state.sentById.values()].filter((s) => s.op === 'send' && s.to === 'user' && !state.runs.get(s.run)?.start?.parentRun).pop();
     const inline = [...chatEffects(state).replies.keys()].pop();
+    const reacted = new Set([...state.sentById.values()].filter((s) => s.op === 'react' && s.to === 'user').map((s) => s.run));
     for (let i = state.messages.length - 1; i >= 0; i--) {
       const m = state.messages[i]!;
       if (sent && m.seq < sent.seq) break;
-      // The plain text of a run that messaged the person is not shown to them.
-      if (m.role !== 'assistant' || m.run === sent?.run || state.runs.get(m.run)?.start?.parentRun) continue;
+      // The plain text of a run that messaged or reacted to the person is not shown to them.
+      if (m.role !== 'assistant' || m.run === sent?.run || reacted.has(m.run) || state.runs.get(m.run)?.start?.parentRun) continue;
       if (inline && inline.startsWith(`${m.id}:`)) return { id: inline, time: m.time };
       if (m.content.trim()) return { id: m.id, time: m.time };
     }

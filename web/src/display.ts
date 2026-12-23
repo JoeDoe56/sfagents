@@ -322,7 +322,9 @@ export function displayItems(
   }
   for (const s of state.sentById.values()) {
     // In a thread between agents: a run that answered with sfa-msg reply, whose closing text was not sent.
-    if (s.op === 'send' && (s.to === 'user' || (options.thread && s.answer && !closingTextSent(state, s.run)))) spoke.add(s.run);
+    // A reaction to the person's message answers them too: the line the model ends with after it is not a reply.
+    if ((s.op === 'send' || s.op === 'react') && s.to === 'user') spoke.add(s.run);
+    else if (s.op === 'send' && options.thread && s.answer && !closingTextSent(state, s.run)) spoke.add(s.run);
   }
   // The run shown live: messages the person sent while it worked show among its live steps.
   let liveRunUser = false;
