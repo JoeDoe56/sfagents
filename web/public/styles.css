@@ -1238,3 +1238,6 @@ button.tree-card:active { transform: scale(0.97); background: #3a3a3c; }
   .gw-pane.split > .gw-diff { grid-area: diff; position: sticky; top: 0; max-height: calc(100vh - 120px); overflow: auto; }
   .gw-pane.split > .gw-commit { grid-area: commit; }
 }
+
+/* The model's plain text (written without sfa-msg), a note among a run's steps in the status sheet. */
+.activity.step-note { white-space: pre-wrap; font-style: italic; text-align: left; align-self: stretch; max-width: none; }

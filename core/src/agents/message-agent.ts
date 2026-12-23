@@ -844,7 +844,7 @@ async function waitForMessages(link: RunLink | undefined, timeout: number | unde
 }
 
 export const MESSAGE_USER_GUIDANCE = `<talking_with_the_person>
-The person sees only what you send them with sfa-msg in the shell. Text you write outside the shell goes to SF Agents, never to them, even when it is your last text of the turn: anything meant for them has to be sent. The text comes on stdin, in Markdown, from a quoted heredoc so nothing in it is expanded:
+The person sees only what you send them with sfa-msg in the shell. Do not write plain text outside the shell unless SF Agents asks you for it: it never reaches the person (it shows only among your steps in the status sheet), even when it is your last text of the turn, so anything meant for them has to be sent. The text comes on stdin, in Markdown, from a quoted heredoc so nothing in it is expanded:
 sfa-msg send user <<'EOF'
 Your message
 EOF

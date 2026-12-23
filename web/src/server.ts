@@ -3597,7 +3597,7 @@ export class WebServer {
       // The plain text of a run that messaged or reacted to the person is not shown to them.
       if (m.role !== 'assistant' || m.run === sent?.run || reacted.has(m.run) || state.runs.get(m.run)?.start?.parentRun) continue;
       if (inline && inline.startsWith(`${m.id}:`)) return { id: inline, time: m.time };
-      if (m.content.trim()) return { id: m.id, time: m.time };
+      // Plain text (written without sfa-msg) never reached the person: it is not a message of the agent's.
     }
     return sent ? { id: sent.id, time: sent.time } : undefined;
   }

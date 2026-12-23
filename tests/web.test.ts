@@ -278,7 +278,9 @@ describe('web server', () => {
       for (const e of ['user', 'run_start', 'read', 'run_end']) assert.ok(names.includes(e), `${e} in ${names.join(',')}`);
       const end = events.find(([e]) => e === 'run_end')![1] as { items: Array<{ kind: string; text: string }> };
       assert.ok(end.items.some((i) => i.kind === 'user' && i.text === 'from the terminal'));
-      assert.ok(end.items.some((i) => i.kind === 'assistant' && i.text.includes('hello back')));
+      // Plain text (no sfa-msg) is a note among the run's steps, never a bubble.
+      assert.ok(end.items.some((i) => i.kind === 'activity' && (i as { note?: boolean }).note && i.text.includes('hello back')));
+      assert.ok(!end.items.some((i) => i.kind === 'assistant'));
       const stream = pageEvents.join('');
       assert.match(stream, /event: user\ndata: .*from the terminal/);
       assert.match(stream, /event: run_end/);
@@ -439,7 +441,9 @@ describe('web server', () => {
       const end1 = await ev.wait((e) => e.event === 'run_end');
       const items1 = end1.data['items'] as Array<{ kind: string; id: string; replyTo?: string }>;
       const root = items1.find((i) => i.kind === 'user')!.id;
-      const answer = items1.find((i) => i.kind === 'assistant')!.id;
+      // The model answered in plain text, which is no bubble: the person replies to their own message.
+      assert.ok(!items1.some((i) => i.kind === 'assistant'));
+      const answer = root;
 
       assert.equal((await postJson(s.base, '/api/messages', { text: 'about that', replyTo: 'm999' })).status, 400);
       ev.received.length = 0;
@@ -451,9 +455,8 @@ describe('web server', () => {
       const items2 = end2.data['items'] as Array<{ kind: string; id: string; text: string; replyTo?: string }>;
       const reply = items2.find((i) => i.kind === 'user' && i.text === 'about that')!;
       assert.equal(reply.replyTo, answer);
-      assert.equal(items2[items2.length - 1]!.replyTo, answer);
       assert.equal(items2.find((i) => i.text === 'first question')!.replyTo, undefined);
-      assert.match((seen as { content: string }).content, /^\[Inline reply to this earlier message: "answer"\]\n\nabout that\n\n<receipts>[^<]*<\/receipts>(\n\nNow: [^\n]+)?$/);
+      assert.match((seen as { content: string }).content, /^\[Inline reply to this earlier message: "first question"\]\n\nabout that(\n\nNow: [^\n]+)?$/);
       // A reply to a reply stays in the same thread.
       ev.received.length = 0;
       assert.equal((await postJson(s.base, '/api/messages', { text: 'and more', replyTo: reply.id })).status, 202);

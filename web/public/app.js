@@ -337,6 +337,11 @@ let planChanged = null;
 /** Redraws its steps. */
 let stepsChanged = null;
 
+/** A live run's steps for its status sheet: its tool steps, and the model's plain text as notes among them. */
+function statusSegments(segments) {
+  return segments.filter((seg) => seg.kind !== 'user' && (seg.kind !== 'text' || (seg.plain && seg.text.trim())));
+}
+
 /** A run's status sheet: the plan box, then the run's steps as they are shown. */
 function openRunStatus(segments, from, run) {
   openSheet({
@@ -359,8 +364,9 @@ function openRunStatus(segments, from, run) {
       let shown = segments;
       const drawSteps = () => {
         // After the run ends, its last steps stay.
-        if (state.live && state.live.id === run) shown = state.live.segments.filter((seg) => seg.kind !== 'user' && seg.kind !== 'text');
-        steps.replaceChildren(...shown.map((seg) => stepLine(seg, seg.id && !seg.hidden ? (line) => openStep(seg.id, line) : null)));
+        if (state.live && state.live.id === run) shown = statusSegments(state.live.segments);
+        // The model's plain text is a note among the steps, with nothing more to open.
+        steps.replaceChildren(...shown.map((seg) => stepLine(seg, seg.id && !seg.hidden && !seg.note && seg.kind !== 'text' ? (line) => openStep(seg.id, line) : null)));
       };
       drawSteps();
       stepsChanged = () => {
@@ -523,7 +529,7 @@ function entries() {
   if (state.live) {
     const root = state.live.replyTo;
     // The run's steps live in the status sheet; the thread shows one status line.
-    push({ key: `run:${state.live.id}`, type: 'runstatus', run: state.live.id, since: state.live.since, step: planProgress(state.plan?.plan), segments: state.live.segments.filter((seg) => seg.kind !== 'user' && seg.kind !== 'text') });
+    push({ key: `run:${state.live.id}`, type: 'runstatus', run: state.live.id, since: state.live.since, step: planProgress(state.plan?.plan), segments: statusSegments(state.live.segments) });
     const shown = new Set(liveTexts());
     for (const seg of state.live.segments) {
       if (seg.kind === 'user') pushUser(push, msgEntry(seg.item, 'out'));

@@ -12,7 +12,7 @@ import { createRow, createSection } from './vendor/sfgl/src/ui/index.js';
 /** One step as a line; `onOpen` shows it in full. */
 export function stepLine(seg, onOpen) {
   const line = document.createElement('div');
-  line.className = `activity ${seg.status || ''}`;
+  line.className = `activity ${seg.status || ''}${seg.note || seg.kind === 'text' ? ' step-note' : ''}`;
   line.textContent = seg.progress && seg.status === 'running' ? `${seg.text} · ${seg.progress}` : seg.text;
   if (onOpen) {
     line.classList.add('step');

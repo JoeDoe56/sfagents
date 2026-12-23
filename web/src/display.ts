@@ -21,7 +21,7 @@ export interface DisplayAttachment {
 export type DisplayItem =
   | { kind: 'user'; id: string; seq: number; time: string; text: string; attachments: DisplayAttachment[]; /** In a thread: the agent that wrote it. */ agent?: string; /** An inline reply: the first message of its reply thread. */ replyTo?: string; /** Sent from this GenUI view (an artifact id). */ view?: string; /** Reply works on it: false where the server refuses a reply. */ replyable?: boolean }
   | { kind: 'assistant'; id: string; seq: number; time: string; text: string; agent: string; /** The answer to an inline reply: the first message of its reply thread. */ replyTo?: string; /** Reply works on it: false where the server refuses a reply. */ replyable?: boolean }
-  | { kind: 'activity'; id: string; seq: number; time: string; text: string; status?: string; /** A message to another agent: the thread it went to. */ thread?: string; agent?: string; /** The artifact a call created or updated. */ artifact?: string; /** The run that made the call, and when it started and ended (the status line). */ run?: string; runStart?: string; runEnd?: string }
+  | { kind: 'activity'; id: string; seq: number; time: string; text: string; status?: string; /** A message to another agent: the thread it went to. */ thread?: string; agent?: string; /** The artifact a call created or updated. */ artifact?: string; /** The run that made the call, and when it started and ended (the status line). */ run?: string; runStart?: string; runEnd?: string; /** The model's plain text, a note among the run's steps. */ note?: boolean }
   | { kind: 'notice'; id: string; seq: number; time: string; text: string; /** The run stopped at a usage limit (the auto-resume checkbox goes by it). */ limit?: boolean }
   /** A temporary mode started or ended (a divider); messages written in between carry `mode` (its id) and `modeKind`. */
   | { kind: 'mode'; id: string; seq: number; time: string; op: 'start' | 'end'; modeId: string; modeKind: string; resolution?: string }
@@ -347,7 +347,13 @@ export function displayItems(
         items.push({ kind: 'user', id: m.id, seq: m.seq, time: m.time, text: m.content, attachments: (m.attachments ?? []).map(displayAttachment), ...(options.thread ? { agent: m.agent } : {}), ...(replyTo ? { replyTo } : {}), ...(m.view ? { view: m.view } : {}), replyable: chatMessage(state, m.id) !== undefined });
       } else if (m.role === 'assistant' && m.run !== options.hideRun) {
         const replyTo = roots.runs.get(m.run);
-        if (m.content.trim() && !spoke.has(m.run)) items.push({ kind: 'assistant', id: m.id, seq: m.seq, time: m.time, text: m.content, agent: m.agent, ...(replyTo ? { replyTo } : {}), replyable: chatMessage(state, m.id) !== undefined });
+        if (m.content.trim()) {
+          // In a thread between agents the closing text is the answer. In the chat with the person it is the
+          // model's plain text, written without sfa-msg: it is for SF Agents, so it shows only among the run's
+          // steps in the status sheet, never as a bubble.
+          if (options.thread && !spoke.has(m.run)) items.push({ kind: 'assistant', id: m.id, seq: m.seq, time: m.time, text: m.content, agent: m.agent, ...(replyTo ? { replyTo } : {}), replyable: chatMessage(state, m.id) !== undefined });
+          else if (!options.thread) items.push({ kind: 'activity', id: `${m.id}:text`, seq: m.seq, time: m.time, run: m.run, runStart: state.runs.get(m.run)?.start?.time, runEnd: state.runs.get(m.run)?.end?.time, text: m.content, status: 'ok', note: true });
+        }
         for (const c of m.toolCalls ?? []) {
           const effect = chatEffectOf(c.name, c.arguments);
           if (c.name === 'keep_section' || (effect && 'react' in effect)) continue; // the topic; a reaction shows as its badge
