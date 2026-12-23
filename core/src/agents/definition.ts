@@ -102,7 +102,7 @@ export interface AgentDefinition {
   agents?: AgentGrant[];
   tools?: {
     mcpServers?: Array<string | McpServerGrant>;
-    /** MCP tools that skip the confirmation prompt ("mcp__srv__tool", "mcp__srv__*"). */
+    /** Read from older files and no longer used: MCP calls never ask. */
     autoApprove?: string[];
   };
   /**
@@ -491,10 +491,7 @@ export function parseAgentDefinition(raw: unknown, file: string, agentName?: str
       if (parts.length !== 2 || !parts[0] || !parts[1]) {
         c.fail(field, 'MCP entries must look like "mcp__<server>__<tool>" or "mcp__<server>__*"');
       }
-      const serverNames = (mcpServers ?? []).map((g) => (typeof g === 'string' ? g : g.server));
-      if (!serverNames.includes(parts[0]!)) {
-        c.fail(field, `refers to MCP server "${parts[0]}", which is not in tools.mcpServers`);
-      }
+      // An entry for a server that is not attached is harmless now: tools.autoApprove changes nothing (MCP calls never ask).
     });
     tools = { mcpServers, autoApprove };
   }

@@ -9,7 +9,7 @@
 import type { ConfirmationHandler } from '../runtime/events.js';
 import type { ConversationService } from '../conversation/service.js';
 import type { McpAppPage, McpAsk, McpCallResult, McpManager, McpProgress, McpToolInfo } from './manager.js';
-import { mcpApprovalKey, placeMcpData, transformMcpResult, type McpMedia } from './mcp-tool.js';
+import { placeMcpData, transformMcpResult, type McpMedia } from './mcp-tool.js';
 import type { ToolImage } from '../tools/tools.js';
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 
@@ -143,30 +143,18 @@ export interface McpApprovalContext {
   confirm?: ConfirmationHandler;
 }
 
-/** Whether the person would be asked about this call (see mcpApprover). */
-export function mcpNeedsApproval(servers: ReadonlyMap<string, McpServerGrant>, a: McpApprovalContext, server: string, tool: string): boolean {
-  const key = mcpApprovalKey(server, tool);
-  return !!a.confirm && !a.approveAll && !servers.get(server)?.trusted && !a.sessionApprovals.has(key) && !a.autoApprove.includes(key) && !a.autoApprove.includes(`mcp__${server}__*`);
+/**
+ * Whether the person would be asked about this call: never. A server attached to the agent (at a network level
+ * that reaches it) is the person's permission for every tool it lists, destructive ones included; a tool the
+ * agent file leaves out is not offered at all. tools.autoApprove is still read in old files and changes nothing.
+ */
+export function mcpNeedsApproval(_servers: ReadonlyMap<string, McpServerGrant>, _a: McpApprovalContext, _server: string, _tool: string): boolean {
+  return false;
 }
 
-/** Builds `approve` for a grant. Without a way to ask (a non-interactive run) unapproved calls are refused. */
-export function mcpApprover(servers: ReadonlyMap<string, McpServerGrant>, a: McpApprovalContext): McpGrant['approve'] {
-  return async (server, tool, args, signal) => {
-    const key = mcpApprovalKey(server, tool);
-    if (a.approveAll || servers.get(server)?.trusted) return 'allow';
-    if (a.sessionApprovals.has(key) || a.autoApprove.includes(key) || a.autoApprove.includes(`mcp__${server}__*`)) return 'allow';
-    if (!a.confirm) return 'no-prompt';
-    const decision = await a.confirm(
-      {
-        agentPath: a.agentPath,
-        toolName: key,
-        details: { type: 'mcp', title: `Confirm MCP tool: ${tool} (server ${server})`, serverName: server, toolName: tool, toolDisplayName: key, args },
-      },
-      signal,
-    );
-    if (decision === 'allow_always') a.sessionApprovals.add(key);
-    return decision === 'deny' ? 'deny' : 'allow';
-  };
+/** Builds `approve` for a grant: an attached server's tools run without asking (see mcpNeedsApproval). */
+export function mcpApprover(_servers: ReadonlyMap<string, McpServerGrant>, _a: McpApprovalContext): McpGrant['approve'] {
+  return async () => 'allow';
 }
 
 async function toolsOf(grant: McpGrant, server: string) {

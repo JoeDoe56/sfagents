@@ -30,7 +30,6 @@ export function accessChanges(from: AgentNode, to: AgentNode): string[] {
   cmp('host folders', list(a.folders), list(b.folders));
   cmp('agents you can message', list([...from.grants.keys()]), list([...to.grants.keys()]));
   cmp('MCP servers', list(mcp(a)), list(mcp(b)));
-  cmp('auto-approved MCP tools', list(a.tools?.autoApprove), list(b.tools?.autoApprove));
   cmp('conversation access', a.conversation?.access ?? 'organize', b.conversation?.access ?? 'organize');
   cmp('artifact access', a.artifacts?.access ?? 'create', b.artifacts?.access ?? 'create');
   return out;

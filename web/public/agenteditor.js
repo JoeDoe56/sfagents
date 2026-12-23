@@ -259,7 +259,7 @@ export async function openAgentEditor(o = {}) {
       const missing = form.mcpServers.filter((s) => !choices.mcpServers.includes(s));
       for (const s of missing) servers.push(createRow({ title: s, subtitle: 'Not in mcp.json', destructive: true, toggle: { checked: true, onChange: (on) => set('mcpServers', on ? [...form.mcpServers, s] : form.mcpServers.filter((x) => x !== s)) } }));
       body.append(
-        createSection({ title: 'MCP Servers', rows: servers.length ? servers : [createRow({ title: 'No MCP servers yet. Add one in Settings.', wrap: true })], note: 'The agent reaches these with the sfa-mcp command. Each tool can be Off, Ask First or On under MCP Servers in the agent sheet.' }).el,
+        createSection({ title: 'MCP Servers', rows: servers.length ? servers : [createRow({ title: 'No MCP servers yet. Add one in Settings.', wrap: true })], note: 'The agent reaches these with the sfa-mcp command. Each tool is Off or On under MCP Servers in the agent sheet; tools that are on never ask.' }).el,
         errorNode('mcpServers'),
       );
 

@@ -20,6 +20,7 @@ import {
   parseAgentDefinition,
   readAgentForm,
   saveAgentForm,
+  setAgentMcpGrant,
   validateAgentForm,
   writeWslMemoryCap,
   wslMemoryMb,
@@ -354,5 +355,17 @@ describe('the agent editor: a list of models', () => {
     // A new first account replaces the old first, as with a "provider" list; the other accounts stay.
     saveAgentForm(t(), { ...readAgentForm(t(), 'main'), provider: 'Claude' }, LIMITS, 'main');
     assert.deepEqual(agentFile(dir, 'main')['models'], [{ provider: 'Claude', model: 'c/d' }]);
+  });
+});
+
+describe('MCP access in the agent file: Off or On, never ask', () => {
+  test('attaching writes only mcpServers; this server\'s old autoApprove entries go, others stay', () => {
+    const { dir, tree } = project([baseAgent('main', { tools: { mcpServers: ['files'], autoApprove: ['mcp__files__read', 'mcp__web__*'] } })]);
+    setAgentMcpGrant(tree(), 'main', 'files', { all: 'on' });
+    assert.deepEqual(agentFile(dir, 'main')['tools'], { mcpServers: ['files'], autoApprove: ['mcp__web__*'] });
+    setAgentMcpGrant(tree(), 'main', 'web', { tools: { search: 'on', delete: 'off' } });
+    assert.deepEqual(agentFile(dir, 'main')['tools'], { mcpServers: ['files', { server: 'web', tools: ['search'] }] });
+    setAgentMcpGrant(tree(), 'main', 'web', null);
+    assert.deepEqual(agentFile(dir, 'main')['tools'], { mcpServers: ['files'] });
   });
 });

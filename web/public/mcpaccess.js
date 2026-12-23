@@ -1,6 +1,6 @@
 /**
  * Agent sheet → MCP Servers: which servers the agent may use, and for each of
- * a server's tools whether it is Off, asks first or is On. Changes are saved
+ * a server's tools whether it is Off or On. An attached tool never asks. Changes are saved
  * to the agent's file at once, one after the other.
  */
 
@@ -9,8 +9,8 @@ import { openSheet } from './modalsheet.js';
 import { showError } from './dialogs.js';
 import { createRow, createSection, createTabs } from './vendor/sfgl/src/ui/index.js';
 
-const MODES = [{ id: 'off', label: 'Off' }, { id: 'ask', label: 'Ask First' }, { id: 'on', label: 'On' }];
-const LABEL = { ask: 'Ask first', on: 'On', mixed: 'Set per tool' };
+const MODES = [{ id: 'off', label: 'Off' }, { id: 'on', label: 'On' }];
+const LABEL = { on: 'All tools', mixed: 'Some tools' };
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -19,22 +19,18 @@ function el(tag, className, text) {
   return node;
 }
 
-/** The agent's access to one server: every tool alike ('off', 'ask', 'on') or 'mixed', and the mode of a tool. */
+/** The agent's access to one server: every tool ('off', 'on') or 'mixed', and whether a tool is on. Attached is On. */
 function accessTo(access, server) {
   const entry = access.mcpServers.find((g) => (typeof g === 'string' ? g : g.server) === server);
   const listed = entry && typeof entry !== 'string' ? entry.tools : undefined;
-  const prefix = `mcp__${server}__`;
-  const every = access.autoApprove.includes(`${prefix}*`);
-  const own = access.autoApprove.filter((a) => a.startsWith(prefix) && a !== `${prefix}*`).map((a) => a.slice(prefix.length));
-  const all = !entry ? 'off' : listed ? 'mixed' : every ? 'on' : own.length ? 'mixed' : 'ask';
   return {
-    all,
-    named: [...new Set([...(listed ?? []), ...own])],
-    mode: (tool) => (!entry || (listed && !listed.includes(tool)) ? 'off' : every || own.includes(tool) ? 'on' : 'ask'),
+    all: !entry ? 'off' : listed ? 'mixed' : 'on',
+    named: listed ?? [],
+    mode: (tool) => (!entry || (listed && !listed.includes(tool)) ? 'off' : 'on'),
   };
 }
 
-/** The three-position control. 'mixed' shows no selection. */
+/** The Off / On control. 'mixed' shows no selection. */
 function modeControl(label, value, onChange) {
   const holder = el('div', 'mcp-modes');
   let tabs = null;
@@ -123,13 +119,13 @@ export function openMcpAccess({ agent, onChanged }) {
         subtitle,
         wrap: true,
         accessory: attached ? 'chevron' : 'none',
-        toggle: { checked: attached, onChange: (on) => save(s.name, { all: on ? 'ask' : 'off' }) },
+        toggle: { checked: attached, onChange: (on) => save(s.name, { all: on ? 'on' : 'off' }) },
         onTap: () => (attached ? openTools(s) : row.setChecked(!row.checked, true)),
       });
       return row;
     });
     if (!rows.length) rows.push(createRow({ title: 'No MCP servers', subtitle: 'Add one in Settings → MCP Servers.', wrap: true }));
-    ctx.body.replaceChildren(createSection({ rows, note: 'Servers from Settings. Attaching one lets the agent use it, asking you before each call. Tap an attached server to choose tool by tool.' }).el);
+    ctx.body.replaceChildren(createSection({ rows, note: 'Servers from Settings. Attaching one lets the agent use its tools without asking you. Tap an attached server to choose tool by tool.' }).el);
     ctx.refresh();
   }
 
@@ -181,8 +177,8 @@ export function openMcpAccess({ agent, onChanged }) {
         const control = modeControl(t.name, modes.get(t.name), (mode) => {
           modes.set(t.name, mode);
           const used = new Set(modes.values());
-          // All off detaches the server; all asking is the same as All tools at Ask First.
-          all.set(used.size === 1 && !used.has('on') ? mode : 'mixed');
+          // All off detaches the server; all on is the same as All tools On.
+          all.set(used.size === 1 ? mode : 'mixed');
           save(s.name, { tools: Object.fromEntries(modes) });
         });
         each.set(t.name, control);
@@ -190,9 +186,8 @@ export function openMcpAccess({ agent, onChanged }) {
         return line(t.title || t.annotations?.title || t.name, [hint, t.description].filter(Boolean).join(' · '), control, t.icon);
       });
       controls = [all, ...each.values()];
-      const trusted = s.definition?.trust === true ? ' mcp.json trusts this server, so its tools never ask, even at Ask First.' : '';
       sheet.body.replaceChildren(
-        createSection({ rows: [line('All Tools', '', all)], note: `Also covers tools the server adds later. Off for every tool detaches the server.${trusted}` }).el,
+        createSection({ rows: [line('All Tools', '', all)], note: 'Also covers tools the server adds later. Off for every tool detaches the server. Tools that are on run without asking.' }).el,
         ...(rows.length ? [createSection({ title: 'Tools', rows, note: 'What a tool does is the server’s own description.' }).el] : []),
       );
       sheet.refresh();

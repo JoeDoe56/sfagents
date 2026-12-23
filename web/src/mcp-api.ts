@@ -303,7 +303,7 @@ export class McpApi {
     return { ok: true, agents };
   }
 
-  /** Attaches a server to an agent with its tools Off, Ask first or On, or detaches it. */
+  /** Attaches a server to an agent with its tools Off or On, or detaches it. ("ask" from an older page means On.) */
   private grant(body: Json) {
     const agent = String(body['agent'] ?? '');
     const server = String(body['server'] ?? '');
@@ -311,14 +311,14 @@ export class McpApi {
     const node = tree.byId.get(agent);
     if (!node) throw new ApiError(404, `No agent named "${agent}".`);
     const mode = (v: unknown): McpToolMode => {
-      if (v !== 'off' && v !== 'ask' && v !== 'on') throw new ApiError(400, 'A tool is "off", "ask" or "on".');
-      return v;
+      if (v !== 'off' && v !== 'ask' && v !== 'on') throw new ApiError(400, 'A tool is "off" or "on".');
+      return v === 'off' ? 'off' : 'on';
     };
     let grant: McpGrantForm | null;
     if (isObject(body['tools'])) grant = { tools: Object.fromEntries(Object.entries(body['tools']).map(([t, v]) => [t, mode(v)])) };
     else {
       const all = mode(body['all']);
-      grant = all === 'off' ? null : { all };
+      grant = all === 'off' ? null : { all: 'on' };
     }
     if (grant) {
       const cfg = Object.hasOwn(tree.mcp.servers, server) ? tree.mcp.servers[server] : undefined;

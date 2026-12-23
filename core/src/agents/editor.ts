@@ -498,11 +498,11 @@ function renameGrants(tree: AgentEditorContext, from: string, to: string): void 
   }
 }
 
-/** What an agent may do with one MCP tool: not use it, use it with approval, or use it freely. */
-export type McpToolMode = 'off' | 'ask' | 'on';
+/** Whether an agent may use one MCP tool. There is no asking: an attached tool runs when the agent calls it. */
+export type McpToolMode = 'off' | 'on';
 
-/** An agent's access to one server: the same for every tool (later ones too), or tool by tool. */
-export type McpGrantForm = { all: 'ask' | 'on' } | { tools: Record<string, McpToolMode> };
+/** An agent's access to one server: every tool (later ones too), or tool by tool. */
+export type McpGrantForm = { all: 'on' } | { tools: Record<string, McpToolMode> };
 
 const mcpServerOf = (g: unknown): string => (typeof g === 'string' ? g : String((g as Record<string, unknown> | null)?.['server'] ?? ''));
 
@@ -530,17 +530,13 @@ export function setAgentMcpGrant(tree: AgentEditorContext, agent: string, server
   const tools = { ...((raw['tools'] as Record<string, unknown> | undefined) ?? {}) };
   const servers = Array.isArray(tools['mcpServers']) ? [...(tools['mcpServers'] as unknown[])] : [];
   const prefix = `mcp__${server}__`;
+  // This server's old autoApprove entries go: attaching it is the permission now.
   const auto = (Array.isArray(tools['autoApprove']) ? (tools['autoApprove'] as unknown[]) : []).filter((a) => !String(a).startsWith(prefix));
   let entry: unknown = null;
-  if (grant && 'all' in grant) {
-    entry = server;
-    if (grant.all === 'on') auto.push(`${prefix}*`);
-  } else if (grant) {
+  if (grant && 'all' in grant) entry = server;
+  else if (grant) {
     const usable = Object.entries(grant.tools).filter(([, mode]) => mode !== 'off');
-    if (usable.length) {
-      entry = usable.length === Object.keys(grant.tools).length ? server : { server, tools: usable.map(([name]) => name) };
-      for (const [name, mode] of usable) if (mode === 'on') auto.push(`${prefix}${name}`);
-    }
+    if (usable.length) entry = usable.length === Object.keys(grant.tools).length ? server : { server, tools: usable.map(([name]) => name) };
   }
   const at = servers.findIndex((g) => mcpServerOf(g) === server);
   if (at >= 0) servers.splice(at, 1, ...(entry ? [entry] : []));

@@ -121,8 +121,7 @@ Every `.json` file in the `agents` folder is an agent, named by its file name (`
   "network": "pkg",
   "agents": ["2-worker.json"],
   "tools": {
-    "mcpServers": ["local-tools", { "server": "github", "tools": ["search_issues"] }],
-    "autoApprove": ["mcp__local-tools__*"]
+    "mcpServers": ["local-tools", { "server": "github", "tools": ["search_issues"] }]
   },
   "conversation": { "access": "organize" },
   "artifacts": { "access": "create" },
@@ -145,7 +144,7 @@ Every `.json` file in the `agents` folder is an agent, named by its file name (`
 | `network` | **Required.** What the agent's shell can reach: `off` (nothing), `pkg` (package registries such as npm, PyPI, crates.io, apt), `git` (also GitHub, GitLab and Bitbucket), `on` (the whole Internet). Each level includes the ones before it. Addresses on your own computer and network are always refused. See [Agent containers](#agent-containers). |
 | `agents` | The agents this one may message: `"N-name.json"` lets it message the agent in `agents/name.json`, with up to N threads to it running at once (1–999). |
 | `tools.mcpServers` | Server names from `mcp.json`, optionally limited to listed tools. The agent reaches them with the `sfa-mcp` command in its shell (see [MCP servers](#mcp-servers)). |
-| `tools.autoApprove` | MCP tools that skip the confirmation prompt: `mcp__<server>__<tool>` or `mcp__<server>__*`. Shell commands never ask: the container is the boundary. |
+| `tools.autoApprove` | No longer used: an attached MCP server's tools never ask. Older files that have it still load. Shell commands never ask either: the container is the boundary. |
 | `conversation.access` | Access to the persistent conversation's sections and history: `organize` (search, fetch, create and edit sections), `read` (search and fetch only) or `none`. Default: `organize` when the agent replies in the conversation, `none` when it replies in a thread. |
 | `artifacts.access` | Artifacts: `create` (the `sfa-artifact` command, and the index of recent artifacts), `read` (the index only) or `none`. Same defaults as `conversation.access`. |
 | `context` | Estimated input-token budget per request and maximum recent exchanges. Optionally, `oldMessagesPercent` (0–100) caps older exchanges at that percentage of the budget; the current exchange is kept separately. Without it, there is no additional percentage cap. The editor exposes both the budget and percentage. |
@@ -290,7 +289,7 @@ cross-origin writes. The sign-in gate still applies, and the session cookie is m
 - **Each agent has exactly its own permissions.** Messaging another agent never passes on the writer's tools or roots, and the other agent's are not limited by the writer's: grant wider or different ones when you want them. Grants are explicit (`N-name.json`). The loaded definitions are frozen.
 - **Shell runs in the agent's container** (see [Agent containers](#agent-containers)): no access to your computer beyond `/workspaces` and the read-only project folders, and no network beyond the agent's level. Commands run without asking.
 - **Artifacts** are read and written by SF Agents, under the container's rules: canonical real paths (following `..` and symlinks), writes only in `/workspaces`, reads also in the project folders, and hidden files stay hidden. They do not ask.
-- **MCP calls ask before running.** Exceptions: tools listed in `autoApprove`, MCP servers marked `"trust": true`, and the `--yes` flag. In `run` mode without a terminal, calls that need approval are denied and the model is told why.
+- **MCP calls never ask.** Attaching a server to an agent (at a network level that reaches it) is the permission for its tools, destructive ones included; a tool turned off is not offered. A server can still ask you something itself (MCP elicitation).
 - **MCP servers do not run in containers.** A server can reach anything its own process can. Grant servers per agent, preferably limited to specific tools.
 - **Provider keys and sign-ins** live in the system keyring; no shell command, MCP server or terminal tab gets them in its environment, and they are never sent to a model.
 - **Conversation state** (`.sfagents/`, including threads and uploads) is never in a container; it changes only through the conversation service and the web server.
@@ -355,7 +354,7 @@ sfa-mcp call github create_issue '{"title":"Kiln log","body":"..."}'
 jq -n '{query: "cone 6"}' | sfa-mcp call notes search --stdin
 ```
 
-A call asks you first unless the server has `"trust": true` in `mcp.json`, the tool is in `tools.autoApprove` (approval names are `mcp__<server>__<tool>`), you chose "allow always" earlier in the session, or the run uses `--yes`. A server starts the first time an agent uses it; one that fails to start is listed as unavailable. Failed calls are never retried automatically. `tools.defer` was removed: it no longer has anything to do.
+A call runs without asking: attaching the server is the permission. A server starts the first time an agent uses it; one that fails to start is listed as unavailable. Failed calls are never retried automatically. `tools.defer` was removed: it no longer has anything to do.
 
 ## Development
 

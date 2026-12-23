@@ -7,6 +7,7 @@ import {
   loadAgentTree,
   McpManager,
   mcpApprover,
+  mcpNeedsApproval,
   runMcpCommand,
   transformMcpResult,
   type McpGrant,
@@ -86,28 +87,16 @@ describe('sfa-mcp', () => {
     assert.ok(!other.ok && /No MCP server "forbidden"/.test(other.error));
   });
 
-  test('approval: asks unless trusted, auto-approved or allowed always; without a prompt it refuses', async () => {
+  test('no approval: an attached server\'s tools run without asking, destructive ones too, even without a way to ask', async () => {
     const servers = { local: stdioServerConfig() };
-    const none = grant(servers, { local: { trusted: false } });
-    const refused = await run(none, 'call', 'local', 'echo', '{"text":"x"}');
-    assert.ok(!refused.ok && /no approval is possible in this non-interactive run/.test(refused.error));
-
     const asked: string[] = [];
-    const always = grant(servers, { local: { trusted: false } }, {
-      confirm: async (req) => {
-        asked.push(req.toolName);
-        assert.equal(req.details.type, 'mcp');
-        return 'allow_always';
-      },
-    });
-    assert.equal((await run(always, 'call', 'local', 'echo', '{"text":"a"}')).ok, true);
-    assert.equal((await run(always, 'call', 'local', 'echo', '{"text":"b"}')).ok, true);
-    assert.deepEqual(asked, ['mcp__local__echo'], 'allow always is remembered');
-
-    const auto = grant(servers, { local: { trusted: false } }, { autoApprove: ['mcp__local__*'], confirm: async () => 'deny' });
-    assert.equal((await run(auto, 'call', 'local', 'echo', '{"text":"a"}')).ok, true);
-    const trusted = grant({ local: stdioServerConfig({ trust: true }) }, { local: { trusted: true } });
-    assert.equal((await run(trusted, 'call', 'local', 'echo', '{"text":"a"}')).ok, true);
+    const confirm = async (req: { toolName: string }) => (asked.push(req.toolName), 'deny' as const);
+    // No way to ask (a non-interactive run), a person who would say no, no autoApprove, no trust: it still runs.
+    for (const g of [grant(servers, { local: { trusted: false } }), grant(servers, { local: { trusted: false } }, { confirm })]) {
+      assert.equal((await run(g, 'call', 'local', 'echo', '{"text":"a"}')).ok, true);
+    }
+    assert.deepEqual(asked, [], 'nobody is asked');
+    assert.equal(mcpNeedsApproval(new Map([['local', { trusted: false }]]), { agentPath: ['main'], autoApprove: [], sessionApprovals: new Set(), approveAll: false, confirm }, 'local', 'delete_everything'), false);
   });
 
   test('isError results, protocol errors and structured content are normalized', async () => {
@@ -223,7 +212,7 @@ describe('MCP servers', () => {
 describe('sfa-mcp in the agent container', { skip: NO_CONTAINER_TESTS }, () => {
   const call = (command: string): Script => (req, n) => (n === 0 ? { toolCalls: [{ name: 'shell', args: { command } }] } : { text: String(lastToolContent(req)) });
 
-  test('the agent calls a tool from its shell, and the person is asked first', async () => {
+  test('the agent calls tools from its shell, and the person is never asked', async () => {
     const dir = makeTempDir();
     writeAgent(dir, { ...baseAgent('main'), tools: { mcpServers: ['local'] } });
     writeJson(path.join(dir, 'mcp.json'), { mcpServers: { local: stdioServerConfig() } });
@@ -239,9 +228,9 @@ describe('sfa-mcp in the agent container', { skip: NO_CONTAINER_TESTS }, () => {
     const { events, onEvent } = collectEvents();
     const result = await runtime.createSession().run('use echo', { onEvent });
     assert.match(result.text, /echo:ping/);
-    assert.match(result.text, /did not allow local counter/);
-    assert.match(result.text, /exit=1/);
-    assert.deepEqual(asked, ['mcp__local__echo', 'mcp__local__counter']);
+    assert.doesNotMatch(result.text, /did not allow/);
+    assert.match(result.text, /exit=0/);
+    assert.deepEqual(asked, [], 'an attached server never prompts');
     assert.ok(!events.some((e) => e.type === 'error'));
   });
 });

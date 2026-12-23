@@ -78,7 +78,7 @@ export { McpSignIns, forgetSignIn, isSignedIn, type McpSignInTarget } from './mc
 export { MCP_PRESETS, type McpPreset } from './mcp/presets.js';
 export type { McpServerState, McpToolInfo, McpServerStatus } from './mcp/manager.js';
 export { mcpFunctionName, mcpApprovalKey, transformMcpResult } from './mcp/mcp-tool.js';
-export { MCP_COMMAND, MCP_USAGE, argsFromFlags, mcpApprover, runMcpCommand, type McpGrant, type McpServerGrant } from './mcp/sfa-mcp.js';
+export { MCP_COMMAND, MCP_USAGE, argsFromFlags, mcpApprover, mcpNeedsApproval, runMcpCommand, type McpGrant, type McpServerGrant } from './mcp/sfa-mcp.js';
 export * from './tools/tools.js';
 export { ToolErrorType } from './tools/tool-error.js';
 export { ToolNames } from './tools/tool-names.js';

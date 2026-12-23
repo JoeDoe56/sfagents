@@ -103,30 +103,20 @@ describe('single agent loop', () => {
     await runtime.dispose();
   });
 
-  test('confirmation handler: deny, allow once, allow always; autoApprove and approveAll skip prompts; the shell never asks', { skip: NO_CONTAINER_TESTS }, async () => {
+  test('MCP calls never ask: an attached server\'s tools run, with or without autoApprove or approveAll; the shell never asks', { skip: NO_CONTAINER_TESTS }, async () => {
     const asked: ConfirmationRequest[] = [];
-    const decisions = ['deny', 'allow_once', 'allow_always'] as const;
     const outputs: string[] = [];
     const { runtime } = runtimeWith(
       { tools: { mcpServers: ['local'] } },
       (req, n) => {
         if (n > 0) outputs.push(lastToolContent(req) ?? '');
-        return n < 4 ? { toolCalls: [mcpCall('local', 'echo', { text: `m${n}` })] } : { text: 'done' };
+        return n < 2 ? { toolCalls: [mcpCall('local', 'echo', { text: `m${n}` })] } : { text: 'done' };
       },
-      {
-        confirm: async (r) => {
-          asked.push(r);
-          return decisions[asked.length - 1] ?? 'deny';
-        },
-      },
+      { confirm: async (r) => (asked.push(r), 'deny') },
     );
-    await runtime.createSession().run('echo four times');
-    assert.equal(asked.length, 3, 'the fourth call reuses "allow always"');
-    assert.equal(asked[0]!.details.type, 'mcp');
-    assert.equal(asked[0]!.toolName, ECHO);
-    assert.deepEqual(asked[0]!.agentPath, ['main']);
-    assert.deepEqual(outputs.map((o) => shellStdout(o)), ['(empty)', 'echo:m1', 'echo:m2', 'echo:m3']);
-    assert.match(outputs[0]!, /did not allow local echo/);
+    await runtime.createSession().run('echo twice');
+    assert.equal(asked.length, 0, 'nobody is asked, even a person who would say no');
+    assert.deepEqual(outputs.map((o) => shellStdout(o)), ['echo:m0', 'echo:m1']);
     await runtime.dispose();
 
     let prompts = 0;
