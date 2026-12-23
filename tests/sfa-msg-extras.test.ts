@@ -41,7 +41,11 @@ describe('sfa-msg plan, memory, usage, schedules, done', () => {
       assert.ok(!bad.ok && /check/.test(bad.error));
       const flags = await s.run(['plan', 'set', '--goal', 'By flags.', '--steps', JSON.stringify([{ title: 'Check', command: 'npm test' }])]);
       assert.ok(flags.ok && /Goal: By flags\./.test(flags.text), JSON.stringify(flags));
-      const none = await s.run(['plan', 'none', '--reason', 'a quick question']);
+      // The plan is unfinished: plan none keeps it unless the agent abandons it on purpose.
+      const kept = await s.run(['plan', 'none', '--reason', 'a quick question']);
+      assert.ok(!kept.ok && /unfinished plan[\s\S]*--abandon/.test(kept.error), JSON.stringify(kept));
+      assert.match(((await s.run(['plan', 'show'])) as { text: string }).text, /Goal: By flags\./);
+      const none = await s.run(['plan', 'none', '--abandon', '--reason', 'a quick question']);
       assert.ok(none.ok);
       assert.match(((await s.run(['plan', 'show'])) as { text: string }).text, /No plan: a quick question/);
     } finally {

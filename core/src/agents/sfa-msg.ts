@@ -24,7 +24,8 @@ export const MSG_USAGE = [
   '  sfa-msg sections list|fetch|add [--thread user|<agent>|<agent>#<n>] [--section <s>] [--title <t>] [--parent <s|null>] [--messages m1,m2-m5] [--merge s1,s2] [--revision <n>] [--page <n>] [--no-current]   add: a summary on stdin',
   '  sfa-msg output <call id> [--grep <regex>] [--page <n>]',
   '  sfa-msg control request                                      full control: JSON {reason, plan, folders} on stdin',
-  '  sfa-msg plan show|set|update|none|history [--revision <n>] [--reason <text>]   set: {goal, steps} JSON on stdin (last step: {"title": "Check", "command": "npm test"}); update: {goal?, steps?} on stdin with --revision',
+  '  sfa-msg plan show|set|update|none|history [--revision <n>] [--reason <text>] [--file <path|attachment>]   set: {goal, steps} JSON on stdin (last step: {"title": "Check", "command": "npm test"}); update: {goal?, steps?} on stdin with --revision; --file links the plan document it follows (SF Agents keeps a copy)',
+  '  sfa-msg plan file [--from <line>]                            SF Agents\' copy of the linked plan file; plan none keeps an unfinished plan unless --abandon',
   '  sfa-msg done [--verify]                                      finish the task; --verify runs the command of the plan\'s check step and refuses if it fails',
   '  sfa-msg memory show|add|edit|write [--revision <n>]          add/write: text on stdin; edit: {"old": "...", "new": "..."} on stdin',
   '  sfa-msg usage                                                context, account limits and spend',
@@ -39,8 +40,24 @@ export const MSG_USAGE = [
  * the text for the agent and throws a readable error. Absent parts are
  * refused with the reason (incognito has no memory, plans need the database).
  */
+/** A plan file the agent names: the argument, and where it ran the command (to read a path the way its shell would). */
+export interface PlanFileRef {
+  arg: string;
+  cwd?: string;
+  container?: { readRoots: readonly string[]; writeRoots: readonly string[]; hidden: readonly string[]; show?: (hostPath: string) => string };
+}
+
 export interface MsgExtras {
-  plan?: { show(): string; set(text: string, revision?: number): string; update(text: string, revision: number): string; none(reason: string): string; history(): string };
+  plan?: {
+    show(): string;
+    /** `file`: a plan file to link, as the agent named it (a path, or an attachment's id or name), resolved against `where`. */
+    set(text: string, revision?: number, file?: PlanFileRef): string;
+    update(text: string, revision: number, file?: PlanFileRef): string;
+    none(reason: string, abandon?: boolean): string;
+    history(): string;
+    /** SF Agents' copy of the linked plan file, from a line on. */
+    file(from?: number): string;
+  };
   memory?: { show(): string; add(text: string, revision?: number): string; edit(oldText: string, newText: string, revision?: number): string; write(text: string, revision: number): string };
   usage?: () => Promise<string>;
   schedules?: { add(cron: string, kind: 'note' | 'script', body: string): string; remove(id: string): string; list(): string };
@@ -66,7 +83,7 @@ export interface MsgGrant {
 const EXTRA_OPS = new Set(['waits', 'unwait', 'status', 'plan', 'done', 'memory', 'usage', 'schedule', 'schedules', 'unschedule']);
 
 /** plan, done, memory, usage and schedules. Throws readable errors. */
-async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin: string, signal: AbortSignal): Promise<HostCommandReply> {
+async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin: string, signal: AbortSignal, where: Omit<PlanFileRef, 'arg'> = {}): Promise<HostCommandReply> {
   // `done --verify` alone runs the plan's check.
   const s = split(op, op === 'done' && args[args.length - 1] === '--verify' ? [...args, ''] : args);
   if (typeof s === 'string') return { ok: false, error: s };
@@ -101,7 +118,15 @@ async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin
     case 'plan': {
       if (!x.plan) return { ok: false, error: 'Plans need the stored conversation; there is none here (incognito or no database).' };
       const sub = words[0];
+      const fileArg = str(flags, '--file');
+      const file = fileArg ? { arg: fileArg, ...where } : undefined;
+      if (fileArg && sub !== 'set' && sub !== 'update') return { ok: false, error: '--file goes with sfa-msg plan set or plan update.' };
       if (sub === 'show' || sub === undefined) return ok(x.plan.show());
+      if (sub === 'file') {
+        const from = int(flags, '--from');
+        if (typeof from === 'string') return { ok: false, error: from };
+        return ok(x.plan.file(from));
+      }
       if (sub === 'set') {
         // --goal and --steps (JSON list) work as well as the JSON on stdin.
         const goal = str(flags, '--goal');
@@ -115,23 +140,23 @@ async function runExtra(x: MsgExtras, op: string, args: readonly string[], stdin
               return { ok: false, error: '--steps takes a JSON list: [{"title": "..."}, {"title": "Check", "command": "npm test"}]' };
             }
           }
-          return ok(x.plan.set(JSON.stringify({ goal, steps }), rev));
+          return ok(x.plan.set(JSON.stringify({ goal, steps }), rev, file));
         }
-        if (!body) return { ok: false, error: 'The plan comes on stdin as JSON: {"goal": "...", "steps": [{"title": "..."}, {"title": "Check", "command": "npm test"}]}' };
-        return ok(x.plan.set(body, rev));
+        if (!body) return { ok: false, error: 'The plan comes on stdin as JSON: {"goal": "...", "steps": [{"title": "..."}, {"title": "Check", "command": "npm test"}]} (add --file <path> to link the plan document it comes from)' };
+        return ok(x.plan.set(body, rev, file));
       }
       if (sub === 'update') {
         if (rev === undefined) return { ok: false, error: 'sfa-msg plan update needs --revision <n> (the one plan show printed).' };
-        if (!body) return { ok: false, error: 'The change comes on stdin as JSON: {"goal": "..."} and/or {"steps": [...]} (the whole list).' };
-        return ok(x.plan.update(body, rev));
+        if (!body && !file) return { ok: false, error: 'The change comes on stdin as JSON: {"goal": "..."} and/or {"steps": [...]} (the whole list), and/or --file <path> to link a plan file.' };
+        return ok(x.plan.update(body || '{}', rev, file));
       }
       if (sub === 'history') return ok(x.plan.history());
       if (sub === 'none') {
         const reason = str(flags, '--reason') ?? body;
         if (!reason?.trim()) return { ok: false, error: 'sfa-msg plan none --reason "why no plan or check is needed"' };
-        return ok(x.plan.none(reason));
+        return ok(x.plan.none(reason, flags.get('--abandon') === true));
       }
-      return { ok: false, error: 'sfa-msg plan show|set|update|none|history' };
+      return { ok: false, error: 'sfa-msg plan show|set|update|none|history|file' };
     }
     case 'done':
       if (!x.done) return { ok: false, error: 'sfa-msg done is not available here.' };
@@ -182,8 +207,8 @@ type Parsed = { ok: true; params: MessageParams } | { ok: false; error: string }
 
 const NO_BLOCKING = 'keep working, or end your turn if there is nothing else to do; messages from the person and agents reach you either way.';
 
-const FLAGS_WITH_VALUE = new Set(['--agent', '--from', '--to', '--kind', '--until', '--note', '--reason', '--verify', '--goal', '--steps', '--section', '--summary', '--thread', '--timeout', '--reply-to', '--page', '--before', '--limit', '--title', '--parent', '--messages', '--merge', '--revision', '--grep']);
-const BOOLEAN_FLAGS = new Set(['--script', '--wait', '--no-wait', '--titles', '--no-current']);
+const FLAGS_WITH_VALUE = new Set(['--file', '--agent', '--from', '--to', '--kind', '--until', '--note', '--reason', '--verify', '--goal', '--steps', '--section', '--summary', '--thread', '--timeout', '--reply-to', '--page', '--before', '--limit', '--title', '--parent', '--messages', '--merge', '--revision', '--grep']);
+const BOOLEAN_FLAGS = new Set(['--abandon', '--script', '--wait', '--no-wait', '--titles', '--no-current']);
 
 /** The options each command takes. Others are refused: an ignored one would look as if it had worked. */
 const FLAGS_OF = new Map<string, readonly string[]>([
@@ -200,7 +225,7 @@ const FLAGS_OF = new Map<string, readonly string[]>([
   ['output', ['--grep', '--page']],
   ['thread', ['--thread', '--limit']],
   ['control', []],
-  ['plan', ['--revision', '--reason', '--goal', '--steps']],
+  ['plan', ['--revision', '--reason', '--goal', '--steps', '--file', '--from', '--abandon']],
   ['done', ['--verify']],
   ['memory', ['--revision']],
   ['usage', []],
@@ -390,7 +415,7 @@ export function msgHelp(sub: string | undefined): string {
 }
 
 /** Runs one sfa-msg command line. */
-export async function runMsgCommand(grant: MsgGrant | undefined, args: readonly string[], o: { stdin?: string; callId?: string; signal: AbortSignal }): Promise<HostCommandReply> {
+export async function runMsgCommand(grant: MsgGrant | undefined, args: readonly string[], o: { stdin?: string; callId?: string; signal: AbortSignal; cwd?: string; container?: PlanFileRef['container'] }): Promise<HostCommandReply> {
   if (!grant) return { ok: false, error: 'This agent has no sfa-msg here.' };
   if (!args.length) return { ok: false, error: MSG_USAGE };
   if (args.includes('--help') || args.includes('-h')) {
@@ -399,7 +424,7 @@ export async function runMsgCommand(grant: MsgGrant | undefined, args: readonly 
     return { ok: true, text: msgHelp(sub) };
   }
   if (args[0] === 'wait' && args.includes('--until')) return runExtra(grant.extras ?? {}, 'wait', args.slice(1), o.stdin ?? '', o.signal);
-  if (EXTRA_OPS.has(args[0]!)) return runExtra(grant.extras ?? {}, args[0]!, args.slice(1), o.stdin ?? '', o.signal);
+  if (EXTRA_OPS.has(args[0]!)) return runExtra(grant.extras ?? {}, args[0]!, args.slice(1), o.stdin ?? '', o.signal, { ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.container ? { container: o.container } : {}) });
   // `reply` without a message id answers the agent that wrote (thread runs).
   const answer = args[0] === 'reply' && args.length === 1 ? grant.answer : undefined;
   if (args[0] === 'reply' && args.length === 1 && !answer) return { ok: false, error: 'No agent wrote to you here. To answer the person, use sfa-msg send user, or sfa-msg reply <message id> for an inline reply.' };

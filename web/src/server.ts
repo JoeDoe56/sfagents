@@ -1329,6 +1329,14 @@ export class WebServer {
       }
       case 'PUT plan':
         return sendJson(res, 200, { plan: this.editPlan((await readJson(req)) as { goal?: unknown; steps?: unknown; revision?: unknown }) });
+      case 'GET plan-file': {
+        // SF Agents' copy of the file the shown thread's plan links to.
+        const db = this.options.conversation.database;
+        const view = this.planView();
+        const file = db && view ? new PlanStore(db).file(view.thread) : undefined;
+        if (!file) throw new HttpError(404, 'The plan links no plan file.');
+        return sendJson(res, 200, { ...file.source, text: file.text });
+      }
       case 'GET state':
         return sendJson(res, 200, this.snapshot());
       case 'GET activity':

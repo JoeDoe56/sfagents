@@ -15,7 +15,7 @@ export type { ProjectWatcher } from './agents/watch.js';
 export { ThreadService, ThreadRecorder, ThreadBusyError, threadKey, threadPair, threadMessages, THREADS_DIR_NAME } from './agents/threads.js';
 export type { ThreadInfo, ThreadLease } from './agents/threads.js';
 export * from './runtime/events.js';
-export { AgentRuntime, AgentSession, withModel, budgetTokens, budgetDay, BUDGET_WRAP_UP, buildSystemPrompt, withStepContext, appendToLast, nowLine, requestNote } from './runtime/runtime.js';
+export { AgentRuntime, AgentSession, withModel, budgetTokens, budgetDay, BUDGET_WRAP_UP, buildSystemPrompt, withStepContext, appendToLast, nowLine, requestNote, keepPlanFile, planFileText } from './runtime/runtime.js';
 export type { InboxItem, SendOptions } from './runtime/runtime.js';
 export type { RuntimeOptions } from './runtime/runtime.js';
 export * from './providers/types.js';
@@ -102,10 +102,10 @@ export type { ConversationStore, HeaderInfo, OpenReport, StoreIO } from './conve
 export { ConversationDatabase, SqliteConversationStore, globalMessageId, localMessageId, ftsQuery, VECTOR_DIMS } from './conversation/sqlite-store.js';
 export type { IndexHit } from './conversation/sqlite-store.js';
 export type { ScheduleRow } from './conversation/sqlite-store.js';
-export { PlanStore, PlanError, PlanRevisionError, parsePlan, planChanges, showPlan, allowedBeforePlan, commandAllowedBeforePlan, CHECK_COMMAND } from './conversation/plans.js';
+export { PlanStore, PlanError, PlanRevisionError, parsePlan, planChanges, showPlan, allowedBeforePlan, commandAllowedBeforePlan, CHECK_COMMAND, planFinished, MAX_PLAN_FILE_BYTES } from './conversation/plans.js';
 export { statusReport } from './conversation/status.js';
 export type { StatusReport, StatusStep, StatusInput, AgentStateKind } from './conversation/status.js';
-export type { Plan, PlanStep, PlanView, StepState } from './conversation/plans.js';
+export type { Plan, PlanSource, PlanStep, PlanView, StepState } from './conversation/plans.js';
 export { ConversationLock, ConversationLockedError, forceUnlock, readLock } from './conversation/lock.js';
 export type { LockInfo } from './conversation/lock.js';
 export {

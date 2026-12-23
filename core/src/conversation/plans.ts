@@ -5,6 +5,7 @@
  * that were replaced stay in the thread's plan history. Nothing here runs a command; the runtime and sfa-msg call these functions.
  */
 
+import { createHash } from 'node:crypto';
 import type { ConversationDatabase } from './sqlite-store.js';
 
 /** What runs the check. Older plans have this as the check step's command, which names no real check. */
@@ -25,9 +26,36 @@ export interface PlanStep {
   steps?: PlanStep[];
 }
 
+/**
+ * The file a plan was written from (a plan document in the workspace, or an
+ * attachment). SF Agents keeps its own copy with the thread, so the agent can
+ * read it again after its context drops older exchanges or the file changes.
+ */
+export interface PlanSource {
+  /** The file's name. */
+  name: string;
+  /** Where it came from, as the agent named it (a path, or "attachment <id>"). */
+  from: string;
+  /** SHA-256 of the copy (plan_files). */
+  sha: string;
+  bytes: number;
+  /** When the copy was made. */
+  saved: string;
+}
+
 export interface Plan {
   goal: string;
   steps: PlanStep[];
+  /** The plan file it links to; kept through updates. Set by SF Agents, never by the plan JSON. */
+  source?: PlanSource;
+}
+
+/** The largest plan file SF Agents keeps a copy of. */
+export const MAX_PLAN_FILE_BYTES = 4 * 1024 * 1024;
+
+/** Whether a plan's check step is done (the plan is finished). */
+export function planFinished(plan: Plan): boolean {
+  return plan.steps.at(-1)?.state === 'done';
 }
 
 export interface PlanView {
@@ -111,7 +139,10 @@ export function planChanges(before: Plan, after: Plan): string {
 /** The plan as text for the agent (sfa-msg plan show). */
 export function showPlan(view: PlanView): string {
   if (view.plan) {
-    const out = [`Goal: ${view.plan.goal}`, `Plan (revision ${view.revision}):`];
+    const out = [`Goal: ${view.plan.goal}`];
+    const src = view.plan.source;
+    if (src) out.push(`Plan file: ${src.name} (from ${src.from}, ${src.bytes} bytes). SF Agents keeps a copy: read it with sfa-msg plan file [--from <line>] whenever you need its details.`);
+    out.push(`Plan (revision ${view.revision}):`);
     const walk = (steps: PlanStep[], depth: number, prefix: string): void => {
       steps.forEach((s, i) => {
         const n = prefix ? `${prefix}.${i + 1}` : `${i + 1}`;
@@ -201,8 +232,28 @@ export class PlanStore {
     };
   }
 
-  /** Writes the thread's plan (JSON text or an object). Replaces the active plan. */
-  set(thread: string, input: string | unknown, expectedRevision?: number): PlanView {
+  /** Keeps a copy of a plan file with the conversation; the PlanSource to pass to set or update. */
+  keepFile(name: string, from: string, data: Buffer): PlanSource {
+    if (!data.length) throw new PlanError(`${from} is empty.`);
+    if (data.length > MAX_PLAN_FILE_BYTES) throw new PlanError(`${from} is ${data.length} bytes; a plan file can be at most ${MAX_PLAN_FILE_BYTES}.`);
+    const sha = createHash('sha256').update(data).digest('hex');
+    const saved = this.now();
+    this.db.putPlanFile(sha, data, saved);
+    return { name, from, sha, bytes: data.length, saved };
+  }
+
+  /** SF Agents' copy of the plan file of the thread's plan, or undefined when it links to none. */
+  file(thread: string): { source: PlanSource; text: string } | undefined {
+    const source = this.view(thread).plan?.source;
+    const data = source ? this.db.planFile(source.sha) : undefined;
+    return source && data ? { source, text: data.toString('utf8') } : undefined;
+  }
+
+  /**
+   * Writes the thread's plan (JSON text or an object). Replaces the active plan. With `source` it links that
+   * plan file; without, a link of the plan it replaces stays while that plan is unfinished (the same work).
+   */
+  set(thread: string, input: string | unknown, expectedRevision?: number, source?: PlanSource): PlanView {
     let raw: unknown = input;
     if (typeof input === 'string') {
       try {
@@ -214,23 +265,34 @@ export class PlanStore {
     const plan = parsePlan(raw);
     const cur = this.view(thread);
     if (expectedRevision !== undefined && expectedRevision !== cur.revision) throw new PlanRevisionError(expectedRevision, cur.revision);
-    return this.save(thread, cur.revision + 1, plan, undefined, true);
+    const link = source ?? (cur.plan && !planFinished(cur.plan) ? cur.plan.source : undefined);
+    return this.save(thread, cur.revision + 1, link ? { ...plan, source: link } : plan, undefined, true);
   }
 
-  /** Changes the goal and/or the steps. Refused when the revision is not the current one. */
-  update(thread: string, patch: { goal?: string; steps?: unknown }, expectedRevision: number): PlanView {
+  /** Changes the goal and/or the steps, and/or links a plan file. Refused when the revision is not the current one. The link stays. */
+  update(thread: string, patch: { goal?: string; steps?: unknown }, expectedRevision: number, source?: PlanSource): PlanView {
     const cur = this.view(thread);
     if (!cur.plan) throw new PlanError('There is no plan to update. Write one with sfa-msg plan set.');
     if (expectedRevision !== cur.revision) throw new PlanRevisionError(expectedRevision, cur.revision);
     const plan = parsePlan({ goal: patch.goal ?? cur.plan.goal, steps: patch.steps ?? cur.plan.steps });
-    return this.save(thread, cur.revision + 1, plan);
+    const link = source ?? cur.plan.source;
+    return this.save(thread, cur.revision + 1, link ? { ...plan, source: link } : plan);
   }
 
-  /** The thread needs no plan or check (a question, a lookup, a reply). Clears any plan. */
-  none(thread: string, reason: string): PlanView {
+  /**
+   * The thread needs no plan or check (a question, a lookup, a reply). An unfinished plan is kept (a "continue"
+   * or a question on the side needs no plan none), unless `abandon` drops it on purpose; a finished one is cleared.
+   */
+  none(thread: string, reason: string, abandon = false): PlanView {
     const why = reason.trim();
     if (!why) throw new PlanError('plan none needs a reason');
-    return this.save(thread, this.view(thread).revision + 1, undefined, why, true);
+    const cur = this.view(thread);
+    if (cur.plan && !planFinished(cur.plan) && !abandon) {
+      throw new PlanError(
+        `The thread has an unfinished plan (revision ${cur.revision}: ${cur.plan.goal}). It stays, with its plan file: a question on the side or a "continue" needs no plan none, so just go on. To drop the plan on purpose, run sfa-msg plan none --abandon --reason "…".`,
+      );
+    }
+    return this.save(thread, cur.revision + 1, undefined, why, true);
   }
 
   /** The command the check step runs. Undefined without a plan, or when an older plan names no real command. */

@@ -35,10 +35,32 @@ export function planBox(view) {
     title: 'Plan',
     rows: [
       createRow({ title: view.plan.goal, wrap: true }),
+      ...(view.plan.source ? [createRow({ icon: 'doc.text', title: view.plan.source.name, subtitle: `Plan file · ${view.plan.source.from}`, accessory: 'chevron', wrap: true, onTap: () => openPlanFile(view.plan.source) })] : []),
       ...flatSteps(view.plan.steps).map((entry) => stepRow(entry)),
       createRow({ title: 'Edit Plan', tintTitle: true, onTap: () => openPlanEditor(view) }),
     ],
   }).el;
+}
+
+/** SF Agents' copy of the plan file the plan follows, as text. */
+export function openPlanFile(source) {
+  openSheet({
+    title: source.name,
+    detents: ['large'],
+    className: 'step-sheet',
+    build(sheet) {
+      const pre = el('pre', 'step-note-text', 'Loading…');
+      sheet.body.append(pre);
+      fetch('/api/plan-file')
+        .then(async (res) => {
+          const body = await res.json().catch(() => null);
+          if (!res.ok) throw new Error(body?.error ?? 'SF Agents could not be reached.');
+          pre.textContent = body.text;
+          sheet.refresh();
+        })
+        .catch((error) => (pre.textContent = error.message));
+    },
+  });
 }
 
 export function openPlanEditor(view) {

@@ -12,7 +12,7 @@ import { networkLog } from '../container/network-log.js';
 import { useJobDatabase } from '../tools/background-jobs.js';
 import type { ConversationDatabase } from '../conversation/sqlite-store.js';
 import { containerManager, CONTAINER_WORKSPACES } from '../container/containers.js';
-import type { MsgExtras } from '../agents/sfa-msg.js';
+import type { MsgExtras, PlanFileRef } from '../agents/sfa-msg.js';
 import { UiService, ContainerUiAdapter, WindowsUiAdapter } from '../ui/ui.js';
 import { FullControlManager, RollbackJournal } from './full-control.js';
 import { GitHubPullRequests } from '../git/github.js';
@@ -66,7 +66,8 @@ import { ShellTool } from '../tools/shell.js';
 import { AppSettings } from '../settings/settings.js';
 import { sfagentsHome } from '../settings/home.js';
 import { memoryBlock, AgentMemory } from '../memory/memory.js';
-import { PlanStore, commandAllowedBeforePlan, showPlan } from '../conversation/plans.js';
+import { PlanError, PlanStore, commandAllowedBeforePlan, planFinished, showPlan, type PlanSource } from '../conversation/plans.js';
+import { canonicalPath, isPathWithinRoot } from '../utils/paths.js';
 import { statusReport } from '../conversation/status.js';
 import { usageLine, usageReport } from '../usage/usage-report.js';
 import type { PlanUsage } from '../providers/usage.js';
@@ -111,6 +112,62 @@ export function withStepContext(messages: readonly ChatMessage[], system: string
   if (last.role === 'tool') out[out.length - 1] = { ...last, content: `${last.content}\n\n${note}` };
   else if (last.role === 'user') out[out.length - 1] = { ...last, content: typeof last.content === 'string' ? `${last.content}\n\n${note}` : [...last.content, { type: 'text', text: note }] };
   return out;
+}
+
+/** Lines of a plan file `sfa-msg plan file` prints at once. */
+const PLAN_FILE_PAGE_LINES = 400;
+const PLAN_FILE_PAGE_CHARS = 40_000;
+
+/** SF Agents' copy of the thread's plan file, numbered, from a line on (a page at a time). */
+export function planFileText(plans: PlanStore, thread: string, from = 1): string {
+  const file = plans.file(thread);
+  if (!file) return 'The plan links no plan file. Link one with sfa-msg plan update --revision <n> --file <path> (or plan set --file).';
+  const lines = file.text.split('\n');
+  const start = Math.max(1, from);
+  if (start > lines.length) return `${file.source.name} has ${lines.length} lines.`;
+  const out: string[] = [];
+  let chars = 0;
+  let n = start;
+  for (; n <= lines.length && n - start < PLAN_FILE_PAGE_LINES; n++) {
+    const line = `${n}\t${lines[n - 1]}`;
+    if (chars + line.length > PLAN_FILE_PAGE_CHARS && out.length) break;
+    out.push(line);
+    chars += line.length + 1;
+  }
+  const head = `${file.source.name} (SF Agents' copy, saved ${localStamp(Date.parse(file.source.saved))}; from ${file.source.from}). Lines ${start}–${n - 1} of ${lines.length}:`;
+  const more = n <= lines.length ? `\n[More: sfa-msg plan file --from ${n}]` : '';
+  return `${head}\n${out.join('\n')}${more}`;
+}
+
+/**
+ * Keeps a copy of the plan file the agent names: an attachment of the conversation (its id or name), or a file
+ * its shell can read (in /workspaces or a project folder, not one the container hides).
+ */
+export function keepPlanFile(plans: PlanStore, conversation: ConversationService, ref: PlanFileRef): PlanSource {
+  const arg = ref.arg.trim();
+  for (let i = conversation.state.messages.length - 1; i >= 0; i--) {
+    const a = conversation.state.messages[i]!.attachments?.find((x) => x.id === arg || x.name === arg);
+    if (!a) continue;
+    const data = conversation.readAttachment(a);
+    if (!data) throw new PlanError(`The attachment ${a.name} is no longer stored.`);
+    return plans.keepFile(a.name, `attachment ${a.id}`, data);
+  }
+  const c = ref.container;
+  const abs = path.isAbsolute(arg) ? arg : ref.cwd ? path.resolve(ref.cwd, arg) : undefined;
+  const shown = abs ? (c?.show?.(abs) ?? arg) : arg;
+  if (!abs || !c) throw new PlanError(`${arg} is neither an attachment of this conversation nor a file in your workspace.`);
+  const real = canonicalPath(abs);
+  const inside = (roots: readonly string[]) => roots.some((r) => isPathWithinRoot(real, canonicalPath(r)));
+  if (!inside([...c.writeRoots, ...c.readRoots]) || (!inside(c.writeRoots) && c.hidden.some((h) => isPathWithinRoot(real, canonicalPath(h))))) {
+    throw new PlanError(`${shown} is not one of your files: a plan file is in /workspaces, a project folder under /roots, or an attachment.`);
+  }
+  let data: Buffer;
+  try {
+    data = fs.readFileSync(real);
+  } catch {
+    throw new PlanError(`There is no file at ${shown}.`);
+  }
+  return plans.keepFile(path.basename(real), shown, data);
 }
 
 /** The local date and time, as the model reads it ("Now: Monday, 21 December 2026, 07:05 (UTC+01:00)"). */
@@ -642,7 +699,10 @@ export class AgentRuntime implements AgentMessenger {
     const thread = role === 'thread' ? link.partner?.thread : conversation.threadId;
     if (!db || !thread) return undefined;
     const plans = new PlanStore(db);
-    const start = plans.view(thread).revision;
+    const at = plans.view(thread);
+    // An unfinished plan carries over: "continue" or a question on the side goes on with it, no new plan needed.
+    if (at.plan && !planFinished(at.plan)) return undefined;
+    const start = at.revision;
     return (command) => {
       if (plans.view(thread).revision > start) return undefined;
       const r = commandAllowedBeforePlan(command);
@@ -683,18 +743,20 @@ export class AgentRuntime implements AgentMessenger {
     const thread = role === 'thread' ? link.partner?.thread : conversation.threadId;
     const plans = db && thread ? new PlanStore(db) : undefined;
     if (plans && thread) {
+      const link = (ref: PlanFileRef | undefined): PlanSource | undefined => (ref ? keepPlanFile(plans, conversation, ref) : undefined);
       extras.plan = {
         show: () => plans.show(thread),
-        set: (text, revision) => `Plan saved (revision ${plans.set(thread, text, revision).revision}).\n${plans.show(thread)}`,
-        update: (text, revision) => {
+        set: (text, revision, file) => `Plan saved (revision ${plans.set(thread, text, revision, link(file)).revision}).\n${plans.show(thread)}`,
+        update: (text, revision, file) => {
           let patch: { goal?: string; steps?: unknown };
           try {
             patch = JSON.parse(text) as typeof patch;
           } catch (error) {
             throw new Error(`The change is not valid JSON: ${getErrorMessage(error)}`);
           }
-          return `Plan updated (revision ${plans.update(thread, patch, revision).revision}).\n${plans.show(thread)}`;
+          return `Plan updated (revision ${plans.update(thread, patch, revision, link(file)).revision}).\n${plans.show(thread)}`;
         },
+        file: (from) => planFileText(plans, thread, from),
         history: () =>
           plans
             .history(thread)
@@ -703,8 +765,8 @@ export class AgentRuntime implements AgentMessenger {
         none: (reason) => `Noted: no plan or check needed (${reason.trim()}). Finish with sfa-msg done when the task is complete.`,
       };
       const none = extras.plan.none;
-      extras.plan.none = (reason) => {
-        plans.none(thread, reason);
+      extras.plan.none = (reason, abandon) => {
+        plans.none(thread, reason, abandon);
         return none(reason);
       };
     }

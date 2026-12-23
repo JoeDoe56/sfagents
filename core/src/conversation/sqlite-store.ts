@@ -153,6 +153,7 @@ function openDatabase(file: string): Database {
       updated TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS plan_history (thread TEXT NOT NULL, revision INTEGER NOT NULL, plan TEXT NOT NULL, replaced TEXT NOT NULL, PRIMARY KEY (thread, revision));
+    CREATE TABLE IF NOT EXISTS plan_files (sha TEXT PRIMARY KEY, data BLOB NOT NULL, saved TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS reactions (thread TEXT NOT NULL REFERENCES threads(id), target TEXT NOT NULL, message TEXT NOT NULL REFERENCES messages(id), emoji TEXT NOT NULL, PRIMARY KEY (thread, target));
     CREATE TABLE IF NOT EXISTS read_state (thread TEXT PRIMARY KEY REFERENCES threads(id), message TEXT NOT NULL, time TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, json TEXT NOT NULL);
@@ -467,6 +468,16 @@ export class ConversationDatabase {
         .run(thread, rec.revision, rec.plan ?? null, rec.noneReason ?? null, rec.updated);
     });
     this.onPlan?.(thread);
+  }
+
+  /** SF Agents' copy of a plan file, by its SHA-256 (the same file is kept once). */
+  putPlanFile(sha: string, data: Buffer, saved: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO plan_files (sha, data, saved) VALUES (?, ?, ?)').run(sha, data, saved);
+  }
+
+  planFile(sha: string): Buffer | undefined {
+    const r = this.db.prepare('SELECT data FROM plan_files WHERE sha = ?').get(sha);
+    return r ? Buffer.from(r['data'] as Uint8Array) : undefined;
   }
 
   /** Plans a thread had before its current one, newest first. */
