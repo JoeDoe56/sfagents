@@ -21,22 +21,6 @@ function safeBottom() {
   return bottomProbe.getBoundingClientRect().height;
 }
 
-/**
- * Where a sheet body's content ends (px from the body's top, with its bottom
- * padding). scrollHeight is never less than the body's own height, and the
- * body fills the sheet: read while the sheet opened, the "medium" height grew
- * with the sheet each frame and pushed it up past where it should stop.
- */
-function contentBottom(body) {
-  let bottom = 0;
-  for (const child of body.children) {
-    if (child.hasAttribute('data-sf-surface')) continue;
-    if (!(child instanceof HTMLElement) || !child.offsetParent) continue;
-    bottom = Math.max(bottom, child.offsetTop + child.offsetHeight);
-  }
-  return bottom + (parseFloat(getComputedStyle(body).paddingBottom) || 0);
-}
-
 let openSheets = 0;
 /** Whether any modal sheet is open. */
 export function sheetOpen() {
@@ -85,7 +69,7 @@ export function openSheet(options) {
     detents: options.detents?.length ? options.detents : ['large'],
     header,
     label: options.title,
-    mediumHeight: () => (options.mediumHeight ? options.mediumHeight(ctx) : (sheet.body.querySelector('[data-medium-end]')?.offsetTop ?? contentBottom(sheet.body)) + 16 + safeBottom()),
+    mediumHeight: () => (options.mediumHeight ? options.mediumHeight(ctx) : (sheet.body.querySelector('[data-medium-end]')?.offsetTop ?? sheet.body.scrollHeight) + 16 + safeBottom()),
     onDetent: (d) => d && options.onDetent?.(d),
     onDirty: (on) => header.buttons.confirm?.setTint(on ? 'action' : null),
     onClose: () => {
