@@ -200,7 +200,11 @@ export function openSettingsSheet(device) {
             anchor: row.el,
             align: 'end',
             groups: [
-              [{ label: 'Rename', symbol: 'pencil', action: () => renameProvider(p) }],
+              [
+                { label: 'Rename', symbol: 'pencil', action: () => renameProvider(p) },
+                // A Claude provider signs in again under its own name (agent files keep it).
+                ...(p.kind === 'anthropic' ? [{ label: 'Sign In Again', symbol: 'arrow.clockwise', action: () => openAddProvider(data, { again: p }) }] : []),
+              ],
               [{ label: 'Remove', symbol: 'trash', role: 'destructive', action: () => removeProvider(p) }],
             ],
           }),
@@ -624,7 +628,8 @@ export function openSettingsSheet(device) {
 // ------------------------------------------------------------------ adding a provider
 
 /** The Add Provider sheet: pick a kind, then a name and the key, or sign in. */
-export function openAddProvider(data) {
+export function openAddProvider(data, options = {}) {
+  const again = options.again ?? null; // a Claude provider signing in again
   let step = null; // the kind being added
   let signIn = null; // {id, url}
   let finish = null; // submits the current step
@@ -662,7 +667,9 @@ export function openAddProvider(data) {
   function renderKind(k) {
     step = k.kind;
     ctx.setTitle(k.title);
-    const name = field({ label: 'Name', value: suggestions[k.kind] ?? k.title, autocomplete: 'off' });
+    if (again) ctx.setTitle('Sign In Again');
+    const name = field({ label: 'Name', value: again ? again.name : suggestions[k.kind] ?? k.title, autocomplete: 'off' });
+    if (again) name.input.disabled = true;
     const back = createRow({
       icon: 'chevron.left',
       title: 'All Providers',
@@ -674,7 +681,7 @@ export function openAddProvider(data) {
         renderKinds();
       },
     });
-    const nodes = [section(null, [back])];
+    const nodes = again ? [] : [section(null, [back])];
     const status = el('p', 'sf-section-note st-status');
     if (k.kind === 'openrouter' || k.kind === 'custom') {
       const url = k.kind === 'custom' ? field({ label: 'Endpoint', placeholder: 'http://127.0.0.1:8080/v1', inputmode: 'url' }) : null;
@@ -701,7 +708,7 @@ export function openAddProvider(data) {
       const start = createRow({ title: openai ? 'Sign In with ChatGPT' : 'Sign In with Claude', tintTitle: true, center: true, onTap: () => startSignIn() });
       const cancelRow = createRow({ title: 'Cancel Sign-In', destructive: true, center: true, onTap: () => restart('') });
       nodes.push(
-        section(null, [name.row], openai ? 'Signs in with your ChatGPT plan through Codex; usage counts against the plan, not API billing.' : 'Signs in with your Claude plan (Pro or Max) and keeps a long-lived token in the keyring.'),
+        section(null, [name.row], openai ? 'Signs in with your ChatGPT plan through Codex; usage counts against the plan, not API billing.' : again ? 'Replaces the sign-in of this provider. Agents that use it keep working.' : 'Signs in with your Claude plan (Pro or Max). The sign-in is kept in the keyring; Claude Code gets it only while it runs.'),
         section(null, [start], 'Sign in on the computer SF Agents runs on: the page opens in a new tab there.'),
         status,
       );
@@ -713,7 +720,7 @@ export function openAddProvider(data) {
         signIn = null;
         stop();
         stop = () => {};
-        name.input.disabled = false;
+        name.input.disabled = !!again;
         start.update({ title: openai ? 'Sign In with ChatGPT' : 'Sign In with Claude', disabled: false });
         cancelRow.el.remove();
         status.classList.remove('st-done');
@@ -756,7 +763,7 @@ export function openAddProvider(data) {
       if (data.state === 'done') {
         signIn.state = 'done';
         const who = data.provider?.account && data.provider.account !== 'Claude plan' ? ` as ${data.provider.account}` : '';
-        status.replaceChildren(sym('checkmark.circle.fill', 15), document.createTextNode(` Signed in${who}. Added “${data.provider?.name}”.`));
+        status.replaceChildren(sym('checkmark.circle.fill', 15), document.createTextNode(again ? ` Signed in${who}. “${data.provider?.name}” uses the new sign-in.` : ` Signed in${who}. Added “${data.provider?.name}”.`));
         status.classList.add('st-done');
         ctx.body.querySelectorAll('.sf-row').forEach((r) => r.classList.add('disabled'));
         // A moment to see it, then the sheet goes.
@@ -765,6 +772,7 @@ export function openAddProvider(data) {
     });
   }
 
-  renderKinds();
+  if (again) renderKind(KINDS.find((k) => k.kind === 'anthropic'));
+  else renderKinds();
   return ctx;
 }
