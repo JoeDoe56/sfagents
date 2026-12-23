@@ -1,6 +1,7 @@
 /**
  * A 5-field cron expression (minute hour day-of-month month day-of-week), in
- * UTC: ranges, steps, lists and names (jan–dec, sun–sat). Day-of-week 7 is
+ * this computer's local time, as cron itself reads it ("0 9 * * *" is 9 in the
+ * morning here, also across daylight saving): ranges, steps, lists and names (jan–dec, sun–sat). Day-of-week 7 is
  * Sunday too. When both day fields are restricted, a day matches if either
  * does (the usual cron rule). No dependency.
  */
@@ -107,33 +108,35 @@ export function parseCron(source: string): CronSpec {
 }
 
 function dayMatches(spec: CronSpec, date: Date): boolean {
-  if (!spec.months.has(date.getUTCMonth() + 1)) return false;
-  const domOk = spec.days.has(date.getUTCDate());
-  const dowOk = spec.weekdays.has(date.getUTCDay());
+  if (!spec.months.has(date.getMonth() + 1)) return false;
+  const domOk = spec.days.has(date.getDate());
+  const dowOk = spec.weekdays.has(date.getDay());
   if (spec.domRestricted && spec.dowRestricted) return domOk || dowOk;
   return domOk && dowOk;
 }
 
 /**
- * The first tick strictly after `after` (UTC, to the minute), or null when
+ * The first tick strictly after `after` (local time, to the minute), or null when
  * none exists within five years (for example February 30).
  */
 export function nextCronRun(spec: CronSpec, after: Date): Date | null {
-  const start = new Date(Date.UTC(after.getUTCFullYear(), after.getUTCMonth(), after.getUTCDate(), after.getUTCHours(), after.getUTCMinutes() + 1));
+  const start = new Date(after.getFullYear(), after.getMonth(), after.getDate(), after.getHours(), after.getMinutes() + 1);
   const sortedHours = [...spec.hours].sort((a, b) => a - b);
   const sortedMinutes = [...spec.minutes].sort((a, b) => a - b);
   const limit = start.getTime() + 5 * 366 * 86_400_000;
-  const day = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate()));
+  const day = new Date(start.getFullYear(), start.getMonth(), start.getDate());
   while (day.getTime() <= limit) {
     if (dayMatches(spec, day)) {
       for (const h of sortedHours) {
         for (const m of sortedMinutes) {
-          const t = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), h, m);
-          if (t >= start.getTime()) return new Date(t);
+          const t = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m);
+          // A time that does not exist on a day the clocks go forward is skipped.
+          if (t.getHours() !== h || t.getMinutes() !== m) continue;
+          if (t.getTime() >= start.getTime()) return t;
         }
       }
     }
-    day.setUTCDate(day.getUTCDate() + 1);
+    day.setDate(day.getDate() + 1);
   }
   return null;
 }

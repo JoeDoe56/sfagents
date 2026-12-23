@@ -1,4 +1,5 @@
 import { networkAtLeast } from '../container/network.js';
+import { localStamp } from '../utils/local-time.js';
 import { saveMcpFile } from '../mcp/media.js';
 import { recordMcpApp } from '../mcp/sfa-mcp.js';
 import type { McpAnswer, McpQuestion } from '../mcp/manager.js';
@@ -67,7 +68,7 @@ import { sfagentsHome } from '../settings/home.js';
 import { memoryBlock, AgentMemory } from '../memory/memory.js';
 import { PlanStore, commandAllowedBeforePlan, showPlan } from '../conversation/plans.js';
 import { statusReport } from '../conversation/status.js';
-import { usageReport } from '../usage/usage-report.js';
+import { usageLine, usageReport } from '../usage/usage-report.js';
 import type { PlanUsage } from '../providers/usage.js';
 import { UsageWarnings } from '../providers/usage-warnings.js';
 import type { Scheduler } from '../schedule/scheduler.js';
@@ -697,7 +698,7 @@ export class AgentRuntime implements AgentMessenger {
         history: () =>
           plans
             .history(thread)
-            .map((h) => `Replaced ${h.replaced.slice(0, 16).replace('T', ' ')} UTC\n${showPlan({ thread, revision: h.revision, plan: h.plan })}`)
+            .map((h) => `Replaced ${localStamp(Date.parse(h.replaced))}\n${showPlan({ thread, revision: h.revision, plan: h.plan })}`)
             .join('\n\n') || 'No earlier plans in this thread.',
         none: (reason) => `Noted: no plan or check needed (${reason.trim()}). Finish with sfa-msg done when the task is complete.`,
       };
@@ -725,7 +726,7 @@ export class AgentRuntime implements AgentMessenger {
     const scheduler = this.scheduler;
     if (scheduler) {
       const line = (r: { id: string; cron: string; kind: string; body: string; paused: boolean; nextRun: number | null }) =>
-        `${r.id}  ${r.cron}  ${r.kind}${r.paused ? ' (paused)' : ''}  next ${r.nextRun ? new Date(r.nextRun).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'never'}  ${r.body.split('\n')[0]!.slice(0, 80)}`;
+        `${r.id}  ${r.cron}  ${r.kind}${r.paused ? ' (paused)' : ''}  next ${r.nextRun ? localStamp(r.nextRun) : 'never'}  ${r.body.split('\n')[0]!.slice(0, 80)}`;
       extras.schedules = {
         add: (cron, kind, body) => `Scheduled ${line(scheduler.add({ agent: node.id, cron, ...(kind === 'note' ? { note: body } : { script: body }) }))}`,
         remove: (id) => {
@@ -1252,6 +1253,19 @@ export class AgentRuntime implements AgentMessenger {
     const contextBudget = d.context?.maxInputTokens ?? DEFAULT_MAX_INPUT_TOKENS;
     let contextLevel = 0;
     let keyWarned = false;
+    // The size of the last request, for the usage line of the next one.
+    let lastRequestTokens = 0;
+    /** The short usage line every request carries: context, the account's windows or key, today's budget. */
+    const usageLineNow = (): string | undefined => {
+      const plan = this.usageFor?.(node.id);
+      const parts = [
+        lastRequestTokens ? usageLine({ context: { used: lastRequestTokens, budget: contextBudget, reserve: 0, categories: [] } }) : '',
+        plan ? usageLine({ plan }) : (params.usageNote?.() ?? ''),
+        perDay !== undefined && budgetDb ? `Budget today ${Math.round(budgetDb.agentUsage(node.id, budgetDay()).tokens / 1000)}k of ${Math.round(perDay / 1000)}k tokens` : '',
+        perWake !== undefined ? `This wake ${Math.round(budgetTokens(usage) / 1000)}k of ${Math.round(perWake / 1000)}k tokens` : '',
+      ].filter(Boolean);
+      return parts.length ? parts.join(' · ') : undefined;
+    };
     const usageWarnings = (requestTokens: number): string[] => {
       const out: string[] = [];
       const pct = Math.round((requestTokens / contextBudget) * 100);
@@ -1264,7 +1278,7 @@ export class AgentRuntime implements AgentMessenger {
       if (plan) {
         for (const w of this.agentUsageWarnings.check(node.id, plan)) {
           const win = w.window === '5-hour' ? plan.fiveHour : plan.weekly;
-          const reset = win?.resetsAt ? ` (resets ${new Date(win.resetsAt).toISOString().slice(0, 16).replace('T', ' ')} UTC)` : '';
+          const reset = win?.resetsAt ? ` (resets ${localStamp(win.resetsAt)})` : '';
           out.push(`Your account's ${w.window} usage window is at ${w.percent}%${reset}. Save your state in the plan; wrap up${w.level >= 95 ? ' now' : ' soon'} or wait for the reset.`);
         }
         const c = plan.credits;
@@ -1302,7 +1316,7 @@ export class AgentRuntime implements AgentMessenger {
       const baseMessages = withStepContext(messages, networkNote(), step);
       // The plan, time and usage go with this request only: never stored in the run's history,
       // and sent by the provider after what its prompt cache keeps.
-      const usageNow = params.usageNote?.();
+      const usageNow = usageLineNow();
       const requestMessages = baseMessages;
       const note = [this.planNote(params.conversation, params.role ?? 'main', link), this.dateNote ? requestNote(usageNow) : usageNow].filter(Boolean).join('\n\n');
       // The step note stays in the run's history as sent: a message that
@@ -1312,6 +1326,7 @@ export class AgentRuntime implements AgentMessenger {
       const requestTools = declarations();
       const estimate = estimateRequestTokens(note ? [...requestMessages, { role: 'user', content: note }] : requestMessages, requestTools);
       const requestStarted = Date.now();
+      lastRequestTokens = estimate;
       this.log(`model: ${who} turn ${turns}: request to ${provider.id} (${d.model || 'default model'}${(params.reasoning ?? d.reasoning) ? `, effort ${params.reasoning ?? d.reasoning}` : ''}): ${requestMessages.length} messages, ${requestTools.length} tools, about ${estimate} tokens by estimate`);
       try {
         for await (const event of provider.stream({

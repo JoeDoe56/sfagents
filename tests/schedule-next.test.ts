@@ -5,6 +5,9 @@ import { ConversationDatabase, ConversationService, loadAgentTree } from '@sfage
 import { WebServer } from '@sfagents/web';
 import { baseAgent, makeTempDir, scriptedFactory, writeAgent } from './helpers.js';
 
+// Cron reads this computer's local time; these expectations are written for UTC.
+process.env.TZ = 'UTC';
+
 describe('schedules: next run', () => {
   test('each cron shows its own next run from a fixed clock', async () => {
     const dir = makeTempDir('sfagents-sched-next-');

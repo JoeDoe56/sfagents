@@ -2,6 +2,9 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { ConversationDatabase, CronError, Scheduler, ScheduleError, nextCronRun, parseCron, type ScheduleRow } from '@sfagents/core';
 
+// Cron reads this computer's local time; these expectations are written for UTC.
+process.env.TZ = 'UTC';
+
 const at = (iso: string) => Date.parse(iso);
 
 describe('cron parser', () => {
@@ -26,13 +29,26 @@ describe('cron parser', () => {
     assert.throws(() => parseCron('foo * * * *'), (e: unknown) => e instanceof CronError && /not a minute/.test(e.message));
   });
 
-  test('next run is strictly after the given time, in UTC, across months and leap years', () => {
-    const at0 = (s: string) => new Date(at(s));
-    assert.equal(nextCronRun(parseCron('0 0 1 * *'), at0('2026-01-31T12:00:00Z'))!.toISOString(), '2026-02-01T00:00:00.000Z');
-    assert.equal(nextCronRun(parseCron('30 * * * *'), at0('2026-06-10T10:30:00Z'))!.toISOString(), '2026-06-10T11:30:00.000Z');
-    assert.equal(nextCronRun(parseCron('30 2 29 2 *'), at0('2026-03-01T00:00:00Z'))!.toISOString(), '2028-02-29T02:30:00.000Z');
-    assert.equal(nextCronRun(parseCron('0 9 * * mon'), at0('2026-12-20T10:00:00Z'))!.toISOString(), '2026-12-21T09:00:00.000Z');
-    assert.equal(nextCronRun(parseCron('0 0 30 2 *'), at0('2026-01-01T00:00:00Z')), null);
+  test('next run is strictly after the given time, in local time, across months and leap years', () => {
+    const L = (y: number, mo: number, d: number, h = 0, mi = 0) => new Date(y, mo - 1, d, h, mi);
+    const next = (cron: string, after: Date) => nextCronRun(parseCron(cron), after)?.getTime() ?? null;
+    assert.equal(next('0 0 1 * *', L(2026, 1, 31, 12)), L(2026, 2, 1).getTime());
+    assert.equal(next('30 * * * *', L(2026, 6, 10, 10, 30)), L(2026, 6, 10, 11, 30).getTime());
+    assert.equal(next('30 2 29 2 *', L(2026, 3, 1)), L(2028, 2, 29, 2, 30).getTime());
+    // "0 9" is nine in the morning on this computer's clock, whatever its time zone.
+    assert.equal(next('0 9 * * mon', L(2026, 12, 20, 10)), L(2026, 12, 21, 9).getTime());
+    assert.equal(new Date(next('0 9 * * *', L(2026, 7, 1, 12))!).getHours(), 9);
+    assert.equal(next('0 0 30 2 *', L(2026, 1, 1)), null);
+  });
+
+  test('"0 9" follows the computer\'s time zone, daylight saving included', () => {
+    process.env.TZ = 'America/New_York';
+    try {
+      assert.equal(nextCronRun(parseCron('0 9 * * *'), new Date('2026-07-01T12:00:00Z'))!.toISOString(), '2026-07-01T13:00:00.000Z');
+      assert.equal(nextCronRun(parseCron('0 9 * * *'), new Date('2026-12-22T12:00:00Z'))!.toISOString(), '2026-12-22T14:00:00.000Z');
+    } finally {
+      process.env.TZ = 'UTC';
+    }
   });
 });
 

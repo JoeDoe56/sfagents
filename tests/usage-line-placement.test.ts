@@ -69,4 +69,22 @@ describe('usage line placement', () => {
     const two: ChatMessage[] = [{ role: 'system', content: 's' }, { role: 'user', content: 'hi' }];
     assert.equal(appendToLast(two, undefined).at(-1)?.content, 'hi');
   });
+
+  test('from the second request on, the note carries the context size', async () => {
+    const dir = makeTempDir();
+    writeAgent(dir, baseAgent('main'));
+    const t = loadAgentTree(path.join(dir, 'agent.json'));
+    const conv = ConversationService.memory(t.configDir);
+    const { factory, providers } = scriptedFactory((_r, call) => (call === 0 ? { toolCalls: [{ name: 'no_such_tool', args: {} }] } : { text: 'ok' }));
+    const runtime = new AgentRuntime({ tree: t, providerFactory: factory, conversation: conv });
+    const session = runtime.createSession();
+    session.usageNote = () => 'Plan usage: 5 hours 10%';
+    await session.run('go');
+    const reqs = providers.get('main')!.requests;
+    assert.ok(reqs.length >= 2);
+    assert.doesNotMatch(reqs[0]!.request.note ?? '', /Context/);
+    assert.match(reqs[0]!.request.note ?? '', /Plan usage: 5 hours 10%/);
+    assert.match(reqs.at(-1)!.request.note ?? '', /Context \S+ of \S+ \(\d+%\) · Plan usage: 5 hours 10%/);
+    await runtime.dispose();
+  });
 });

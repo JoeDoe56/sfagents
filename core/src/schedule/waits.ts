@@ -7,6 +7,7 @@
  * fires. Waits are stored in the conversation database, so they survive a
  * restart. What "waking" means is up to the caller (onFire).
  */
+import { localStamp } from '../utils/local-time.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { ConversationDatabase } from '../conversation/sqlite-store.js';
 
@@ -70,9 +71,9 @@ export function parseUntil(spec: string, now: Date = new Date()): { kind: WaitKi
 
 /** One line for the agent and the status line: "until 09:00", "for job-3". */
 export function describeWait(w: Pick<WaitRow, 'kind' | 'target' | 'firesAt'>): string {
-  if (w.kind === 'time') return `until ${new Date(w.target).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  if (w.kind === 'time') return `until ${localStamp(Date.parse(w.target))}`;
   const what = w.kind === 'job' ? `job ${w.target} to end` : w.kind === 'file' ? `${w.target} to change` : w.kind === 'webhook' ? (w.target === 'webhook' ? 'a webhook' : `the webhook "${w.target}"`) : `a reply from ${w.target}`;
-  return `for ${what}${w.firesAt ? ` (at most until ${new Date(w.firesAt).toISOString().slice(0, 16).replace('T', ' ')} UTC)` : ''}`;
+  return `for ${what}${w.firesAt ? ` (at most until ${localStamp(w.firesAt)})` : ''}`;
 }
 
 export interface WaitChecks {
@@ -190,7 +191,7 @@ export class WaitWatcher {
         } else if (w.kind === 'reply') {
           if (c.replyCount(w.agent, w.target) > Number(w.baseline ?? 0)) why = `${w.target} replied`;
         }
-        if (!why && w.firesAt !== null && now >= w.firesAt) why = w.kind === 'time' ? `it is ${new Date(now).toISOString().slice(0, 16).replace('T', ' ')} UTC` : `the wait timed out (${describeWait(w)})`;
+        if (!why && w.firesAt !== null && now >= w.firesAt) why = w.kind === 'time' ? `it is ${localStamp(now)}` : `the wait timed out (${describeWait(w)})`;
       } catch (error) {
         this.options.onError?.(error);
         continue;
