@@ -669,8 +669,9 @@ body:has(#gitRail:not([hidden])) .thread > .msg.in > .typing { margin-left: 12px
   gap: 8px;
 }
 .side-buttons .sf-button { color: rgba(235, 235, 245, 0.85); }
-.mon-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.mon-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 .mon-actions .sf-button { color: rgba(235, 235, 245, 0.85); }
+.mon-actions .term-glyph { width: 13px; height: 13px; }
 .task-paused { opacity: 0.45; }
 .section-head {
   display: flex;

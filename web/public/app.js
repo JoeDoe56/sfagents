@@ -218,23 +218,23 @@ function sideButton(id, label, symbol, size, host = $('sideButtons')) {
   button.el.id = id;
   button.el.classList.add('side');
   button.el.setAttribute('aria-haspopup', 'dialog');
-  if (!symbol) button.el.insertAdjacentHTML('afterbegin', TERMINAL_GLYPH);
+  if (!symbol) button.el.insertAdjacentHTML('afterbegin', host === $('sideButtons') ? TERMINAL_GLYPH : TERMINAL_GLYPH.replace(/width="22" height="22"/, 'width="14" height="14"'));
   else if (size) button.setSymbol(symbol, size);
   host.append(button.el);
   return button;
 }
 const TERMINAL_GLYPH = '<svg class="term-glyph" viewBox="0 0 24 24" width="22" height="22"><rect x="2.5" y="4" width="19" height="16" rx="4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M7 9.5l3 2.5-3 2.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.5 15h4.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>';
 sideButton('settingsBtn', 'Settings', 'gear', 23);
-// Terminal and Remote Desktop sit inside the monitor box; Tasks takes their column.
+// Tasks takes the column Terminal and Remote Desktop had.
 sideButton('tasksBtn', 'Tasks', 'list.bullet', 22);
 sideButton('searchBtn', 'Search messages and artifacts', 'magnifyingglass', 21);
-sideButton('terminalBtn', 'Terminal', null, undefined, $('monActions'));
-sideButton('remoteBtn', 'Remote Desktop', 'desktopcomputer', 22, $('monActions'));
-// The expand button on the monitor is a small circle of glass on the monitor's glass.
-const expandButton = createButton({ symbol: 'arrow.up.left.and.arrow.down.right', aria: 'Open Files', glass: 'control', className: 'mon-expand' });
-expandButton.setSymbol('arrow.up.left.and.arrow.down.right', 12);
+// The monitor's top left: Files (a folder), Terminal and Remote Desktop in a row, small circles of glass on the monitor's glass, all one size.
+const expandButton = createButton({ symbol: 'folder', aria: 'Open Files', glass: 'control', className: 'mon-expand' });
+expandButton.setSymbol('folder', 13);
 expandButton.el.id = 'monExpand';
 $('monExpand').replaceWith(expandButton.el);
+sideButton('terminalBtn', 'Terminal', null, undefined, $('monActions')).el.classList.add('mon-expand');
+sideButton('remoteBtn', 'Remote Desktop', 'desktopcomputer', 13, $('monActions')).el.classList.add('mon-expand');
 
 const sheet = createSheet({
   kind: 'bar',
@@ -2262,7 +2262,7 @@ function openSettings() {
 
 $('settingsBtn').addEventListener('click', openSettings);
 $('terminalBtn').addEventListener('click', () => openTerminal().catch((error) => notice(error.message, 'error')));
-$('tasksBtn').addEventListener('click', () => openTasks().catch((error) => notice(error.message, 'error')));
+$('tasksBtn').addEventListener('click', () => Promise.resolve().then(openTasks).catch((error) => notice(error.message, 'error')));
 $('remoteBtn').addEventListener('click', () => openRemoteDesktop().catch((error) => notice(error.message, 'error')));
 $('searchBtn').addEventListener('click', () =>
   openSearch({
@@ -2365,16 +2365,17 @@ const openDrive = (e) => {
 drivesEl.addEventListener('click', openDrive);
 drivesEl.addEventListener('keydown', openDrive);
 
-// The monitor and its buttons sit as far below the field as the buttons are
-// from each other (the buttons spread down the monitor's height, so the gap
-// depends on it).
+// The monitor and its buttons sit as far below the field as four buttons
+// spread down the monitor's height would be from each other: the gap main had
+// with four side buttons, kept now that the column has three.
 {
   const toolsRow = document.querySelector('.tools-row');
   const align = () => {
     const buttons = [...document.querySelectorAll('.side-buttons .sf-button')].map((b) => b.getBoundingClientRect());
     const field = $('send').getBoundingClientRect();
     if (buttons.length < 2 || !buttons[0].height || !field.height) return;
-    const between = buttons[1].top - buttons[0].bottom;
+    const size = buttons[0].height;
+    const between = (buttons[buttons.length - 1].bottom - buttons[0].top - 4 * size) / 3;
     const current = parseFloat(toolsRow.style.marginTop) || 0;
     const above = buttons[0].top - field.bottom - current;
     const want = Math.max(0, Math.round(between - above));
