@@ -80,6 +80,7 @@ async function runWithTimeout(
   parentSignal: AbortSignal,
   timeoutMs: number | undefined,
   callId: string,
+  update?: (output: string) => void,
 ): Promise<ToolResult> {
   const controller = new AbortController();
   const onAbort = () => controller.abort(parentSignal.reason);
@@ -87,7 +88,7 @@ async function runWithTimeout(
   if (parentSignal.aborted) controller.abort(parentSignal.reason);
   let timer: NodeJS.Timeout | undefined;
   try {
-    const execution = invocation.execute(controller.signal, undefined, { callId });
+    const execution = invocation.execute(controller.signal, update, { callId });
     if (timeoutMs === undefined) return await execution;
     return await Promise.race([
       execution,
@@ -209,7 +210,7 @@ async function executeInner(
     }
     const timeout = ctx.toolTimeoutMs;
     ctx.beforeExecute?.(call.id, call.name);
-    const result = await runWithTimeout(invocation, signal, timeout, call.id);
+    const result = await runWithTimeout(invocation, signal, timeout, call.id, (text) => ctx.emit({ type: 'tool_progress', agentPath: ctx.agentPath, callId: call.id, text }));
     return { callId: call.id, name: call.name, result };
   } catch (error) {
     if (error instanceof PersistenceFailure) throw error;

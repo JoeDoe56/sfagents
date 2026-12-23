@@ -364,12 +364,32 @@ class ShellToolInvocation extends BaseToolInvocation<ShellToolParams, ToolResult
     return { agentId: this.ctx.agentId, level: c.level, roots: [...c.roots], hidden: [...c.hidden], ...(c.memoryMb ? { memoryMb: c.memoryMb } : {}), ...(c.cpus ? { cpus: c.cpus } : {}) };
   }
 
-  private async executeInContainer(signal: AbortSignal, callId?: string): Promise<ToolResult> {
+  private async executeInContainer(signal: AbortSignal, callId?: string, update?: (output: string) => void): Promise<ToolResult> {
     if (this.params.job_action) return this.executeJobAction();
     const manager = containerManager();
     let name: string;
     try {
-      name = await manager.prepare(this.containerSpec());
+      // Creating the container (after an update or a change of folders) can take half a minute:
+      // the step says so, and stopping the run stops waiting for it.
+      const ready = manager.prepare(this.containerSpec());
+      const slow = setTimeout(() => update?.('Starting the agent\'s container…'), 1000);
+      let onAbort = () => {};
+      const stopped = new Promise<'stopped'>((resolve) => {
+        onAbort = () => resolve('stopped');
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      });
+      try {
+        const got = await Promise.race([ready, stopped]);
+        if (got === 'stopped') {
+          ready.catch(() => {});
+          return { llmContent: 'The command was cancelled while the container was starting; it did not run.', returnDisplay: 'Command cancelled', error: { message: 'Command was cancelled', type: ToolErrorType.EXECUTION_CANCELLED } };
+        }
+        name = got;
+      } finally {
+        clearTimeout(slow);
+        signal.removeEventListener('abort', onAbort);
+      }
     } catch (error) {
       const message = `The agent's container could not start: ${error instanceof Error ? error.message : String(error)}`;
       return { llmContent: message, returnDisplay: 'No container', error: { message, type: ToolErrorType.EXECUTION_DENIED } };
@@ -439,7 +459,7 @@ class ShellToolInvocation extends BaseToolInvocation<ShellToolParams, ToolResult
         return { llmContent: message, returnDisplay: message, error: { message, type: ToolErrorType.EXECUTION_DENIED } };
       }
     }
-    return this.executeInContainer(signal, context?.callId);
+    return this.executeInContainer(signal, context?.callId, _update);
   }
 }
 
