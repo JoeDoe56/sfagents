@@ -1,6 +1,6 @@
 /** Plan steps without any page code: progress and edits, shared by the plan box, its editor and the status line. */
 
-export const STEP_STATES = { todo: 'To Do', doing: 'Doing', done: 'Done', skipped: 'Skipped' };
+export const STEP_STATES = { todo: 'To Do', doing: 'In Progress', done: 'Complete', skipped: 'Skipped' };
 export const STEP_MARKS = { todo: '○', doing: '◐', done: '●', skipped: '–' };
 
 /** "step 3 of 5" for a plan under way (its top-level steps); '' without a plan or once every step is finished. */
@@ -30,6 +30,11 @@ export function moveStep(entry, by) {
   const [step] = entry.list.splice(entry.index, 1);
   entry.list.splice(entry.index + by, 0, step);
   return true;
+}
+
+/** The state a tap on a step's circle moves to: to do → in progress → complete → to do (skipped goes back to to do). */
+export function nextStepState(state) {
+  return { todo: 'doing', doing: 'done', done: 'todo' }[state] ?? 'todo';
 }
 
 /** Sets a step's state; a skipped step keeps why. */

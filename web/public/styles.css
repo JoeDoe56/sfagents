@@ -1242,3 +1242,47 @@ button.tree-card:active { transform: scale(0.97); background: #3a3a3c; }
 /* The model's plain text (written without sfa-msg), a note among a run's steps in the status sheet. */
 .activity.step-note { white-space: pre-wrap; font-style: italic; text-align: left; align-self: stretch; max-width: none; }
 .step-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* A plan step's state: to do (empty ring), in progress (half-filled blue ring), complete (green, checked), skipped (dashed, a dash). */
+.plan-mark {
+  flex: none;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  margin-right: 10px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid #8e8e93;
+  background: transparent;
+  position: relative;
+  display: inline-block;
+  font: inherit;
+  color: inherit;
+  appearance: none;
+}
+button.plan-mark { cursor: pointer; }
+button.plan-mark:active { transform: scale(0.9); }
+.plan-mark.doing { border-color: #0a84ff; background: conic-gradient(#0a84ff 0 50%, transparent 50% 100%); }
+.plan-mark.done { border-color: #30d158; background: #30d158; }
+.plan-mark.done::after {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 1.5px;
+  width: 5px;
+  height: 10px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.plan-mark.skipped { border-style: dashed; border-color: #8e8e93; }
+.plan-mark.skipped::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 7px;
+  width: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: #8e8e93;
+}

@@ -9,12 +9,32 @@ import { createField, createRow, createSection, el } from './vendor/sfgl/src/ui/
 import { openSheet } from './modalsheet.js';
 import { promptDialog, showError, toast } from './dialogs.js';
 import { showMenu } from './menu.js';
-import { STEP_MARKS, STEP_STATES, canMove, flatSteps, moveStep, setStepState } from './plansteps.js';
+import { STEP_STATES, canMove, flatSteps, moveStep, nextStepState, setStepState } from './plansteps.js';
 
-function stepRow({ step, depth, check }, onTap) {
-  const mark = el('span', `plan-mark ${step.state}`, STEP_MARKS[step.state] ?? STEP_MARKS.todo);
-  mark.setAttribute('role', 'img');
-  mark.setAttribute('aria-label', STEP_STATES[step.state] ?? STEP_STATES.todo);
+/**
+ * A step's circle: an empty ring (to do), a half-filled blue ring (in progress), a green circle with a check
+ * (complete), a dashed ring with a dash (skipped). With `onCycle` it is a button that moves to the next state.
+ */
+function stepMark(step, onCycle) {
+  const state = STEP_STATES[step.state] ? step.state : 'todo';
+  const mark = el(onCycle ? 'button' : 'span', `plan-mark ${state}`);
+  mark.title = STEP_STATES[state];
+  if (onCycle) {
+    mark.type = 'button';
+    mark.setAttribute('aria-label', `${step.title}: ${STEP_STATES[state]}. Mark ${STEP_STATES[nextStepState(state)]}`);
+    mark.addEventListener('click', (e) => {
+      e.stopPropagation();
+      onCycle();
+    });
+  } else {
+    mark.setAttribute('role', 'img');
+    mark.setAttribute('aria-label', STEP_STATES[state]);
+  }
+  return mark;
+}
+
+function stepRow({ step, depth, check }, onTap, onCycle) {
+  const mark = stepMark(step, onCycle);
   mark.style.marginLeft = `${depth * 16}px`;
   const details = [step.state === 'skipped' && step.reason ? `Skipped: ${step.reason}` : '', step.notes ?? '', check && step.command ? `Runs ${step.command}` : ''];
   const row = createRow({
@@ -143,7 +163,8 @@ export function openPlanEditor(view) {
           createSection({
             title: 'Steps',
             rows: [
-              ...flatSteps(plan.steps).map((entry) => stepRow(entry, (row) => stepMenu(entry, row))),
+              // A tap on the circle moves the step on: to do → in progress → complete → to do.
+              ...flatSteps(plan.steps).map((entry) => stepRow(entry, (row) => stepMenu(entry, row), change(() => setStepState(entry.step, nextStepState(entry.step.state))))),
               createRow({ icon: 'plus.circle.fill', title: 'Add Step', tintTitle: true, onTap: () => ask('New step', '', (title) => plan.steps.splice(-1, 0, { title, state: 'todo' })) }),
             ],
             note: 'The last step is the check: the command that has to pass before the agent can call the work verified. The agent is told what you changed.',
