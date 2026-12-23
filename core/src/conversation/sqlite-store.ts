@@ -297,13 +297,14 @@ export class ConversationDatabase {
    * (not tool output), oldest first. Messages of temporary modes are embedded
    * too; search leaves out the ones that are not part of their thread.
    */
-  pendingEmbeddings(limit: number): Array<{ rowid: number; thread: string; content: string }> {
+  pendingEmbeddings(limit: number, after = 0): Array<{ rowid: number; thread: string; content: string }> {
     if (!this.vectors) return [];
+    // `after`: the last rowid already looked at, so a long backlog is not rescanned from the start for every batch.
     return this.db
       .prepare(
-        "SELECT m.rowid AS rowid, m.thread AS thread, m.content AS content FROM messages m WHERE m.role IN ('user', 'assistant', 'sent') AND length(trim(m.content)) > 0 AND NOT EXISTS (SELECT 1 FROM message_vec v WHERE v.rowid = m.rowid) ORDER BY m.rowid LIMIT ?",
+        "SELECT m.rowid AS rowid, m.thread AS thread, m.content AS content FROM messages m WHERE m.rowid > ? AND m.role IN ('user', 'assistant', 'sent') AND length(trim(m.content)) > 0 AND NOT EXISTS (SELECT 1 FROM message_vec v WHERE v.rowid = m.rowid) ORDER BY m.rowid LIMIT ?",
       )
-      .all(limit)
+      .all(after, limit)
       .map((r) => ({ rowid: Number(r['rowid']), thread: String(r['thread']), content: String(r['content']) }));
   }
 

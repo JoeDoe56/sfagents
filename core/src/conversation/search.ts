@@ -237,10 +237,12 @@ export class SearchIndexer {
     if (this.running || this.stopped) return;
     this.running = true;
     try {
+      let after = 0;
       for (;;) {
         if (this.stopped) return;
-        const rows = this.db.pendingEmbeddings(this.options.batch ?? 8);
+        const rows = this.db.pendingEmbeddings(this.options.batch ?? 8, after);
         if (!rows.length) return;
+        after = rows[rows.length - 1]!.rowid;
         const vectors = await this.embedder.embedDocuments(rows.map((r) => r.content));
         if (!vectors || this.stopped) return;
         this.db.putEmbeddings(rows.map((r, i) => ({ rowid: r.rowid, thread: r.thread, vector: vectors[i]! })));

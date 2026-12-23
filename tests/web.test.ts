@@ -1072,6 +1072,46 @@ describe('a conversation per agent in the web interface', () => {
       db.close();
     }
   });
+
+  test('the agent picked before a conversation per agent keeps the shared history in the main thread', async () => {
+    const dir = project();
+    writeAgent(dir, baseAgent('bob'));
+    const tree = loadAgentTree(dir);
+    const state = path.join(dir, '.sfagents');
+    fs.mkdirSync(state, { recursive: true });
+    const db = ConversationDatabase.open(path.join(state, 'sfagents.db'));
+    // bob was the agent picked in the page while every agent shared the main thread.
+    db.putAppState('web-agent', { agent: 'bob' });
+    const script: Script = (_req, _n, agent) => ({ text: `${agent} here` });
+    const texts = async (base: string) => (JSON.parse((await request(base, '/api/state')).body.toString()).items as Array<{ text?: string }>).map((i) => i.text);
+    const start = async () => {
+      const conversation = ConversationService.open(path.join(state, 'conversation.md'), { configDir: tree.configDir, database: db });
+      const server = new WebServer({ tree, conversation, port: 0, providerFactory: scriptedFactory(script).factory, watchAgents: false, auth: false });
+      const base = (await server.start()).replace(/\/$/, '');
+      return { server, conversation, base };
+    };
+    let s = await start();
+    try {
+      assert.equal((await postJson(s.base, '/api/messages', { text: 'hi bob' })).status, 202);
+      await s.server.idle();
+      const counts = () => Object.fromEntries(db.threads().map((t) => [t.id, t.messages]));
+      assert.ok((counts()['main'] ?? 0) > 0, 'bob replies in the main thread');
+      assert.equal(counts()['agent/bob'] ?? 0, 0, 'bob has no separate, empty conversation');
+      assert.equal((await postJson(s.base, '/api/agent', { agent: 'main' })).status, 200);
+      assert.ok(!(await texts(s.base)).includes('hi bob'), 'the root agent gets a conversation of its own');
+      assert.equal((await postJson(s.base, '/api/agent', { agent: 'bob' })).status, 200);
+      await s.server.close();
+      s.conversation.close();
+      // The choice is kept: after a restart bob still has the history.
+      s = await start();
+      const shown = await texts(s.base);
+      assert.ok(shown.includes('hi bob') && shown.includes('bob here'));
+    } finally {
+      await s.server.close();
+      s.conversation.close();
+      db.close();
+    }
+  });
 });
 
 describe('switching between an agent\'s models', () => {

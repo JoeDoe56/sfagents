@@ -129,6 +129,10 @@ import type { Privileges } from './privileges.js';
 import { runningVersion } from './version.js';
 import { ModelCatalog } from './model-catalog.js';
 import { Scheduler, ScheduleError, nextCronRun, parseCron, type ScheduleRow, WaitWatcher, describeWait, getJob, containerToHostPath, type WaitRow } from '@sfagents/core';
+import { agentThread, type ConversationDatabase } from '@sfagents/core';
+
+/** app_state key: the agent that owns the main thread (WebServer.mainThreadAgent). */
+const MAIN_THREAD_AGENT_KEY = 'main-thread-agent';
 import { AgentSettingsStore, EFFORT_LEVELS, ModelWindows, parseEffort } from './agent-settings.js';
 import { describeApproval, describeCall, displayArtifact, displayAttachment, displayItems, displaySections, eventSender, replyRoots, type DisplayApproval, type DisplayQuestion, type DisplayItem } from './display.js';
 import { switchNote, type SwitchSide } from './agent-switch.js';
@@ -445,6 +449,8 @@ export class WebServer {
   private readonly runtime: AgentRuntime;
   /** The conversations with the person, by agent; `chat` is the one the pages show. */
   private readonly chats = new Map<string, AgentChat>();
+  /** The conversation in the main thread (see mainThreadAgent). */
+  private mainChat!: AgentChat;
   private chat!: AgentChat;
   private get session(): AgentSession {
     return this.chat.session;
@@ -743,7 +749,13 @@ export class WebServer {
       usageFor: (agent) => this.planUsageFor(agent),
       requirePlan: true,
     });
-    this.chat = this.newChat(this.runtime.tree.root.id, options.conversation, this.runtime.createSession());
+    this.agentSettings = new AgentSettingsStore(options.conversation.dir, options.conversation.database);
+    // The main conversation (the history from before a conversation per agent) belongs to one agent.
+    const mainAgent = this.mainThreadAgent(options.conversation.database);
+    const mainSession = this.runtime.createSession();
+    if (mainSession.node.id !== mainAgent) mainSession.setAgent(mainAgent);
+    this.chat = this.newChat(mainAgent, options.conversation, mainSession);
+    this.mainChat = this.chat;
     this.chats.set(this.chat.agent, this.chat);
     // A plan the agent (or the person) changed shows at once.
     const planDb = options.conversation.database;
@@ -758,7 +770,6 @@ export class WebServer {
       return plan ? usageLine({ plan }) || undefined : undefined;
     };
     if (options.conversation.database) useContextWindowDatabase(options.conversation.database);
-    this.agentSettings = new AgentSettingsStore(options.conversation.dir, options.conversation.database);
     this.sharedView = new SharedViewStore(options.conversation.dir, options.conversation.database);
     for (const [agent, provider] of Object.entries(this.agentSettings.get().accounts ?? {})) this.accounts.set(agent, provider);
     this.accounts.onChange((agent, provider) => {
@@ -2204,13 +2215,36 @@ export class WebServer {
   }
 
   /**
-   * The conversation with `agent`: the main one for the default agent, else
+   * The agent whose conversation is the main thread. Before a conversation per
+   * agent, every agent shared the main thread and the agent picked in the page
+   * replied in it; that agent keeps the history. Decided once (the first start
+   * with the conversation database) and kept, else the root agent.
+   */
+  private mainThreadAgent(db: ConversationDatabase | undefined): string {
+    const tree = this.runtime.tree;
+    const root = tree.root.id;
+    if (!db) return root;
+    const kept = db.appState(MAIN_THREAD_AGENT_KEY) as { agent?: unknown } | undefined;
+    if (kept) return typeof kept.agent === 'string' && tree.byId.has(kept.agent) ? kept.agent : root;
+    const picked = this.options.agent ?? this.agentSettings.get().agent;
+    let agent = root;
+    if (picked && picked !== root && tree.byId.has(picked)) {
+      // Unless the picked agent already talked in its own conversation.
+      const own = db.threads().find((t) => t.id === agentThread(picked));
+      if (!own || own.messages === 0) agent = picked;
+    }
+    db.putAppState(MAIN_THREAD_AGENT_KEY, { agent });
+    return agent;
+  }
+
+  /**
+   * The conversation with `agent`: the main one for the agent that owns it (mainThreadAgent), else
    * the agent's own (opened on first use and kept, so its run goes on while
    * the person talks to another agent). Without the conversation database
    * every agent shares the main conversation, as before.
    */
   private chatFor(agent: string): AgentChat {
-    const main = this.chats.get(this.runtime.tree.root.id)!;
+    const main = this.mainChat;
     const db = this.options.conversation.database;
     if (agent === main.agent || !db) return main;
     let chat = this.chats.get(agent);
@@ -2271,7 +2305,7 @@ export class WebServer {
 
   private messagedAgents(): string[] {
     const db = this.options.conversation.database;
-    const root = this.runtime.tree.root.id;
+    const root = this.mainChat.agent;
     const out = new Set<string>([root]);
     if (db) {
       for (const t of db.threads()) {
