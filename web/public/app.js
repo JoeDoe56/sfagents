@@ -223,18 +223,18 @@ function sideButton(id, label, symbol, size, host = $('sideButtons')) {
   host.append(button.el);
   return button;
 }
-const TERMINAL_GLYPH = '<svg class="term-glyph" viewBox="0 0 24 24" width="22" height="22"><rect x="2.5" y="4" width="19" height="16" rx="4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M7 9.5l3 2.5-3 2.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.5 15h4.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>';
+const TERMINAL_GLYPH = '<svg class="term-glyph" viewBox="0 0 24 24" width="22" height="22"><mask id="termGlyphCut"><rect x="0" y="0" width="24" height="24" fill="#fff"/><path d="M7 9.5l3 2.5-3 2.5" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.5 15h4.5" stroke="#000" stroke-width="2" stroke-linecap="round"/></mask><rect x="2" y="3.5" width="20" height="17" rx="4.5" fill="currentColor" mask="url(#termGlyphCut)"/></svg>';
 sideButton('settingsBtn', 'Settings', 'gear', 23);
 // Tasks takes the column Terminal and Remote Desktop had.
 sideButton('tasksBtn', 'Tasks', 'list.bullet', 22);
 sideButton('searchBtn', 'Search messages and artifacts', 'magnifyingglass', 21);
 // The monitor's top left: Files (a folder), Terminal and Remote Desktop in a row, small circles of glass on the monitor's glass, all one size.
-const expandButton = createButton({ symbol: 'folder', aria: 'Open Files', glass: 'control', className: 'mon-expand' });
-expandButton.setSymbol('folder', 13);
+const expandButton = createButton({ symbol: 'folder.fill', aria: 'Open Files', glass: 'control', className: 'mon-expand' });
+expandButton.setSymbol('folder.fill', 13);
 expandButton.el.id = 'monExpand';
 $('monExpand').replaceWith(expandButton.el);
 sideButton('terminalBtn', 'Terminal', null, undefined, $('monActions')).el.classList.add('mon-expand');
-sideButton('remoteBtn', 'Remote Desktop', 'desktopcomputer', 13, $('monActions')).el.classList.add('mon-expand');
+sideButton('remoteBtn', 'Remote Desktop', 'plus.rectangle.fill.on.rectangle.fill', 13, $('monActions')).el.classList.add('mon-expand');
 
 const sheet = createSheet({
   kind: 'bar',
